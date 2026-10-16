@@ -1,9 +1,71 @@
 NewFogL\
-├── docs\                    设计文档（11 份）
+│
+├── .git\                    Git 仓库（本地）
+├── .vscode\                 VS Code 工作区配置
+├── .gitignore               Git 忽略规则
+├── .gitattributes           Git 属性配置
+├── LICENSE                  开源许可证（AGPL-3.0）
+├── README.md                项目说明
+│
+├── docs\                    设计文档
+│   ├── 00 项目介绍.txt
+│   ├── 01 架构文档.txt
+│   ├── 02 开发接口文档.txt
+│   ├── 03 mod加载器开发文档.txt
+│   ├── 04 启动器开发文档.txt
+│   ├── 05 代码注释原则.txt
+│   ├── 06 命名规范.txt
+│   ├── 07 错误处理规范.txt
+│   ├── 08 配置文件速查.txt
+│   ├── 09 模块依赖图.txt
+│   └── 10 AI投喂模板.txt
+│
 ├── newfog-loader\           Java 加载器（核心引擎）
+│   ├── src\main\java\       源码
+│   │   └── com\newfogl\loader\
+│   │       ├── Main.java
+│   │       ├── model\       数据模型
+│   │       ├── log\         日志
+│   │       ├── scanner\     扫描器
+│   │       ├── preflight\   静态预检
+│   │       ├── resolver\    依赖解析
+│   │       ├── deploy\      部署
+│   │       ├── sandbox\     沙盒规划
+│   │       ├── skin\        离线皮肤（未实现）
+│   │       └── launcher\    启动脚本与游戏进程
+│   └── build\               编译产物（不提交）
+│
 ├── newfogl-launcher\        C++ 启动器（外壳）
-├── resources\               内嵌资源（打包进 exe 的东西）
+│   ├── CMakeLists.txt       CMake 配置
+│   ├── src\                 源码
+│   │   ├── main.cpp
+│   │   ├── core\            核心（常量、日志、配置、路径）
+│   │   ├── fs\              文件操作
+│   │   ├── process\         进程管理
+│   │   ├── ipc\             通信
+│   │   ├── guardian\        守护
+│   │   ├── resource\        内嵌资源释放
+│   │   ├── instance\        实例管理
+│   │   ├── pack\            导出/导入
+│   │   └── ui\              界面（待实现）
+│   └── build\               编译产物（不提交）
+│
+├── resources\               内嵌资源（打包进 exe）
+│
 ├── third_party\             第三方库
-├──build.bat              编译bat  
-├──test.bat                编译并测试的bat
-└── tests\                   测试代码
+│
+├── tests\                   测试代码
+│
+├── test-mc\                 测试用 MC 环境（不提交）
+│   ├── versions\            MC 核心
+│   ├── libraries\           依赖库
+│   ├── assets\              游戏资源
+│   └── runtime\             JRE 17
+│
+├── test-mods\               测试用 mod（不提交）
+│
+├── build.bat                Java 加载器编译
+├── test.bat                 Java 加载器编译 + 运行
+├── buildNewFogL.bat         C++ 启动器编译
+├── testNewFogL.bat          C++ 启动器编译 + 运行
+└── 目录说明.txt             本文件
