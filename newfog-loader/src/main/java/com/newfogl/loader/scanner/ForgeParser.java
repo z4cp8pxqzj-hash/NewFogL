@@ -79,11 +79,19 @@ public class ForgeParser {
                 toml = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             }
 
-            // 提取第一个 [[mods]] 块
-            parseModsBlock(toml, mod);
+           // 提取第一个 [[mods]] 块
+parseModsBlock(toml, mod);
 
-            // 提取所有 [[dependencies.xxx]] 块
-            parseDependenciesBlocks(toml, mod);
+// 如果 version 是占位符 ${...}，从 MANIFEST.MF 读真实版本
+if (mod.getVersion() != null && mod.getVersion().contains("${")) {
+    String manifestVersion = readManifestVersion(zip);
+    if (manifestVersion != null) {
+        mod.setVersion(manifestVersion);
+    }
+}
+
+// 提取所有 [[dependencies.xxx]] 块
+parseDependenciesBlocks(toml, mod);
         }
 
         return mod;
@@ -151,6 +159,10 @@ public class ForgeParser {
                 }
             }
 
+
+
+
+
             Matcher boolKv = BOOL_KV.matcher(block);
             while (boolKv.find()) {
                 String key = boolKv.group(1);
@@ -175,4 +187,27 @@ public class ForgeParser {
             }
         }
     }
+
+    /**
+     * 从 META-INF/MANIFEST.MF 读 Implementation-Version
+     *
+     * 用于处理 mods.toml 里版本号写成 ${file.jarVersion} 的情况。
+     */
+    private static String readManifestVersion(ZipFile zip) throws IOException {
+        ZipEntry entry = zip.getEntry("META-INF/MANIFEST.MF");
+        if (entry == null) {
+            return null;
+        }
+
+        try (InputStream in = zip.getInputStream(entry)) {
+            String manifest = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            for (String line : manifest.split("\r?\n")) {
+                if (line.startsWith("Implementation-Version:")) {
+                    return line.substring("Implementation-Version:".length()).trim();
+                }
+            }
+        }
+        return null;
+    }
+
 }
