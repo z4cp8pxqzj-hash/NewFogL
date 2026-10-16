@@ -1,4 +1,5 @@
 #include <iostream>
+#include <string>
 #include <windows.h>
 
 #include "core/Constants.h"
@@ -9,6 +10,7 @@
 #include "fs/HardLink.h"
 #include "fs/FileLock.h"
 #include "fs/Junction.h"
+#include "process/ProcessMonitor.h"
 
 /**
  * main.cpp - 启动器入口
@@ -17,7 +19,7 @@
  *
  * 职责：
  *   · 程序入口
- *   · 当前阶段：验证 core 层 + fs 层
+ *   · 当前阶段：验证 core 层 + fs 层 + process 层
  *   · 后续阶段：扩展为完整的 13 阶段启动流程
  *
  * 不负责：
@@ -28,8 +30,8 @@
  * 依赖：
  *   · PathResolver / Logger / Config
  *   · FileUtil / HardLink / FileLock / Junction
- *   · Constants
- *   · <windows.h>
+ *   · ProcessMonitor
+ *   · Constants / <windows.h>
  *
  * @author NewFogL
  * @since 1.0.0
@@ -297,14 +299,6 @@ namespace {
         return ok;
     }
 
-    /**
-     * 验证 Config 的读写往返
-     *
-     * 文档依据：04 号文档 5.3 节
-     *
-     * @param logsDir 沙盒目录
-     * @return 全部通过返回 true
-     */
     bool verifyConfig(const std::string& logsDir) {
         using namespace NewFogL;
 
@@ -313,7 +307,6 @@ namespace {
         std::string configPath = logsDir + "\\config-smoke.json";
         FileUtil::deleteFile(configPath);
 
-        // ---- 1. 读不存在的文件 → 应返回默认值 ----
         GlobalConfig cfg1 = Config::loadGlobal(configPath);
         if (cfg1.version != "1.0.0"
             || cfg1.ui.language != "zh-CN"
@@ -323,7 +316,6 @@ namespace {
             ok = false;
         }
 
-        // ---- 2. 修改字段后保存 ----
         cfg1.ui.theme        = "light";
         cfg1.ui.windowWidth  = 1280;
         cfg1.download.maxThreads = 8;
@@ -337,7 +329,6 @@ namespace {
             return false;
         }
 
-        // ---- 3. 读回来对比 ----
         GlobalConfig cfg2 = Config::loadGlobal(configPath);
         if (cfg2.ui.theme != "light"
             || cfg2.ui.windowWidth != 1280
@@ -354,6 +345,59 @@ namespace {
             Logger::instance().info("Launcher", "Config 验证通过");
         }
         return ok;
+    }
+
+    /**
+     * 验证 ProcessMonitor 的存活判断
+     *
+     * 文档依据：04 号文档 7.2 节
+     *
+     * @return 全部通过返回 true
+     *
+     * 注意事项：
+     *   · 用当前进程自己的 PID 作为监控目标（自己肯定活着）
+     *   · 测完立刻 stop，避免句柄泄漏
+     */
+    bool verifyProcessMonitor() {
+        using namespace NewFogL;
+
+        ProcessMonitor mon;
+        DWORD selfPid = GetCurrentProcessId();
+
+        // ---- 1. 监控自己：应报告运行中 ----
+        mon.start(selfPid);
+
+        bool running = mon.isRunning();
+        DWORD gotPid = mon.getPid();
+
+        if (!running) {
+            Logger::instance().error("Launcher",
+                "ProcessMonitor 验证失败: 自己明明是活的却报未运行");
+            mon.stop();
+            return false;
+        }
+        if (gotPid != selfPid) {
+            Logger::instance().error("Launcher",
+                "ProcessMonitor 验证失败: PID 不匹配");
+            mon.stop();
+            return false;
+        }
+
+        // ---- 2. stop 后应报告未运行 ----
+        mon.stop();
+        if (mon.isRunning()) {
+            Logger::instance().error("Launcher",
+                "ProcessMonitor 验证失败: stop 后仍报告运行中");
+            return false;
+        }
+        if (mon.getPid() != 0) {
+            Logger::instance().error("Launcher",
+                "ProcessMonitor 验证失败: stop 后 PID 未清零");
+            return false;
+        }
+
+        Logger::instance().info("Launcher", "ProcessMonitor 验证通过");
+        return true;
     }
 
 }
@@ -416,6 +460,12 @@ int main() {
         std::cout << "Config 验证: 通过" << std::endl;
     } else {
         std::cout << "Config 验证: 失败（详见日志）" << std::endl;
+    }
+
+    if (verifyProcessMonitor()) {
+        std::cout << "ProcessMonitor 验证: 通过" << std::endl;
+    } else {
+        std::cout << "ProcessMonitor 验证: 失败（详见日志）" << std::endl;
     }
 
     Logger::instance().close();

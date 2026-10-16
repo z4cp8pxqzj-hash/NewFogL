@@ -29,6 +29,8 @@ set(SOURCES
     src/fs/Junction.cpp
     src/process/ProcessKiller.h
     src/process/ProcessKiller.cpp
+    src/process/ProcessMonitor.h
+    src/process/ProcessMonitor.cpp
 )
 
 add_executable(NewFogL ${SOURCES})
