@@ -66,8 +66,8 @@ echo JDK:      %JAVA_HOME%
 echo mods 目录: %MODS_DIR%
 echo.
 
-cd /d "%CLASSES%"
-"%JAVA_HOME%\bin\java" -Dfile.encoding=UTF-8 com.newfogl.loader.Main "%MODS_DIR%"
+cd /d "%~dp0"
+"%JAVA_HOME%\bin\java" -Dfile.encoding=UTF-8 -cp "newfog-loader\build\classes" com.newfogl.loader.Main "%MODS_DIR%"
 
 echo.
 echo ========================================

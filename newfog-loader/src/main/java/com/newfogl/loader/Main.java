@@ -1,5 +1,9 @@
 package com.newfogl.loader;
 
+import com.newfogl.loader.deploy.CacheValidator;
+import com.newfogl.loader.deploy.DeployManifestWriter;
+import com.newfogl.loader.deploy.FingerprintGenerator;
+import com.newfogl.loader.deploy.ModDeployer;
 import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.log.NewFogLogger;
 import com.newfogl.loader.model.Dependency;
@@ -32,8 +36,8 @@ import java.util.Map;
  *   [3] 静态预检          ✅
  *   [4] 依赖解析          ✅
  *   [5] 加载器优先级      ✅
- *   [6] 指纹比对          ⬜ 待实现
- *   [7] 部署              ⬜ 待实现
+ *   [6] 指纹比对          ✅
+ *   [7] 部署              ✅
  *   [8] 沙盒规划          ✅
  *   [9] 生成启动脚本      ⬜ 待实现
  *   [10] 拉起游戏         ⬜ 待实现
@@ -42,20 +46,18 @@ public class Main {
 
     public static void main(String[] args) {
         try {
-            // ========== 解析命令行参数 ==========
             if (args.length < 1) {
                 System.err.println("用法: java com.newfogl.loader.Main <mods目录>");
                 System.exit(6);
             }
             Path modsDir = Path.of(args[0]);
 
-            // ========== 初始化日志 ==========
             Path logPath = Path.of("newfog-loader/build/logs/runtime.log");
             NewFogLogger logger = new NewFogLogger(logPath);
             logger.info(LogModule.Launcher, "New Fog Loader v1.0.0 (Java 21)");
             logger.info(LogModule.Launcher, "mods 目录: " + modsDir.toAbsolutePath());
 
-            // ========== 阶段1：扫描 mods ==========
+            // 阶段1：扫描
             MetadataScanner scanner = new MetadataScanner(logger);
             List<ModDescriptor> mods = scanner.scan(modsDir);
 
@@ -68,13 +70,12 @@ public class Main {
             }
             logger.info(LogModule.Launcher, "总计 " + mods.size() + " 个模组");
 
-            // ========== 阶段2：分配短编号 ==========
+            // 阶段2：分配短编号
             assignShortIds(mods, logger);
 
-            // ========== 阶段3：静态预检 ==========
+            // 阶段3：静态预检
             Path cacheDir = Path.of("newfog-loader/build/cache");
             PreFlightChecker preFlight = new PreFlightChecker(logger);
-
             try {
                 preFlight.check(mods, cacheDir);
             } catch (FatalArbitrationError e) {
@@ -83,17 +84,15 @@ public class Main {
                 System.exit(1);
             }
 
-            // ========== 阶段4：依赖解析 ==========
+            // 阶段4：依赖解析
             DependencyGraph graph = buildGraph(mods, logger);
             TopologicalSorter.Result sortResult = TopologicalSorter.sort(graph);
 
             if (sortResult.hasCycle()) {
                 logger.warn(LogModule.Resolver, "检测到循环依赖");
-
                 TarjanSCC tarjan = new TarjanSCC(graph);
                 List<List<String>> cycles = tarjan.findCycleGroups();
                 CycleGroupResolver.Result cycleResult = CycleGroupResolver.resolve(cycles);
-
                 logger.warn(LogModule.Resolver,
                         "发现 " + cycleResult.getGroups().size() + " 个环组");
                 for (CycleGroupResolver.CycleGroup group : cycleResult.getGroups()) {
@@ -105,9 +104,8 @@ public class Main {
                         "拓扑排序完成，共 " + sortResult.getSorted().size() + " 个节点");
             }
 
-            // ========== 阶段5：加载器优先级 ==========
+            // 阶段5：加载器优先级
             Map<LoaderTag, Integer> counts = LoaderPrioritySorter.countByLoader(mods);
-
             StringBuilder statLine = new StringBuilder();
             for (Map.Entry<LoaderTag, Integer> entry : counts.entrySet()) {
                 if (statLine.length() > 0) statLine.append(", ");
@@ -118,7 +116,7 @@ public class Main {
             List<LoaderTag> priority = LoaderPrioritySorter.sort(mods);
             logger.info(LogModule.Resolver, "加载器优先级: " + priority);
 
-            // ========== 阶段8：沙盒规划 ==========
+            // 阶段8：沙盒规划
             SharedLibraryResolver.Result sharedResult = SharedLibraryResolver.resolve(mods);
             logger.info(LogModule.Arbiter,
                     "共享库识别: " + sharedResult.getSharedLibs().size() + " 个");
@@ -134,11 +132,31 @@ public class Main {
                         + plan.getMods().size() + " 个模组");
             }
 
-            // ========== 阶段6/7/9/10 ==========
+            // 阶段6：指纹生成 + 比对
+            String fingerprint = FingerprintGenerator.generate(mods);
+            logger.info(LogModule.Deploy, "计算指纹: " + fingerprint.substring(0, 16) + "...");
+
+            CacheValidator.Verdict verdict = CacheValidator.validate(cacheDir, fingerprint);
+            logger.info(LogModule.Deploy, "缓存判定: " + verdict.name());
+
+            if (verdict == CacheValidator.Verdict.MATCH) {
+                logger.info(LogModule.Deploy, "指纹一致，跳过部署");
+            } else {
+                // 阶段7：部署
+                ModDeployer deployer = new ModDeployer(logger);
+                ModDeployer.Result deployResult = deployer.deploy(mods, cacheDir);
+
+                // 写清单
+                DeployManifestWriter.write(cacheDir, deployResult.getMappings(), logger);
+
+                // 写指纹
+                CacheValidator.writeFingerprint(cacheDir, fingerprint);
+            }
+
+            // 阶段9/10
             // TODO: 逐步补充
 
-            // ========== 收尾 ==========
-            logger.info(LogModule.Launcher, "加载器完成（当前实现：扫描 + 预检 + 解析 + 优先级 + 沙盒规划）");
+            logger.info(LogModule.Launcher, "加载器完成（当前实现：扫描 + 预检 + 解析 + 优先级 + 沙盒 + 部署）");
             logger.close();
 
         } catch (Exception e) {
@@ -148,9 +166,6 @@ public class Main {
         }
     }
 
-    /**
-     * 阶段2：为每个模组分配短编号
-     */
     private static void assignShortIds(List<ModDescriptor> mods, NewFogLogger logger) {
         int forgeCount = 1;
         int neoForgeCount = 1;
@@ -183,9 +198,6 @@ public class Main {
         logger.info(LogModule.Launcher, "短编号分配完成");
     }
 
-    /**
-     * 阶段4：构建依赖图
-     */
     private static DependencyGraph buildGraph(List<ModDescriptor> mods, NewFogLogger logger) {
         Map<String, ModDescriptor> byModId = new HashMap<>();
         for (ModDescriptor mod : mods) {
@@ -197,16 +209,12 @@ public class Main {
         DependencyGraph graph = new DependencyGraph();
 
         for (ModDescriptor mod : mods) {
-            if (mod.getShortId() == null) {
-                continue;
-            }
+            if (mod.getShortId() == null) continue;
             graph.addNode(mod.getShortId());
 
             for (Dependency dep : mod.getHardDeps()) {
                 ModDescriptor depMod = byModId.get(dep.getModId());
-                if (depMod == null || depMod.getShortId() == null) {
-                    continue;
-                }
+                if (depMod == null || depMod.getShortId() == null) continue;
                 graph.addEdge(depMod.getShortId(), mod.getShortId());
             }
         }
