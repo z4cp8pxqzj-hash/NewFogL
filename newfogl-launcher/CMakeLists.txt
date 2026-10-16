@@ -35,6 +35,10 @@ set(SOURCES
     src/process/ProcessLauncher.cpp
     src/guardian/CrashDetector.h
     src/guardian/CrashDetector.cpp
+    src/process/ProcessScanner.h
+    src/process/ProcessScanner.cpp
+    src/ipc/StateParser.h
+    src/ipc/StateParser.cpp
 )
 
 add_executable(NewFogL ${SOURCES})

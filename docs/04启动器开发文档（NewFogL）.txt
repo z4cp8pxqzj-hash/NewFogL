@@ -103,7 +103,6 @@ NewFogL/
 │	│	└── PackManifest.h / .cpp           # manifest 数据结构
 │	│
 │	├── ipc/                                # 通信层
-│	│	├── StdoutReader.h / .cpp           # 读取加载器 stdout
 │	│	├── StateParser.h / .cpp            # 解析 [STATE] 行
 │	│	└── LogForwarder.h / .cpp           # 日志转发到 UI
 │	│
@@ -1041,27 +1040,30 @@ ProcessLauncher.cpp 关键实现：
 ================================================================================
 
 --------------------------------------------------------------------------------
-10.1  StdoutReader.h / StdoutReader.cpp
+10.1  stdout 读取（合并至 ProcessLauncher）
 --------------------------------------------------------------------------------
 
-	职责：
+	原设计中 ipc 层的 stdout 读取职责（读取子进程 stdout + 逐行拆分），
+	实现时这一职责已合并至 process/ProcessLauncher::executeAndWait：
 
-	· 读取加载器进程的 stdout 输出
-	· 逐行解析并分发
+		· ProcessLauncher 用 CreatePipe 创建匿名管道
+		· 子线程 ReadFile 循环读管道
+		· 按换行符拆分，去除行尾 \r
+		· 通过 onOutput 回调逐行交给调用方
 
-	方法：
+	因此 ipc 层不再单独实现该读取器，避免两处同时读同一管道。
 
-	class StdoutReader {
-	public:
-		void start(HANDLE hReadPipe,
-				   std::function<void(const std::string&)> onLine);
-		void stop();
+	调用方拿到每一行后，自行分派给：
+		· StateParser   —— 若以 [STATE] 开头
+		· LogForwarder  —— 其他行
 
-	private:
-		void readerLoop();
-		HANDLE hReadPipe_;
-		std::atomic<bool> running_;
-	};
+	职责边界（新）：
+
+		模块						负责
+		------------------------	--------------------------------
+		process/ProcessLauncher		读管道 + 逐行拆分 + 回调分发
+		ipc/StateParser				解析 [STATE] 行
+		ipc/LogForwarder			转发日志行到 UI
 
 
 --------------------------------------------------------------------------------
@@ -1545,7 +1547,6 @@ ProcessLauncher.cpp 关键实现：
 		· ProcessScanner
 
 	5. ipc/ 通信层
-		· StdoutReader
 		· StateParser
 		· LogForwarder
 

@@ -12,7 +12,9 @@
 #include "fs/Junction.h"
 #include "process/ProcessMonitor.h"
 #include "process/ProcessLauncher.h"
+#include "process/ProcessScanner.h"
 #include "guardian/CrashDetector.h"
+#include "ipc/StateParser.h"
 
 /**
  * main.cpp - 启动器入口
@@ -21,7 +23,7 @@
  *
  * 职责：
  *   · 程序入口
- *   · 当前阶段：验证 core 层 + fs 层 + process 层 + guardian 层
+ *   · 当前阶段：验证 core + fs + process + guardian 层
  *   · 后续阶段：扩展为完整的 13 阶段启动流程
  *
  * 不负责：
@@ -32,7 +34,7 @@
  * 依赖：
  *   · PathResolver / Logger / Config
  *   · FileUtil / HardLink / FileLock / Junction
- *   · ProcessMonitor / ProcessLauncher
+ *   · ProcessMonitor / ProcessLauncher / ProcessScanner
  *   · CrashDetector
  *   · Constants / <windows.h>
  *
@@ -528,6 +530,105 @@ namespace {
         return ok;
     }
 
+    /**
+     * 验证 ProcessScanner 的 java 进程扫描
+     *
+     * 文档依据：04 号文档 7.4 节
+     *
+     * @return 全部通过返回 true
+     *
+     * 注意事项：
+     *   · 无法断言"一定有/没有 java 进程"（取决于运行环境）
+     *   · 只验证：调用不崩、两个方法结果一致、PID 非 0
+     */
+    bool verifyProcessScanner() {
+        using namespace NewFogL;
+
+        std::vector<unsigned long> pids = ProcessScanner::findJavaProcesses();
+        bool has = ProcessScanner::hasJavaProcess();
+
+        if (has != !pids.empty()) {
+            Logger::instance().error("Launcher",
+                "ProcessScanner 验证失败: 两个方法结果不一致");
+            return false;
+        }
+
+        for (unsigned long pid : pids) {
+            if (pid == 0) {
+                Logger::instance().error("Launcher",
+                    "ProcessScanner 验证失败: 出现 PID 0");
+                return false;
+            }
+        }
+
+        Logger::instance().info("Launcher",
+            "ProcessScanner 验证通过，扫描到 "
+            + std::to_string(pids.size()) + " 个 java.exe");
+        return true;
+    }
+        /**
+     * 验证 StateParser 的 [STATE] 行解析
+     *
+     * 文档依据：04 号文档 10.2 节
+     *
+     * @return 全部通过返回 true
+     */
+    bool verifyStateParser() {
+        using namespace NewFogL;
+
+        struct Case {
+            const char* line;
+            LoaderState expected;
+            const char* expectedParam;
+        };
+        const Case cases[] = {
+            {"[STATE] SCAN_START",                LoaderState::SCAN_START,      ""},
+            {"[STATE] SCAN_DONE 47",              LoaderState::SCAN_DONE,       "47"},
+            {"[STATE] PREFLIGHT_START",           LoaderState::PREFLIGHT_START, ""},
+            {"[STATE] PREFLIGHT_DONE PASS",       LoaderState::PREFLIGHT_DONE,  "PASS"},
+            {"[STATE] RESOLVE_START",             LoaderState::RESOLVE_START,   ""},
+            {"[STATE] RESOLVE_DONE PASS",         LoaderState::RESOLVE_DONE,    "PASS"},
+            {"[STATE] DEPLOY_START",              LoaderState::DEPLOY_START,    ""},
+            {"[STATE] DEPLOY_DONE 47",            LoaderState::DEPLOY_DONE,     "47"},
+            {"[STATE] SANDBOX_START",             LoaderState::SANDBOX_START,   ""},
+            {"[STATE] SANDBOX_DONE PASS",         LoaderState::SANDBOX_DONE,    "PASS"},
+            {"[STATE] PLAN_READY D:\\MC\\x.bat",  LoaderState::PLAN_READY,      "D:\\MC\\x.bat"},
+            {"[STATE] ABORT 多版本拦截",           LoaderState::ABORT,           "多版本拦截"},
+            {"[STATE] SCAN_DONE 47\r",            LoaderState::SCAN_DONE,       "47"},
+            {"[STATE] SCAN_DONE",                 LoaderState::SCAN_DONE,       ""},
+            {"[2026-10-15 14:30:01] [INFO] [Scanner] 开始扫描",
+                                                  LoaderState::UNKNOWN,         ""},
+            {"",                                  LoaderState::UNKNOWN,         ""},
+            {"[STATE]",                           LoaderState::UNKNOWN,         ""},
+            {"[STATE]X",                          LoaderState::UNKNOWN,         ""},
+            {"[STATE] NOT_A_STAGE 1",             LoaderState::UNKNOWN,         ""},
+        };
+
+        for (const auto& c : cases) {
+            std::string param;
+            LoaderState got = StateParser::parseState(c.line, param);
+            if (got != c.expected || param != c.expectedParam) {
+                Logger::instance().error("Launcher",
+                    std::string("StateParser 验证失败: 输入 \"") + c.line
+                    + "\" 期望 " + StateParser::toString(c.expected)
+                    + "/" + c.expectedParam
+                    + " 实际 " + StateParser::toString(got)
+                    + "/" + param);
+                return false;
+            }
+        }
+
+        for (const auto& c : cases) {
+            if (StateParser::toString(c.expected).empty()) {
+                Logger::instance().error("Launcher",
+                    "StateParser 验证失败: toString 返回空");
+                return false;
+            }
+        }
+
+        Logger::instance().info("Launcher", "StateParser 验证通过");
+        return true;
+    }
 }
 
 /**
@@ -608,6 +709,17 @@ int main() {
         std::cout << "CrashDetector 验证: 失败（详见日志）" << std::endl;
     }
 
+    if (verifyProcessScanner()) {
+        std::cout << "ProcessScanner 验证: 通过" << std::endl;
+    } else {
+        std::cout << "ProcessScanner 验证: 失败（详见日志）" << std::endl;
+    }
+
+        if (verifyStateParser()) {
+        std::cout << "StateParser 验证: 通过" << std::endl;
+    } else {
+        std::cout << "StateParser 验证: 失败（详见日志）" << std::endl;
+    }
     Logger::instance().close();
     return 0;
 }

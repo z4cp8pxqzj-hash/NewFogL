@@ -269,9 +269,13 @@ NewFogL 补充文档 4 —— 模块依赖图
 	被依赖：ui
 
 	文件：
-		· StdoutReader.h / .cpp
-		· StateParser.h / .cpp
-		· LogForwarder.h / .cpp
+		· StateParser.h / .cpp		解析 [STATE] 行
+		· LogForwarder.h / .cpp		转发日志行到 UI
+
+	说明：
+		· 原设计中的 stdout 读取器（读管道 + 逐行拆分）
+		  已合并至 process/ProcessLauncher::executeAndWait
+		· ipc 层不再单独实现该读取器
 
 
 --------------------------------------------------------------------------------
@@ -479,8 +483,8 @@ NewFogL 补充文档 4 —— 模块依赖图
 	PathResolver.getXxx()
 		↓
 	ProcessLauncher.launchLoader()
+		（内部：CreatePipe + 子线程读管道 + 逐行回调）
 		↓ 内部调用
-	StdoutReader.start()
 	StateParser.parse()
 	LogForwarder.forward()
 		↓ 进程退出
