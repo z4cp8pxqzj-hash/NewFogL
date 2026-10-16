@@ -5,6 +5,24 @@ project(NewFogL VERSION 1.0.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_executable(NewFogL
+# 告诉 MSVC 源文件是 UTF-8，避免中文注释被按 GBK 错读
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
+set(SOURCES
     src/main.cpp
+    src/core/Constants.h
+    src/core/Logger.h
+    src/core/Logger.cpp
+    src/core/PathResolver.h
+    src/core/PathResolver.cpp
+    src/fs/FileUtil.h
+    src/fs/FileUtil.cpp
+    src/fs/HardLink.h
+    src/fs/HardLink.cpp
 )
+
+add_executable(NewFogL ${SOURCES})
+
+target_include_directories(NewFogL PRIVATE src)
