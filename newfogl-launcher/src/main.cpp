@@ -16,7 +16,7 @@
 #include "guardian/CrashDetector.h"
 #include "ipc/StateParser.h"
 #include "ipc/LogForwarder.h"
-
+#include "guardian/CrashAnalyzer.h"
 /**
  * main.cpp - 启动器入口
  *
@@ -689,7 +689,114 @@ namespace {
 
         Logger::instance().info("Launcher", "LogForwarder 验证通过");
         return true;
+ 
     }
+
+
+        /**
+     * 验证 CrashAnalyzer 的关键词匹配
+     *
+     * 文档依据：04 号文档 8.2 节
+     *
+     * @param logsDir 沙盒目录
+     * @return 全部通过返回 true
+     */
+    bool verifyCrashAnalyzer(const std::string& logsDir) {
+        using namespace NewFogL;
+
+        bool ok = true;
+
+        struct Case {
+            const char* content;
+            const char* expectContains;
+        };
+        const Case cases[] = {
+            {"java.lang.OutOfMemoryError: Java heap space",          "内存不足"},
+            {"java.lang.NoClassDefFoundError: com/foo/Bar",          "缺少依赖库"},
+            {"org.spongepowered.asm.mixin.MixinApplyError: boom",    "Mixin"},
+            {"[ERROR] [PreFlight] 依赖缺失: create 需要 flywheel",   "缺少依赖"},
+            {"[INFO] [Scanner] 扫描到 47 个模组",                    ""},
+        };
+
+        int idx = 0;
+        for (const auto& c : cases) {
+            std::string path = logsDir + "\\crashanalyzer-smoke-"
+                             + std::to_string(idx++) + ".log";
+            FileUtil::writeFile(path, c.content);
+
+            std::string got = CrashAnalyzer::analyze(path);
+            FileUtil::deleteFile(path);
+
+            if (got.empty()) {
+                Logger::instance().error("Launcher",
+                    "CrashAnalyzer 验证失败: 返回空串");
+                ok = false;
+                continue;
+            }
+            if (c.expectContains[0] != '\0'
+                && got.find(c.expectContains) == std::string::npos) {
+                Logger::instance().error("Launcher",
+                    std::string("CrashAnalyzer 验证失败: 期望包含 \"")
+                    + c.expectContains + "\" 实际 \"" + got + "\"");
+                ok = false;
+            }
+        }
+
+        // ---- 文件不存在：应返回兜底文案 ----
+        std::string missing = logsDir + "\\crashanalyzer-missing.log";
+        FileUtil::deleteFile(missing);
+        if (CrashAnalyzer::analyze(missing)
+            != CrashAnalyzer::fallbackMessage()) {
+            Logger::instance().error("Launcher",
+                "CrashAnalyzer 验证失败: 文件不存在时未返回兜底文案");
+            ok = false;
+        }
+
+        // ---- 只扫末尾 100 行：关键词在第 1 行、文件共 150 行 → 不应命中 ----
+        {
+            std::string path = logsDir + "\\crashanalyzer-window.log";
+            std::string body = "java.lang.OutOfMemoryError\n";
+            for (int i = 0; i < 149; ++i) {
+                body += "[INFO] 普通日志行\n";
+            }
+            FileUtil::writeFile(path, body);
+
+            std::string got = CrashAnalyzer::analyze(path);
+            FileUtil::deleteFile(path);
+
+            if (got != CrashAnalyzer::fallbackMessage()) {
+                Logger::instance().error("Launcher",
+                    "CrashAnalyzer 验证失败: 命中了 100 行窗口之外的关键词");
+                ok = false;
+            }
+        }
+
+        // ---- 关键词在最后一行 → 应命中 ----
+        {
+            std::string path = logsDir + "\\crashanalyzer-tail.log";
+            std::string body;
+            for (int i = 0; i < 149; ++i) {
+                body += "[INFO] 普通日志行\n";
+            }
+            body += "java.lang.OutOfMemoryError\n";
+            FileUtil::writeFile(path, body);
+
+            std::string got = CrashAnalyzer::analyze(path);
+            FileUtil::deleteFile(path);
+
+            if (got.find("内存不足") == std::string::npos) {
+                Logger::instance().error("Launcher",
+                    "CrashAnalyzer 验证失败: 末尾关键词未命中");
+                ok = false;
+            }
+        }
+
+        if (ok) {
+            Logger::instance().info("Launcher", "CrashAnalyzer 验证通过");
+        }
+        return ok;
+    }
+
 }
 
 /**
@@ -786,6 +893,12 @@ int main() {
     } else {
         std::cout << "LogForwarder 验证: 失败（详见日志）" << std::endl;
     }
+        if (verifyCrashAnalyzer(logsDir)) {
+        std::cout << "CrashAnalyzer 验证: 通过" << std::endl;
+    } else {
+        std::cout << "CrashAnalyzer 验证: 失败（详见日志）" << std::endl;
+    }
+    
     Logger::instance().close();
     return 0;
 }
