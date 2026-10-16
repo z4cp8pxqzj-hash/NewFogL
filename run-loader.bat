@@ -1,0 +1,58 @@
+@echo off
+chcp 65001 >nul
+title NewFogL 加载器测试
+
+REM ============ 找 JDK 21 ============
+set "JAVA_HOME="
+
+for /d %%i in ("C:\Program Files\Java\jdk-21*") do (
+    if exist "%%i\bin\java.exe" set "JAVA_HOME=%%i"
+)
+for /d %%i in ("C:\Program Files\Eclipse Adoptium\jdk-21*") do (
+    if exist "%%i\bin\java.exe" set "JAVA_HOME=%%i"
+)
+for /d %%i in ("C:\Program Files\Microsoft\jdk-21*") do (
+    if exist "%%i\bin\java.exe" set "JAVA_HOME=%%i"
+)
+
+if not defined JAVA_HOME (
+    echo [错误] 找不到 JDK 21
+    pause
+    exit /b 1
+)
+
+REM ============ 检查编译产物 ============
+set "CLASSES=%~dp0newfog-loader\build\classes"
+
+if not exist "%CLASSES%\com\newfogl\loader\Main.class" (
+    echo [错误] 找不到编译产物
+    echo 请先运行 build.bat
+    pause
+    exit /b 1
+)
+
+REM ============ mod 目录（项目内 test-mods） ============
+set "MODS_DIR=%~dp0test-mods"
+
+if not exist "%MODS_DIR%" (
+    echo [错误] 找不到 test-mods 目录
+    echo 请确认 %MODS_DIR%
+    pause
+    exit /b 1
+)
+
+REM ============ 运行 ============
+echo ========================================
+echo   NewFogL 加载器测试
+echo ========================================
+echo.
+echo JDK:      %JAVA_HOME%
+echo 类目录:   %CLASSES%
+echo mods 目录: %MODS_DIR%
+echo.
+
+cd /d "%CLASSES%"
+"%JAVA_HOME%\bin\java" -Dfile.encoding=UTF-8 com.newfogl.loader.Main "%MODS_DIR%"
+
+echo.
+pause
