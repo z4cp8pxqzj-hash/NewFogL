@@ -17,14 +17,21 @@ set(SOURCES
     src/core/Logger.cpp
     src/core/PathResolver.h
     src/core/PathResolver.cpp
+    src/core/Config.h
+    src/core/Config.cpp
     src/fs/FileUtil.h
     src/fs/FileUtil.cpp
     src/fs/HardLink.h
     src/fs/HardLink.cpp
     src/fs/FileLock.h
     src/fs/FileLock.cpp
+    src/fs/Junction.h
+    src/fs/Junction.cpp
 )
 
 add_executable(NewFogL ${SOURCES})
 
-target_include_directories(NewFogL PRIVATE src)
+target_include_directories(NewFogL PRIVATE
+    src
+    third_party/nlohmann-json/include
+)

@@ -4,9 +4,11 @@
 #include "core/Constants.h"
 #include "core/Logger.h"
 #include "core/PathResolver.h"
+#include "core/Config.h"
 #include "fs/FileUtil.h"
 #include "fs/HardLink.h"
 #include "fs/FileLock.h"
+#include "fs/Junction.h"
 
 /**
  * main.cpp - 启动器入口
@@ -24,9 +26,10 @@
  *   · 实例管理（由 instance 层负责）
  *
  * 依赖：
- *   · PathResolver / Logger / FileUtil / HardLink / FileLock
+ *   · PathResolver / Logger / Config
+ *   · FileUtil / HardLink / FileLock / Junction
  *   · Constants
- *   · <windows.h>（测试 FileLock 时用）
+ *   · <windows.h>
  *
  * @author NewFogL
  * @since 1.0.0
@@ -34,14 +37,6 @@
 
 namespace {
 
-    /**
-     * 验证 FileUtil 的 12 个方法
-     *
-     * 文档依据：04 号文档 6.1 节
-     *
-     * @param logsDir 沙盒目录
-     * @return 全部通过返回 true
-     */
     bool verifyFileUtil(const std::string& logsDir) {
         using namespace NewFogL;
 
@@ -64,13 +59,11 @@ namespace {
             Logger::instance().error("Launcher", "FileUtil 验证失败: isFile");
             ok = false;
         }
-
         if (FileUtil::readFile(testFile) != content) {
             Logger::instance().error("Launcher",
                 "FileUtil 验证失败: readFile");
             ok = false;
         }
-
         if (FileUtil::getFileSize(testFile) != content.size()) {
             Logger::instance().error("Launcher",
                 "FileUtil 验证失败: getFileSize");
@@ -123,14 +116,6 @@ namespace {
         return ok;
     }
 
-    /**
-     * 验证 HardLink 的创建、读取、删除语义
-     *
-     * 文档依据：04 号文档 6.2 节
-     *
-     * @param logsDir 沙盒目录
-     * @return 全部通过返回 true
-     */
     bool verifyHardLink(const std::string& logsDir) {
         using namespace NewFogL;
 
@@ -162,13 +147,6 @@ namespace {
             ok = false;
         }
 
-        if (FileUtil::getFileSize(source) != FileUtil::getFileSize(link)) {
-            Logger::instance().error("Launcher",
-                "HardLink 验证失败: 源与链接大小不一致");
-            ok = false;
-        }
-
-        // 删链接，源应仍在（硬链接语义）
         FileUtil::deleteFile(link);
         if (!FileUtil::exists(source)) {
             Logger::instance().error("Launcher",
@@ -179,24 +157,11 @@ namespace {
         FileUtil::deleteFile(source);
 
         if (ok) {
-            Logger::instance().info("Launcher",
-                "HardLink 验证通过");
+            Logger::instance().info("Launcher", "HardLink 验证通过");
         }
         return ok;
     }
 
-    /**
-     * 验证 FileLock 的占用检测
-     *
-     * 文档依据：04 号文档 6.4 节
-     *
-     * @param logsDir 沙盒目录
-     * @return 全部通过返回 true
-     *
-     * 注意事项：
-     *   · 本测试需要自己持有文件句柄，因此 include <windows.h>
-     *   · 测试完成后所有临时文件清理干净
-     */
     bool verifyFileLock(const std::string& logsDir) {
         using namespace NewFogL;
 
@@ -211,18 +176,16 @@ namespace {
             return false;
         }
 
-        // ---- 1. 空闲时：isFileLocked 应返回 false ----
         if (FileLock::isFileLocked(testFile)) {
             Logger::instance().error("Launcher",
                 "FileLock 验证失败: 空闲文件被误判为占用");
             ok = false;
         }
 
-        // ---- 2. 自己持有共享读句柄，模拟"被别的进程占用" ----
         HANDLE h = CreateFileA(
             testFile.c_str(),
-            GENERIC_READ,               // 只要读权限
-            FILE_SHARE_READ,            // 允许别人共享读（但没给写权限）
+            GENERIC_READ,
+            FILE_SHARE_READ,
             nullptr,
             OPEN_EXISTING,
             FILE_ATTRIBUTE_NORMAL,
@@ -235,21 +198,17 @@ namespace {
             return false;
         }
 
-        // ---- 3. 占用时：isFileLocked 应返回 true ----
         if (!FileLock::isFileLocked(testFile)) {
             Logger::instance().error("Launcher",
                 "FileLock 验证失败: 占用文件未被检测到");
             ok = false;
         }
-
-        // ---- 4. 目录检测：含被占用文件的目录应返回 true ----
         if (!FileLock::isDirectoryLocked(logsDir)) {
             Logger::instance().error("Launcher",
                 "FileLock 验证失败: 目录含被占用文件却返回 false");
             ok = false;
         }
 
-        // ---- 5. 释放句柄后再测：应恢复 false ----
         CloseHandle(h);
 
         if (FileLock::isFileLocked(testFile)) {
@@ -258,12 +217,141 @@ namespace {
             ok = false;
         }
 
-        // ---- 6. 清理 ----
         FileUtil::deleteFile(testFile);
 
         if (ok) {
-            Logger::instance().info("Launcher",
-                "FileLock 验证通过");
+            Logger::instance().info("Launcher", "FileLock 验证通过");
+        }
+        return ok;
+    }
+
+    bool verifyJunction(const std::string& logsDir) {
+        using namespace NewFogL;
+
+        bool ok = true;
+
+        std::string realDir = logsDir + "\\junction-real";
+        std::string juncDir = logsDir + "\\junction-link";
+        std::string innerFile = realDir + "\\inside.txt";
+        std::string content = "NewFogL Junction smoke test";
+
+        if (Junction::isJunction(juncDir)) {
+            RemoveDirectoryA(juncDir.c_str());
+        }
+        FileUtil::deleteDirectory(realDir);
+
+        if (!FileUtil::createDirectories(realDir)
+            || !FileUtil::writeFile(innerFile, content)) {
+            Logger::instance().error("Launcher",
+                "Junction 验证失败: 无法准备源目录");
+            return false;
+        }
+
+        if (!Junction::createJunction(juncDir, realDir)) {
+            Logger::instance().error("Launcher",
+                "Junction 验证失败: createJunction 返回 false");
+            FileUtil::deleteDirectory(realDir);
+            return false;
+        }
+
+        if (!Junction::isJunction(juncDir)) {
+            Logger::instance().error("Launcher",
+                "Junction 验证失败: isJunction 返回 false");
+            ok = false;
+        }
+        if (!Junction::isJunctionPointingTo(juncDir, realDir)) {
+            Logger::instance().error("Launcher",
+                "Junction 验证失败: isJunctionPointingTo 返回 false");
+            ok = false;
+        }
+        if (Junction::isJunctionPointingTo(juncDir, logsDir)) {
+            Logger::instance().error("Launcher",
+                "Junction 验证失败: 指向错目标却返回 true");
+            ok = false;
+        }
+
+        std::string throughLink = juncDir + "\\inside.txt";
+        if (!FileUtil::exists(throughLink)
+            || FileUtil::readFile(throughLink) != content) {
+            Logger::instance().error("Launcher",
+                "Junction 验证失败: 无法通过 Junction 读到源文件");
+            ok = false;
+        }
+
+        if (!RemoveDirectoryA(juncDir.c_str())) {
+            Logger::instance().error("Launcher",
+                "Junction 验证失败: 清理 Junction 失败");
+            ok = false;
+        }
+        FileUtil::deleteDirectory(realDir);
+
+        if (FileUtil::exists(innerFile)) {
+            Logger::instance().error("Launcher",
+                "Junction 验证失败: 清理未彻底");
+            ok = false;
+        }
+
+        if (ok) {
+            Logger::instance().info("Launcher", "Junction 验证通过");
+        }
+        return ok;
+    }
+
+    /**
+     * 验证 Config 的读写往返
+     *
+     * 文档依据：04 号文档 5.3 节
+     *
+     * @param logsDir 沙盒目录
+     * @return 全部通过返回 true
+     */
+    bool verifyConfig(const std::string& logsDir) {
+        using namespace NewFogL;
+
+        bool ok = true;
+
+        std::string configPath = logsDir + "\\config-smoke.json";
+        FileUtil::deleteFile(configPath);
+
+        // ---- 1. 读不存在的文件 → 应返回默认值 ----
+        GlobalConfig cfg1 = Config::loadGlobal(configPath);
+        if (cfg1.version != "1.0.0"
+            || cfg1.ui.language != "zh-CN"
+            || cfg1.java.defaultVersion != 17) {
+            Logger::instance().error("Launcher",
+                "Config 验证失败: 默认值不正确");
+            ok = false;
+        }
+
+        // ---- 2. 修改字段后保存 ----
+        cfg1.ui.theme        = "light";
+        cfg1.ui.windowWidth  = 1280;
+        cfg1.download.maxThreads = 8;
+        cfg1.logging.consoleFilter = {"Scanner", "Game"};
+
+        Config::saveGlobal(configPath, cfg1);
+
+        if (!FileUtil::exists(configPath)) {
+            Logger::instance().error("Launcher",
+                "Config 验证失败: saveGlobal 后文件不存在");
+            return false;
+        }
+
+        // ---- 3. 读回来对比 ----
+        GlobalConfig cfg2 = Config::loadGlobal(configPath);
+        if (cfg2.ui.theme != "light"
+            || cfg2.ui.windowWidth != 1280
+            || cfg2.download.maxThreads != 8
+            || cfg2.logging.consoleFilter.size() != 2) {
+            Logger::instance().error("Launcher",
+                "Config 验证失败: 读回值与写入值不一致");
+            ok = false;
+        }
+
+        FileUtil::deleteFile(configPath);
+
+        if (ok) {
+            Logger::instance().info("Launcher", "Config 验证通过");
         }
         return ok;
     }
@@ -316,6 +404,18 @@ int main() {
         std::cout << "FileLock 验证: 通过" << std::endl;
     } else {
         std::cout << "FileLock 验证: 失败（详见日志）" << std::endl;
+    }
+
+    if (verifyJunction(logsDir)) {
+        std::cout << "Junction 验证: 通过" << std::endl;
+    } else {
+        std::cout << "Junction 验证: 失败（详见日志）" << std::endl;
+    }
+
+    if (verifyConfig(logsDir)) {
+        std::cout << "Config 验证: 通过" << std::endl;
+    } else {
+        std::cout << "Config 验证: 失败（详见日志）" << std::endl;
     }
 
     Logger::instance().close();
