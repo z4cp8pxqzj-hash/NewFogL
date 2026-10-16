@@ -1,3 +1,5 @@
+
+package com.newfogl.loader.model;
 /*
  * LoaderTag - 模组加载器标签
  *
