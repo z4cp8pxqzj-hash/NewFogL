@@ -22,44 +22,23 @@ import java.util.Set;
  * 职责：
  *   · 检查加载器归属不明的模组（UNKNOWN）
  *   · 检查硬依赖是否缺失
- *   · 检查硬依赖版本是否匹配
+ *   · 检查硬依赖版本是否匹配（支持 Maven 区间、操作符、复合范围）
  *   · 检查软依赖是否缺失（缺失打 WARN，不拦）
  *   · 支持 jar-in-jar：捆绑的嵌套 mod 视为已提供
  *   · 跳过 Fabric API 子模块（fabric-* 前缀）
  *
  * 不负责：
  *   · 中止启动（由 PreFlightChecker 捕获后处理）
- *
- * 被依赖：
- *   · PreFlightChecker - 六道红线第三道
  */
 public class DependencyChecker {
 
-    /**
-     * 系统级依赖，不在 mods 文件夹里，跳过检查
-     */
     private static final Set<String> SYSTEM_DEPS = new HashSet<>(Arrays.asList(
-            "minecraft",
-            "java",
-            "forge",
-            "neoforge",
-            "fabricloader",
-            "fabric-api",
-            "fabric",
-            "mcp"
+            "minecraft", "java", "forge", "neoforge",
+            "fabricloader", "fabric-api", "fabric", "mcp"
     ));
 
-    /**
-     * 检查依赖是否完整
-     *
-     * @param mods   所有已解析的模组
-     * @param logger 日志
-     * @throws FatalArbitrationError 检测到硬依赖问题时抛出
-     */
     public static void check(List<ModDescriptor> mods, NewFogLogger logger) {
-        // 建立 modId → ModDescriptor 的索引
         Map<String, ModDescriptor> byModId = new HashMap<>();
-        // 所有被 jar-in-jar 打包的 modId
         Set<String> bundledIds = new HashSet<>();
 
         for (ModDescriptor mod : mods) {
@@ -68,7 +47,6 @@ public class DependencyChecker {
         }
 
         for (ModDescriptor mod : mods) {
-            // 检查1：加载器归属不明
             if (mod.getLoaderType() == LoaderTag.UNKNOWN) {
                 List<String> affected = new ArrayList<>();
                 affected.add(mod.getJarFileName());
@@ -77,7 +55,7 @@ public class DependencyChecker {
                 throw new FatalArbitrationError("DependencyMissing", message, affected);
             }
 
-            // 检查2：硬依赖缺失 + 版本范围不匹配
+            // 硬依赖
             for (Dependency dep : mod.getHardDeps()) {
                 String depId = dep.getModId();
 
@@ -96,7 +74,7 @@ public class DependencyChecker {
 
                     String message = "模组 " + mod.getModId()
                             + " 依赖 " + depId
-                            + " 版本 " + dep.getVersionRange()
+                            + " 版本 " + decodeUnicode(dep.getVersionRange())
                             + "，但本地未找到";
 
                     throw new FatalArbitrationError("DependencyMissing", message, affected);
@@ -109,14 +87,14 @@ public class DependencyChecker {
 
                     String message = "模组 " + mod.getModId()
                             + " 依赖 " + depId
-                            + " 版本 " + dep.getVersionRange()
+                            + " 版本 " + decodeUnicode(dep.getVersionRange())
                             + "，但本地版本是 " + depMod.getVersion();
 
                     throw new FatalArbitrationError("DependencyMissing", message, affected);
                 }
             }
 
-            // 检查3：软依赖缺失 → WARN，不拦
+            // 软依赖 → WARN
             for (Dependency dep : mod.getSoftDeps()) {
                 String depId = dep.getModId();
 
@@ -127,41 +105,24 @@ public class DependencyChecker {
                     continue;
                 }
 
-                             logger.warn(LogModule.PreFlight,
+                logger.warn(LogModule.PreFlight,
                         "模组 " + mod.getModId()
                         + " 的依赖 " + depId
-                        + " 版本 " + dep.getVersionRange()
+                        + " 版本 " + decodeUnicode(dep.getVersionRange())
                         + " 未安装，若游戏崩溃可能与缺少该依赖有关");
             }
         }
     }
 
-    /**
-     * 判断某个依赖是否应该跳过检查
-     *
-     * 跳过规则：
-     *   · 系统依赖
-     *   · Fabric API 子模块（fabric- 前缀）
-     *   · 当前 mod 自己捆绑的
-     */
     private static boolean shouldSkip(String depId,
                                       ModDescriptor mod,
                                       Set<String> bundledIds) {
-        if (SYSTEM_DEPS.contains(depId)) {
-            return true;
-        }
-        if (depId.startsWith("fabric-")) {
-            return true;
-        }
-        if (mod.getBundledModIds().contains(depId)) {
-            return true;
-        }
+        if (SYSTEM_DEPS.contains(depId)) return true;
+        if (depId.startsWith("fabric-")) return true;
+        if (mod.getBundledModIds().contains(depId)) return true;
         return false;
     }
 
-    /**
-     * 判断版本是否匹配范围
-     */
     private static boolean versionMatches(String version, String range) {
         if (range == null || range.isEmpty() || "*".equals(range.trim())) {
             return true;
@@ -173,6 +134,19 @@ public class DependencyChecker {
         version = stripSuffix(version.trim());
         range = decodeUnicode(range.trim());
 
+        // 复合范围：空格分隔的多段约束，全部满足才算匹配
+        // 例：">=0.6.3 <1.0.0"
+        if (!range.startsWith("[") && !range.startsWith("(")
+                && range.contains(" ")) {
+            String[] parts = range.split("\\s+");
+            for (String part : parts) {
+                if (!part.isEmpty() && !versionMatches(version, part)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         if (range.startsWith("[") || range.startsWith("(")) {
             return checkMavenRange(version, range);
         }
@@ -181,17 +155,14 @@ public class DependencyChecker {
 
     private static String stripSuffix(String version) {
         int plus = version.indexOf('+');
-        if (plus > 0) {
-            version = version.substring(0, plus);
-        }
+        if (plus > 0) version = version.substring(0, plus);
         int dash = version.indexOf('-');
-        if (dash > 0) {
-            version = version.substring(0, dash);
-        }
+        if (dash > 0) version = version.substring(0, dash);
         return version;
     }
 
     private static String decodeUnicode(String input) {
+        if (input == null) return null;
         StringBuilder sb = new StringBuilder();
         int i = 0;
         while (i < input.length()) {
@@ -203,7 +174,7 @@ public class DependencyChecker {
                     i += 6;
                     continue;
                 } catch (NumberFormatException e) {
-                    // 忽略，继续
+                    // 忽略
                 }
             }
             sb.append(c);
@@ -232,9 +203,7 @@ public class DependencyChecker {
         for (int i = 0; i < len; i++) {
             int ai = i < a.length ? a[i] : 0;
             int bi = i < b.length ? b[i] : 0;
-            if (ai != bi) {
-                return Integer.compare(ai, bi);
-            }
+            if (ai != bi) return Integer.compare(ai, bi);
         }
         return 0;
     }
@@ -254,15 +223,11 @@ public class DependencyChecker {
 
         if (!low.isEmpty()) {
             int c = compareVersions(version, low);
-            if (inclLow ? c < 0 : c <= 0) {
-                return false;
-            }
+            if (inclLow ? c < 0 : c <= 0) return false;
         }
         if (!high.isEmpty()) {
             int c = compareVersions(version, high);
-            if (inclHigh ? c > 0 : c >= 0) {
-                return false;
-            }
+            if (inclHigh ? c > 0 : c >= 0) return false;
         }
         return true;
     }
@@ -272,38 +237,27 @@ public class DependencyChecker {
         String target;
 
         if (range.startsWith(">=")) {
-            op = ">=";
-            target = range.substring(2).trim();
+            op = ">="; target = range.substring(2).trim();
         } else if (range.startsWith("<=")) {
-            op = "<=";
-            target = range.substring(2).trim();
+            op = "<="; target = range.substring(2).trim();
         } else if (range.startsWith(">")) {
-            op = ">";
-            target = range.substring(1).trim();
+            op = ">"; target = range.substring(1).trim();
         } else if (range.startsWith("<")) {
-            op = "<";
-            target = range.substring(1).trim();
+            op = "<"; target = range.substring(1).trim();
         } else if (range.startsWith("=")) {
-            op = "=";
-            target = range.substring(1).trim();
+            op = "="; target = range.substring(1).trim();
         } else {
-            op = "=";
-            target = range;
+            op = "="; target = range;
         }
 
         int c = compareVersions(version, target);
         switch (op) {
-            case ">=":
-                return c >= 0;
-            case "<=":
-                return c <= 0;
-            case ">":
-                return c > 0;
-            case "<":
-                return c < 0;
+            case ">=": return c >= 0;
+            case "<=": return c <= 0;
+            case ">":  return c > 0;
+            case "<":  return c < 0;
             case "=":
-            default:
-                return c == 0;
+            default:   return c == 0;
         }
     }
 }

@@ -22,10 +22,14 @@ import java.util.zip.ZipInputStream;
  * 文档依据：03 号文档（mod加载器开发文档）6.4 节
  *
  * 职责：
- *   · 解析 META-INF/mods.toml
+ *   · 解析 META-INF/neoforge.mods.toml（优先）或 META-INF/mods.toml
  *   · 提取 modId、version、displayName、依赖
  *   · 提取 jar-in-jar 里打包的嵌套 mod（bundledModIds）
  *   · 封装成 ModDescriptor
+ *
+ * 支持的 mods 格式：
+ *   · [[mods]] 块（标准 Forge 模板）
+ *   · mods = [ {...} ] 内联数组（Modrinth 生成的 datapack 转 mod）
  *
  * 不负责：
  *   · 判断 jar 属于 Forge 还是 NeoForge（由 LoaderDetector 负责）
@@ -34,6 +38,7 @@ import java.util.zip.ZipInputStream;
 public class ForgeParser {
 
     private static final String MODS_TOML = "META-INF/mods.toml";
+    private static final String NEOFORGE_MODS_TOML = "META-INF/neoforge.mods.toml";
     private static final String JARJAR_PREFIX = "META-INF/jarjar/";
 
     private static final Pattern STRING_KV =
@@ -42,8 +47,13 @@ public class ForgeParser {
     private static final Pattern BOOL_KV =
             Pattern.compile("(\\w+)\\s*=\\s*(true|false)");
 
+    // 标准 [[mods]] 块
     private static final Pattern MODS_BLOCK =
             Pattern.compile("\\[\\[mods\\]\\]([\\s\\S]*?)(?=\\[\\[|$)");
+
+    // 内联数组：mods = [ { modId = '...', ... }, ... ]
+    private static final Pattern MODS_INLINE =
+            Pattern.compile("mods\\s*=\\s*\\[([\\s\\S]*?)\\]", Pattern.DOTALL);
 
     private static final Pattern DEPS_BLOCK =
             Pattern.compile("\\[\\[dependencies\\.[^\\]]+\\]\\]([\\s\\S]*?)(?=\\[\\[|$)");
@@ -54,7 +64,11 @@ public class ForgeParser {
         mod.setLoaderType(loaderType);
 
         try (ZipFile zip = new ZipFile(jarPath.toFile())) {
-            ZipEntry entry = zip.getEntry(MODS_TOML);
+            // 优先 neoforge.mods.toml，找不到再回退 mods.toml
+            ZipEntry entry = zip.getEntry(NEOFORGE_MODS_TOML);
+            if (entry == null) {
+                entry = zip.getEntry(MODS_TOML);
+            }
             if (entry == null) {
                 return mod;
             }
@@ -75,7 +89,6 @@ public class ForgeParser {
 
             parseDependenciesBlocks(toml, mod);
 
-            // 读取 jar-in-jar 里的嵌套 mod
             Set<String> bundled = readBundledModIds(zip);
             mod.getBundledModIds().addAll(bundled);
         }
@@ -83,13 +96,29 @@ public class ForgeParser {
         return mod;
     }
 
+    /**
+     * 解析 mods 声明
+     * 支持两种格式：[[mods]] 块 和 mods = [...] 内联数组
+     */
     private static void parseModsBlock(String toml, ModDescriptor mod) {
+        // 1. 优先匹配 [[mods]] 块（标准格式）
         Matcher blockMatcher = MODS_BLOCK.matcher(toml);
-        if (!blockMatcher.find()) {
+        if (blockMatcher.find()) {
+            parseKvInto(blockMatcher.group(1), mod);
             return;
         }
 
-        String block = blockMatcher.group(1);
+        // 2. 回退到内联数组格式（Modrinth 生成的 datapack 转 mod）
+        Matcher inlineMatcher = MODS_INLINE.matcher(toml);
+        if (inlineMatcher.find()) {
+            parseKvInto(inlineMatcher.group(1), mod);
+        }
+    }
+
+    /**
+     * 从一段 TOML 文本里提取 modId / version / displayName
+     */
+    private static void parseKvInto(String block, ModDescriptor mod) {
         Matcher kv = STRING_KV.matcher(block);
         while (kv.find()) {
             String key = kv.group(1);
@@ -182,9 +211,6 @@ public class ForgeParser {
 
     /**
      * 读取 META-INF/jarjar/ 下所有嵌套 jar 的 modId
-     *
-     * Forge 的 jar-in-jar 机制允许 mod 把前置打包进自己的 jar。
-     * 这些嵌套 mod 会在运行时被 Forge 解包加载，因此也算"已提供"。
      */
     private static Set<String> readBundledModIds(ZipFile zip) {
         Set<String> modIds = new HashSet<>();
