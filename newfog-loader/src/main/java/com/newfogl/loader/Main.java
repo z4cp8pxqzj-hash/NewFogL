@@ -44,9 +44,14 @@ import java.util.Map;
  *   [7] 部署              ✅
  *   [8] 沙盒规划          ✅
  *   [9] 生成启动脚本      ✅
- *   [10] 拉起游戏         ✅（检测路径，缺失则跳过）
+ *   [10] 拉起游戏         ✅（原版 1.20.1，不含加载器核心）
  */
 public class Main {
+
+    // ============ 启动窗口开关 ============
+    // 修改下面两行控制下次启动：
+    private static final boolean FULLSCREEN = true;        // true = 全屏，false = 窗口
+    private static final String LANGUAGE = "zh_cn";        // "zh_cn" / "en_us"，null = 不改
 
     public static void main(String[] args) {
         try {
@@ -100,13 +105,8 @@ public class Main {
                 List<List<String>> cycles = tarjan.findCycleGroups();
                 CycleGroupResolver.Result cycleResult = CycleGroupResolver.resolve(cycles);
                 cycleGroups = cycleResult.getGroups();
-
                 logger.warn(LogModule.Resolver,
                         "发现 " + cycleGroups.size() + " 个环组");
-                for (CycleGroupResolver.CycleGroup group : cycleGroups) {
-                    logger.info(LogModule.Resolver,
-                            "环组 " + group.getGroupId() + ": " + group.getNodes());
-                }
             } else {
                 logger.info(LogModule.Resolver,
                         "拓扑排序完成，共 " + sortResult.getSorted().size() + " 个节点");
@@ -128,9 +128,6 @@ public class Main {
             SharedLibraryResolver.Result sharedResult = SharedLibraryResolver.resolve(mods);
             logger.info(LogModule.Arbiter,
                     "共享库识别: " + sharedResult.getSharedLibs().size() + " 个");
-            for (String lib : sharedResult.getSharedLibs()) {
-                logger.info(LogModule.Arbiter, "  共享库: " + lib);
-            }
 
             List<SandboxPlanner.SandboxPlan> plans = SandboxPlanner.plan(mods);
             logger.info(LogModule.Arbiter, "沙盒规划完成");
@@ -150,19 +147,19 @@ public class Main {
             if (verdict == CacheValidator.Verdict.MATCH) {
                 logger.info(LogModule.Deploy, "指纹一致，跳过部署");
             } else {
-                // 阶段7：部署
                 ModDeployer deployer = new ModDeployer(logger);
                 ModDeployer.Result deployResult = deployer.deploy(mods, cacheDir);
                 DeployManifestWriter.write(cacheDir, deployResult.getMappings(), logger);
                 CacheValidator.writeFingerprint(cacheDir, fingerprint);
             }
 
-            // 阶段9：组装 JVM 参数 + 生成启动计划 + 生成启动脚本
+            // 阶段9：JVM 参数 + 启动计划 + 启动脚本
             String instanceName = "test";
+            Path mcDir = Path.of("test-mc");
             Path scriptDir = Path.of("newfog-loader/build/scripts");
             Path gameDir = Path.of("newfog-loader/build/cache/game");
-            Path assetsDir = Path.of("newfog-loader/build/cache/assets");
-            Path javaPath = Path.of("runtime/jre-17/bin/java.exe");
+            Path assetsDir = mcDir.resolve("assets");
+            Path javaPath = mcDir.resolve("runtime/jre-17/bin/java.exe");
             Path configDir = cacheDir.resolve("configs");
 
             List<String> jvmArgs = JvmArgsBuilder.build("4G", "2G", configDir, null);
@@ -191,16 +188,23 @@ public class Main {
                     mods,
                     logger);
 
-            // 阶段10：拉起游戏（缺失路径则跳过）
-            if (Files.exists(javaPath) && Files.exists(gameDir)) {
-                logger.info(LogModule.Launcher, "拉起游戏进程");
+            // 阶段10：拉起游戏（原版 1.20.1）
+            if (Files.exists(javaPath)) {
+                logger.info(LogModule.Launcher, "拉起游戏进程（原版 1.20.1）");
                 int exitCode = GameProcessLauncher.launch(
-                        javaPath, gameDir, assetsDir, jvmArgs, logger);
+                        javaPath,
+                        mcDir,
+                        gameDir,
+                        assetsDir,
+                        jvmArgs,
+                        "Player",
+                        FULLSCREEN,
+                        LANGUAGE,
+                        logger);
                 logger.info(LogModule.Launcher, "游戏退出码: " + exitCode);
             } else {
                 logger.warn(LogModule.Launcher,
-                        "游戏运行环境不完整，跳过阶段10（Java=" + javaPath
-                        + ", gameDir=" + gameDir + "）");
+                        "Java 17 不存在，跳过阶段10: " + javaPath);
             }
 
             logger.info(LogModule.Launcher, "加载器完成（阶段1~10 全部实现）");
@@ -224,17 +228,11 @@ public class Main {
 
             switch (mod.getLoaderType()) {
                 case FORGE:
-                    prefix = "F";
-                    num = forgeCount++;
-                    break;
+                    prefix = "F"; num = forgeCount++; break;
                 case NEOFORGE:
-                    prefix = "N";
-                    num = neoForgeCount++;
-                    break;
+                    prefix = "N"; num = neoForgeCount++; break;
                 case FABRIC:
-                    prefix = "B";
-                    num = fabricCount++;
-                    break;
+                    prefix = "B"; num = fabricCount++; break;
                 default:
                     continue;
             }

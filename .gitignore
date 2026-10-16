@@ -1,17 +1,17 @@
-# Compiled class file
+# ============ 编译产物 ============
 *.class
+build/
+out/
+target/
+bin/
+.gradle/
 
-# Log file
+# ============ 日志与崩溃 ============
 *.log
+hs_err_pid*
+replay_pid*
 
-# BlueJ files
-*.ctxt
-
-# Mobile Tools for Java (J2ME)
-.mtj.tmp/
-
-# Package Files #
-*.jar
+# ============ 打包文件 ============
 *.war
 *.nar
 *.ear
@@ -19,8 +19,33 @@
 *.tar.gz
 *.rar
 
-# virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
-hs_err_pid*
-replay_pid*
-build/
+# ============ IDE / 编辑器 ============
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+.settings/
+.project
+.classpath
+*.swp
+*~
+
+# ============ Java ============
+.mtj.tmp/
+
+# ============ 测试数据 ============
+# 本地测试用的 mod 与 MC 环境，不进仓库
 test-mods/
+test-mc/
+
+# ============ 系统文件 ============
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# ============ 临时 / 备份 ============
+*.tmp
+*.bak
+*.pid
+*.orig
