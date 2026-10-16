@@ -1,0 +1,70 @@
+newfog-loader\
+├── src\
+│   ├── main\
+│   │   ├── java\com\newfogl\loader\
+│   │   │   ├── Main.java            ← 程序入口
+│   │   │   │
+│   │   │   ├── model\               数据模型（6 个类）
+│   │   │   │   ├── LoaderTag.java
+│   │   │   │   ├── Dependency.java
+│   │   │   │   ├── ModDescriptor.java
+│   │   │   │   ├── ModIdentifier.java
+│   │   │   │   ├── DeployManifest.java
+│   │   │   │   └── ArbitrationRules.java
+│   │   │   │
+│   │   │   ├── log\                 日志系统（4 个类）
+│   │   │   │   ├── NewFogLogger.java
+│   │   │   │   ├── LogLevel.java
+│   │   │   │   ├── LogModule.java
+│   │   │   │   └── LogRotator.java
+│   │   │   │
+│   │   │   ├── scanner\             扫描器（6 个类）
+│   │   │   │   ├── MetadataScanner.java
+│   │   │   │   ├── LoaderDetector.java
+│   │   │   │   ├── FabricParser.java
+│   │   │   │   ├── ForgeParser.java
+│   │   │   │   ├── NeoForgeParser.java
+│   │   │   │   └── ForbiddenCompatChecker.java
+│   │   │   │
+│   │   │   ├── preflight\           静态预检（8 个类）
+│   │   │   │   ├── PreFlightChecker.java
+│   │   │   │   ├── MultiVersionChecker.java
+│   │   │   │   ├── CrossLoaderChecker.java
+│   │   │   │   ├── DependencyChecker.java
+│   │   │   │   ├── LoaderMismatchChecker.java
+│   │   │   │   ├── SkinModChecker.java
+│   │   │   │   ├── DuplicateChecker.java
+│   │   │   │   └── FatalArbitrationError.java
+│   │   │   │
+│   │   │   ├── resolver\            依赖解析（5 个类）
+│   │   │   │   ├── DependencyGraph.java
+│   │   │   │   ├── TopologicalSorter.java
+│   │   │   │   ├── TarjanSCC.java
+│   │   │   │   ├── CycleGroupResolver.java
+│   │   │   │   └── LoaderPrioritySorter.java
+│   │   │   │
+│   │   │   ├── deploy\              部署（5 个类）
+│   │   │   │   ├── FingerprintGenerator.java
+│   │   │   │   ├── CacheValidator.java
+│   │   │   │   ├── ModDeployer.java
+│   │   │   │   ├── FileLinker.java
+│   │   │   │   └── DeployManifestWriter.java
+│   │   │   │
+│   │   │   ├── sandbox\             沙盒（3 个类）
+│   │   │   │   ├── SandboxPlanner.java
+│   │   │   │   ├── NewFogSandboxClassLoader.java
+│   │   │   │   └── SharedLibraryResolver.java
+│   │   │   │
+│   │   │   ├── skin\                离线皮肤（3 个类）
+│   │   │   │   ├── SkinResolver.java
+│   │   │   │   ├── SkinValidator.java
+│   │   │   │   └── SkinInjector.java
+│   │   │   │
+│   │   │   └── launcher\            启动脚本（3 个类）
+│   │   │       ├── ScriptGenerator.java
+│   │   │       ├── JvmArgsBuilder.java
+│   │   │       └── GameProcessLauncher.java
+│   │   │
+│   │   └── resources\templates\     .bat 脚本模板
+│   │
+│   └── test\java\com\newfogl\loader\  单元测试

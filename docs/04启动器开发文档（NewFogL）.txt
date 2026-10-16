@@ -1,0 +1,1602 @@
+```
+================================================================================
+NewFogL 启动器 开发文档
+================================================================================
+
+文档版本：1.0.0
+模块名称：NewFogL.exe
+语言：C++17
+运行环境：Windows 10 / 11（x64）
+构建工具：CMake
+编译器：MSVC
+UI 框架：已定（UI 设计后续补充）
+
+
+================================================================================
+第一部分  模块概述
+================================================================================
+
+NewFogL 启动器是整个项目的"外壳"，负责 UI、进程管理、守护、文件操作、
+内嵌资源释放、导出/导入整合包。
+
+职责范围：
+
+	· UI 界面
+	· 进程管理（拉起 Java 21 加载器、监控退出）
+	· 守护（崩溃检测、崩溃提示）
+	· 文件操作（复制、删除、硬链接、Junction）
+	· 内嵌资源释放（首次启动时解压到 %TEMP% 和 .minecraft）
+	· 导出/导入整合包（纯文件操作）
+	· 建立 Junction 重定向
+	· IPC 通信（接收加载器状态回传）
+	· 日志显示（转发加载器和游戏的日志）
+
+不负责：
+
+	· 扫描 mod 目录（加载器负责）
+	· 解析 mod 元数据（加载器负责）
+	· 六道红线预检（加载器负责）
+	· 依赖解析与拓扑排序（加载器负责）
+	· 部署与重命名（加载器负责）
+	· 沙盒规划（加载器负责）
+	· 皮肤校验（加载器负责）
+
+
+================================================================================
+第二部分  进程树
+================================================================================
+
+	NewFogL.exe (C++)
+		│
+		├── java.exe (jre-21)   ← New Fog 加载器
+		│       │
+		│       └── java.exe (jre-17)   ← 游戏进程
+		│
+		└── （启动器自身 UI 线程，不阻塞）
+
+
+说明：
+
+	· 启动器使用 jre-21 拉起加载器
+	· 加载器使用 jre-17 拉起游戏
+	· 启动器通过读取加载器进程的退出码判断最终结果
+	· 启动器不直接拉起游戏进程
+
+
+================================================================================
+第三部分  项目结构
+================================================================================
+
+NewFogL/
+│
+├── CMakeLists.txt
+├── src/
+│	├── main.cpp
+│	│
+│	├── core/                               # 核心基础层
+│	│	├── Logger.h / Logger.cpp           # 日志系统
+│	│	├── Config.h / Config.cpp           # 配置读写
+│	│	├── PathResolver.h / PathResolver.cpp  # 路径推导
+│	│	└── Constants.h                     # 常量定义
+│	│
+│	├── fs/                                 # 文件操作层
+│	│	├── FileUtil.h / FileUtil.cpp       # 复制、删除、存在性检查
+│	│	├── HardLink.h / HardLink.cpp       # 硬链接
+│	│	├── Junction.h / Junction.cpp       # Junction 创建
+│	│	└── FileLock.h / FileLock.cpp       # 文件占用检测
+│	│
+│	├── process/                            # 进程管理层
+│	│	├── ProcessLauncher.h / .cpp        # 拉起进程
+│	│	├── ProcessMonitor.h / .cpp         # 等待进程退出
+│	│	├── ProcessKiller.h / .cpp          # 强制终止
+│	│	└── ProcessScanner.h / .cpp         # 残留进程检测
+│	│
+│	├── guardian/                           # 守护层
+│	│	├── CrashDetector.h / .cpp          # 崩溃检测
+│	│	├── CrashAnalyzer.h / .cpp          # 崩溃原因分析
+│	│	└── CrashDialog.h / .cpp            # 崩溃提示对话框
+│	│
+│	├── pack/                               # 导出/导入模块
+│	│	├── PackExporter.h / .cpp           # 打包 .nfp
+│	│	├── PackImporter.h / .cpp           # 解压 .nfp
+│	│	├── ManifestValidator.h / .cpp      # manifest 校验
+│	│	└── PackManifest.h / .cpp           # manifest 数据结构
+│	│
+│	├── ipc/                                # 通信层
+│	│	├── StdoutReader.h / .cpp           # 读取加载器 stdout
+│	│	├── StateParser.h / .cpp            # 解析 [STATE] 行
+│	│	└── LogForwarder.h / .cpp           # 日志转发到 UI
+│	│
+│	├── resource/                           # 内嵌资源释放
+│	│	├── ResourceExtractor.h / .cpp      # 解压内嵌资源
+│	│	└── VersionChecker.h / .cpp         # 版本比对
+│	│
+│	├── instance/                           # 实例管理
+│	│	├── InstanceManager.h / .cpp        # 实例列表
+│	│	├── InstanceConfig.h / .cpp         # instance.json 读写
+│	│	└── JunctionSync.h / .cpp           # Junction 同步
+│	│
+│	└── ui/                                 # UI 层（后续补充）
+│		└── （待定）
+│
+├── resources/                            # 内嵌资源源文件
+│	├── launcher/
+│	│	├── icons/
+│	│	├── lang/
+│	│	└── ui-framework/
+│	├── runtime/
+│	│	├── jre-17/
+│	│	└── jre-21/
+│	├── minecraft/
+│	│	└── 1.20.1/
+│	├── loaders/
+│	│	├── forge/
+│	│	├── neoforge/
+│	│	└── fabric/
+│	├── mods/
+│	│	├── fabric-api-0.92.12+1.20.1.jar
+│	│	└── nf-skinmod.jar
+│	├── core/
+│	│	└── newfog-loader.jar
+│	└── config/
+│		├── NewFogL-config.json
+│		├── instance-template.json
+│		└── pack-manifest-template.json
+│
+├── third_party/                          # 第三方库
+│	├── imgui/
+│	├── nlohmann-json/
+│	├── zlib/
+│	└── minizip/
+│
+└── tests/                                # 单元测试
+	├── fs/
+	├── process/
+	├── pack/
+	└── instance/
+
+
+================================================================================
+第四部分  CMakeLists.txt 关键配置
+================================================================================
+
+cmake_minimum_required(VERSION 3.20)
+
+project(NewFogL VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# MSVC 静态链接运行时
+if (MSVC)
+	set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+# 源文件
+file(GLOB_RECURSE SOURCES
+	"src/core/*.cpp"
+	"src/fs/*.cpp"
+	"src/process/*.cpp"
+	"src/guardian/*.cpp"
+	"src/pack/*.cpp"
+	"src/ipc/*.cpp"
+	"src/resource/*.cpp"
+	"src/instance/*.cpp"
+	"src/ui/*.cpp"
+)
+
+file(GLOB_RECURSE HEADERS
+	"src/**/*.h"
+)
+
+# 可执行文件
+add_executable(NewFogL WIN32
+	src/main.cpp
+	${SOURCES}
+	${HEADERS}
+)
+
+# 第三方库
+target_include_directories(NewFogL PRIVATE
+	third_party/imgui
+	third_party/nlohmann-json/include
+	third_party/zlib
+	third_party/minizip
+)
+
+# 链接库
+target_link_libraries(NewFogL PRIVATE
+	zlib
+	minizip
+	shell32
+	user32
+	gdi32
+	advapi32
+)
+
+# 内嵌资源
+set(RESOURCE_FILES
+	resources/launcher/icons/app.ico
+	resources/launcher/lang/zh-CN.json
+	# ... 其他资源
+)
+
+add_custom_command(
+	OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/resources.rc
+	COMMAND ${CMAKE_COMMAND}
+		-DINPUT_DIR=${CMAKE_SOURCE_DIR}/resources
+		-DOUTPUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/resources.rc
+		-P ${CMAKE_SOURCE_DIR}/cmake/GenerateResources.cmake
+	DEPENDS ${RESOURCE_FILES}
+)
+
+target_sources(NewFogL PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/resources.rc)
+
+
+================================================================================
+第五部分  core/ 核心基础层
+================================================================================
+
+--------------------------------------------------------------------------------
+5.1  Constants.h（常量定义）
+--------------------------------------------------------------------------------
+
+	#pragma once
+
+	namespace NewFogL {
+
+		// 版本
+		constexpr const char* VERSION = "1.0.0";
+		constexpr const char* INTERFACE_VERSION = "1.0.0";
+
+		// Java 版本
+		constexpr int JAVA_VERSION_LOADER = 21;
+		constexpr int JAVA_VERSION_GAME = 17;
+
+		// 游戏版本
+		constexpr const char* GAME_VERSION = "1.20.1";
+
+		// 加载器版本
+		constexpr const char* FORGE_VERSION = "47.4.26";
+		constexpr const char* NEOFORGE_VERSION = "47.1.100";
+		constexpr const char* FABRIC_LOADER_VERSION = "0.15.11";
+		constexpr const char* FABRIC_API_VERSION = "0.92.12+1.20.1";
+
+		// 目录名
+		constexpr const char* DIR_VERSIONS = "versions";
+		constexpr const char* DIR_NEWFOGL = "NewFogL";
+		constexpr const char* DIR_LIBRARIES = "libraries";
+		constexpr const char* DIR_ASSETS = "assets";
+		constexpr const char* DIR_RUNTIME = "runtime";
+
+		// 路径分隔符
+		constexpr const char* PATH_SEP = "\\";
+
+		// 日志轮转
+		constexpr size_t LOG_MAX_SIZE = 10 * 1024 * 1024;
+		constexpr int LOG_MAX_HISTORY = 5;
+
+		// 超时
+		constexpr int PROCESS_WAIT_TIMEOUT_MS = 30000;
+		constexpr int FILE_LOCK_CHECK_INTERVAL_MS = 500;
+
+	}
+
+
+--------------------------------------------------------------------------------
+5.2  Logger.h / Logger.cpp（日志系统）
+--------------------------------------------------------------------------------
+
+）
+Logger.h：
+
+--------------------------------------------------------------------------------
+
+	Path#pragma once
+	#include <string>
+	#include <fstream>
+	#include <mutex>
+	#include <functional>
+	#include <vector>
+
+	namespace NewFogL {
+
+		enum class LogLevel {
+			DEBUG,
+			INFO,
+			WARN,
+			ERROR,
+			FATAL
+		};
+
+		class Logger {
+		public:
+			static Logger& instance();
+
+			void init(const std::string& logPath, bool debugEnabled);
+			void setConsoleFilter(const std::vector<std::string>& modules);
+
+			void debug(const std::string& module, const std::string& message);
+			void info(const std::string& module, const std::string& message);
+			void warn(const std::string& module, const std::string& message);
+			void error(const std::string& module, const std::string& message);
+			void fatal(const std::string& module, const std::string& message);
+
+			void setUiCallback(std::function<void(const std::string&)> callback);
+
+		private:
+			void write(LogLevel level, const std::string& module,
+					   const std::string& message);
+			std::string formatTimestamp();
+			std::string levelToString(LogLevel level);
+
+			std::ofstream file_;
+			std::mutex mutex_;
+			bool debugEnabled_ = true;
+			std::vector<std::string> consoleFilter_;
+			std::function<void(const std::string&)> uiCallback_;
+		};
+
+	}
+
+Logger.cpp：
+
+	关键实现：
+
+	1. 时间戳格式：yyyy-MM-dd HH:mm:ss
+	2. 格式：[时间戳] [级别] [模块] 原始消息
+	3. 所有日志写入文件
+	4. 控制台只输出 consoleFilter_ 里包含的模块
+	5. 同时通过 uiCallback_ 转发到 UI
+
+	控制台过滤规则：
+
+		UI         ✗
+		Config     ✗
+		Instance   ✗
+		Scanner    ✓
+		PreFlight  ✓
+		Resolver   ✓
+		Arbiter    ✓
+		Deploy     ✓
+		Launcher   ✓
+		Game       ✓
+
+
+--------------------------------------------------------------------------------
+5.3  Config.h / Config.cpp（配置读写）
+--------------------------------------------------------------------------------
+
+Config.h：
+
+	#pragma once
+	#include <string>
+	#include <vector>
+	#include <nlohmann/json.hpp>
+
+	namespace NewFogL {
+
+		struct JavaConfig {
+			std::string jre17Path;
+			std::string jre21Path;
+			int defaultVersion = 17;
+		};
+
+		struct UiConfig {
+			std::string language = "zh-CN";
+			std::string theme = "dark";
+			int windowWidth = 900;
+			int windowHeight = 600;
+		};
+
+		struct DownloadConfig {
+			std::string mirror = "official";
+			int maxThreads = 4;
+		};
+
+		struct LoggingConfig {
+			bool debugEnabled = true;
+			std::vector<std::string> consoleFilter;
+		};
+
+		struct Account {
+			std::string id;
+			std::string type;
+			std::string username;
+			std::string uuid;
+			std::string accessToken;
+			std::string refreshToken;
+			std::string expiresAt;
+			bool isDefault = false;
+		};
+
+		struct GlobalConfig {
+			std::string version;
+			std::vector<Account> accounts;
+			JavaConfig java;
+			UiConfig ui;
+			DownloadConfig download;
+			LoggingConfig logging;
+		};
+
+		class Config {
+		public:
+			static GlobalConfig loadGlobal(const std::string& path);
+			static void saveGlobal(const std::string& path,
+								   const GlobalConfig& config);
+		};
+
+	}
+
+Config.cpp：
+
+	关键实现：
+
+	1. 用 nlohmann::json 解析 JSON
+	2. 字段缺失时用默认值补全
+	3. 版本号不一致时做配置迁移
+	4. 写回时保持 UTF-8 无 BOM
+
+
+--------------------------------------------------------------------------------
+5.4  PathResolver.h / PathResolver.cpp（路径推导Resolver.h：
+
+	#pragma once
+	#include <string>
+
+	namespace NewFogL {
+
+		class PathResolver {
+		public:
+			// 以 exe 所在目录为基准
+			static std::string getExeDir();
+			static std::string getMcDir();
+
+			// .minecraft 下的目录
+			static std::string getVersionsDir();
+			static std::string getNewFogLDir();
+			static std::string getLibrariesDir();
+			static std::string getAssetsDir();
+			static std::string getRuntimeDir();
+
+			// NewFogL 下的目录
+			static std::string getConfigPath();
+			static std::string getInstancesDir();
+			static std::string getModsDir();
+			static std::string getCacheDir();
+			static std::string getSharedDir();
+			static std::string getExportsDir();
+			static std::string getImportsDir();
+			static std::string getLogsDir();
+			static std::string getScriptsDir();
+
+			// 特定实例的目录
+			static std::string getInstanceDir(const std::string& name);
+			static std::string getInstanceConfigPath(const std::string& name);
+			static std::string getInstanceCacheDir(const std::string& name);
+			static std::string getInstanceModsDir(const std::string& name);
+			static std::string getInstanceLogDir(const std::string& name);
+		};
+
+	}
+
+PathResolver.cpp：
+
+	getExeDir 实现：
+
+	std::string PathResolver::getExeDir() {
+		char buffer[MAX_PATH];
+		GetModuleFileNameA(NULL, buffer, MAX_PATH);
+		std::string path(buffer);
+		size_t pos = path.find_last_of("\\");
+		return path.substr(0, pos);
+	}
+
+	其他方法基于 getExeDir 拼接相对路径。
+
+
+================================================================================
+第六部分  fs/ 文件操作层
+================================================================================
+
+--------------------------------------------------------------------------------
+6.1  FileUtil.h / FileUtil.cpp
+--------------------------------------------------------------------------------
+
+	常用方法：
+
+	· bool exists(const std::string& path)
+	· bool isDirectory(const std::string& path)
+	· bool isFile(const std::string& path)
+	· void createDirectories(const std::string& path)
+	· void copyFile(const std::string& src, const std::string& dst)
+	· void copyDirectory(const std::string& src, const std::string& dst)
+	· void deleteFile(const std::string& path)
+	· void deleteDirectory(const std::string& path)
+	· std::vector<std::string> listFiles(const std::string& dir)
+	· std::string readFile(const std::string& path)
+	· void writeFile(const std::string& path, const std::string& content)
+	· uint64_t getFileSize(const std::string& path)
+	· std::string getFileHash(const std::string& path)
+
+
+--------------------------------------------------------------------------------
+6.2  HardLink.h / HardLink.cpp
+--------------------------------------------------------------------------------
+
+	方法：
+
+	bool createHardLink(const std::string& source,
+						const std::string& target) {
+		return CreateHardLinkA(target.c_str(), source.c_str(), NULL);
+	}
+
+
+--------------------------------------------------------------------------------
+6.3  Junction.h / Junction.cpp
+--------------------------------------------------------------------------------
+
+	方法：
+
+	bool createJunction(const std::string& target,
+						const std::string& source) {
+		std::string cmd = "cmd /c mklink /J \"" + target + "\" \"" + source + "\"";
+		int result = system(cmd.c_str());
+		return result == 0;
+	}
+
+	bool isJunction(const std::string& path) {
+		DWORD attrs = GetFileAttributesA(path.c_str());
+		return (attrs != INVALID_FILE_ATTRIBUTES) &&
+			   (attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+	}
+
+	bool isJunctionPointingTo(const std::string& junction,
+							  const std::string& target) {
+		// 使用 DeviceIoControl + FSCTL_GET_REPARSE_POINT 比对目标
+	}
+
+
+--------------------------------------------------------------------------------
+6.4  FileLock.h / FileLock.cpp
+--------------------------------------------------------------------------------
+
+	方法：
+
+	bool isFileLocked(const std::string& path) {
+		HANDLE h = CreateFileA(
+			path.c_str(),
+			GENERIC_READ | GENERIC_WRITE,
+			0,
+			NULL,
+			OPEN_EXISTING,
+			FILE_ATTRIBUTE_NORMAL,
+			NULL
+		);
+
+		if (h == INVALID_HANDLE_VALUE {
+) {
+			return true;
+		}
+			return	CloseHandle(h);
+		return false !;
+	}
+
+	bool isDirectoryLocked(const std::string& dir) {
+		for (auto& file : listFiles(dir)) {
+			if (isFileLocked(file)) return true;
+		}
+		return false;
+	}
+
+
+================================================================================
+第七部分  process/ 进程管理层
+================================================================================
+
+--------------------------------------------------------------------------------
+7.1  ProcessLauncher.h / ProcessLauncher.cpp
+--------------------------------------------------------------------------------
+
+ProcessLauncher.h：
+
+	#pragma once
+	#include <string>
+	#include <windows.h>
+	#include <functional>
+
+	namespace NewFogL {
+
+		struct ProcessResult {
+			DWORD exitCode;
+			std::string output;
+			std::string error;
+		};
+
+		class ProcessLauncher {
+		public:
+			// 拉起加载器（Java 21）
+			static ProcessResult launchLoader(
+				const std::string& jre21Path,
+				const std::string& loaderJarPath,
+				const std::string& instanceName,
+				const std::string& modsDir,
+				const std::string& cacheDir,
+				const std::string& versionsDir,
+				const std::string& configPath,
+				const std::string& logFilePath,
+				std::function<void(const std::string&)> onOutput
+			);
+
+		private:
+			static ProcessResult executeAndWait(
+				const std::string& cmdLine,
+				const std::string& workingDir,
+				std::function<void(const std::string&)> onOutput
+			);
+		};
+
+	}
+
+ProcessLauncher.cpp 关键实现：
+
+	ProcessResult ProcessLauncher::executeAndWait(
+		const std::string& cmdLine,
+		const std::string& workingDir,
+		std::function<void(const std::string&)> onOutput) {
+
+		SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+		HANDLE hReadPipe, hWritePipe;
+		CreatePipe(&hReadPipe, &hWritePipe, &sa, 0);
+
+		STARTUPINFOA si = { sizeof(si) };
+		si.dwFlags = STARTF_USESTDHANDLES;
+		si.hStdOutput = hWritePipe;
+		si.hStdError = hWritePipe;
+
+		PROCESS_INFORMATION pi = { 0 };
+
+		CreateProcessA(
+			NULL,
+			const_cast<char*>(cmdLine.c_str()),
+			NULL, NULL, TRUE,
+			CREATE_NO_WINDOW,
+			NULL,
+			workingDir.c_str(),
+			&si, &pi
+		);
+
+		CloseHandle(hWritePipe);
+
+		std::string output;
+		std::thread reader([&]() {
+			char buffer[4096];
+			DWORD bytesRead;
+			while (ReadFile(hReadPipe, buffer, sizeof(buffer) - 1,
+							&bytesRead, NULL) && bytesRead > 0) {
+				buffer[bytesRead] = '\0';
+				std::string line(buffer);
+				output += line;
+				if (onOutput) onOutput(line);
+			}
+		});
+
+		WaitForSingleObject(pi.hProcess, INFINITE);
+
+		DWORD exitCode;
+		GetExitCodeProcess(pi.hProcess, &exitCode);
+
+		reader.join();
+		CloseHandle(pi.hProcess);
+		CloseHandle(pi.hThread);
+		CloseHandle(hReadPipe);
+
+		return { exitCode, output, "" };
+	}
+
+
+--------------------------------------------------------------------------------
+7.2  ProcessMonitor.h / ProcessMonitor.cpp
+--------------------------------------------------------------------------------
+
+	职责：
+
+	· 监控加载器进程状态
+	· 解析 stdout 输出，转发到 UI
+	· 检测进程是否意外退出
+	· 提供进程 PID 用于强制终止
+
+	关键方法：
+
+	class ProcessMonitor {
+	public:
+		void start(DWORD pid);
+		void stop();
+		bool isRunning() const;
+		DWORD getPid() const;
+
+	private:
+		DWORD pid_;
+		std::atomic<bool> running_;
+	};
+
+
+--------------------------------------------------------------------------------
+7.3  ProcessKiller.h / ProcessKiller.cpp
+--------------------------------------------------------------------------------
+
+	方法：
+
+	bool killProcess(DWORD pid) {
+		HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+		if (h == NULL) return false;
+		bool result = TerminateProcess(h, 0);
+		CloseHandle(h);
+		return result;
+	}
+
+	bool killProcessTree(DWORD pid) {
+		std::string cmd = "taskkill /F /T /PID " + std::to_string(pid);
+		return system(cmd.c_str()) == 0;
+	}
+
+
+--------------------------------------------------------------------------------
+7.4  ProcessScanner.h / ProcessScanner.cpp
+--------------------------------------------------------------------------------
+
+	职责：
+
+	· 检测残留的 java.exe 进程
+	· 用于启动前检查，避免文件占用
+
+	方法：
+
+	std::vector<DWORD> findJavaProcesses() {
+		std::vector<DWORD> result;
+		std::string cmd = "tasklist /FI \"IMAGENAME eq java.exe\" /FO CSV /NH";
+		// 执行 cmd，解析输出
+		// 提取每行的 PID 列
+		return result;
+	}
+
+	bool hasJavaProcess()findJavaProcesses().empty();
+	}
+
+
+================================================================================
+第八部分  guardian/ 守护层
+================================================================================
+
+--------------------------------------------------------------------------------
+8.1  CrashDetector.h / CrashDetector.cpp
+--------------------------------------------------------------------------------
+
+	职责：
+
+	· 加载器进程退出后，根据退出码判断是否崩溃
+	· 退出码 0 为正常，其他为崩溃
+
+	方法：
+
+	enum class CrashType {
+		NONE,
+		PREFLIGHT_FAILED,
+		RESOLVE_FAILED,
+		DEPLOY_FAILED,
+		SANDBOX_FAILED,
+		INTERNAL_ERROR,
+		PARAM_ERROR,
+		GAME_LAUNCH_FAILED,
+		UNKNOWN
+	};
+
+	CrashType detect(DWORD exitCode) {
+		switch (exitCode) {
+			case 0: return CrashType::NONE;
+			case 1: return CrashType::PREFLIGHT_FAILED;
+			case 2: return CrashType::RESOLVE_FAILED;
+			case 3: return CrashType::DEPLOY_FAILED;
+			case 4: return CrashType::SANDBOX_FAILED;
+			case 5: return CrashType::INTERNAL_ERROR;
+			case 6: return CrashType::PARAM_ERROR;
+			case 7: return CrashType::GAME_LAUNCH_FAILED;
+			default: return CrashType::UNKNOWN;
+		}
+	}
+
+
+--------------------------------------------------------------------------------
+8.2  CrashAnalyzer.h / CrashAnalyzer.cpp
+--------------------------------------------------------------------------------
+
+	职责：
+
+	· 读取日志最后几行，关键词匹配崩溃原因
+	· 生成用户可读的崩溃提示
+
+	方法：
+
+	std::string analyze(const std::string& logFilePath) {
+		// 1. 读取日志文件最后 100 行
+		// 2. 关键词匹配：
+		//    - "OutOfMemoryError"      → "内存不足"
+		//    - "NoClassDefFoundError"  → "缺少依赖库"
+		//    - "MixinApplyError"       → "模组 Mixin 冲突"
+		//    - "依赖缺失"              → "缺少依赖"
+		// 3. 返回分析结果
+	}
+
+
+--------------------------------------------------------------------------------
+8.3  CrashDialog.h / CrashDialog.cpp
+--------------------------------------------------------------------------------
+
+	职责：
+
+	· 弹出崩溃提示对话框
+	· 提供操作按钮
+
+	对话框内容：
+
+	┌─────────────────────────────────────────────┐
+	│  ⚠️ 游戏崩溃                                  │
+	├─────────────────────────────────────────────┤
+	│                                             │
+	│  错误类型：静态预检失败                       │
+	│  错误详情：检测到多版本模组 sodium            │
+	│                                             │
+	│  涉及模组：                                  │
+	│  - sodium-0.5.8.jar                         │
+	│  - sodium-0.6.0.jar                         │
+	│                                             │
+	│  [ 查看日志 ]  [ 重新启动 ]  [ 关闭 ]         │
+	└─────────────────────────────────────────────┘
+
+
+================================================================================
+第九部分  pack/ 导出/导入模块
+================================================================================
+
+--------------------------------------------------------------------------------
+9.1  PackManifest.h（manifest 数据结构）
+--------------------------------------------------------------------------------
+
+	struct ModEntry {
+		std::string file;
+		std::string modId;
+		std::string version;
+	};
+
+	struct PackManifest {
+		int formatVersion;
+		std::string packName;
+		std::string packVersion;
+		std::string author;
+		std::string description;
+		std::string createdAt;
+
+		std::string gameVersion;
+		std::string loader;
+		std::string loaderVersion;
+		int javaVersion;
+		std::string recommendedMemory;
+		std::string minMemory;
+
+		int modCount;
+		std::vector<ModEntry> mods;
+
+		struct Includes {
+			bool saves = false;
+			bool resourcepacks = false;
+			bool shaderpacks = false;
+			bool screenshots = false;
+			bool servers = false;
+			bool options = false;
+			bool skins = false;
+		} includes;
+
+		std::string checksum;
+	};
+
+
+--------------------------------------------------------------------------------
+9.2  ManifestValidator.h / ManifestValidator.cpp
+--------------------------------------------------------------------------------
+
+	方法：
+
+	bool validate(const PackManifest& manifest, std::string& errorMsg) {
+		// 1. 校验 formatVersion
+		if (manifest.formatVersion != 1) {
+			errorMsg = "整合包版本过新，请升级 NewFogL";
+			return false;
+		}
+
+		// 2. 校验 gameVersion
+		if (manifest.gameVersion != "1.20.1") {
+			errorMsg = "只支持 1.20.1 整合包";
+			return false;
+		}
+
+		// 3. 校验 loader
+		if (manifest.loader != "forge" &&
+			manifest.loader != "neoforge" &&
+			manifest.loader != "fabric") {
+			errorMsg = "不支持的加载器：" + manifest.loader;
+			return false;
+		}
+
+		return true;
+	}
+
+
+--------------------------------------------------------------------------------
+9.3  PackExporter.h / PackExporter.cpp
+--------------------------------------------------------------------------------
+
+	入口方法：
+
+	struct ExportOptions {
+		std::string packName;
+		std::string packVersion;
+		std::string author;
+		std::string description;
+		std::string coverImagePath;
+
+		bool includeSaves = false;
+		bool includeResourcepacks = false;
+		bool includeShaderpacks = false;
+		bool includeScreenshots = false;
+		bool includeServers = false;
+		bool includeOptions = false;
+		bool includeSkins = false;
+	};
+
+	struct ExportResult {
+		bool success;
+		std::string outputPath;
+		uint64_t fileSize;
+		std::string errorMsg;
+	};
+
+	ExportResult exportPack(
+		const std::string& instanceName,
+		const ExportOptions& options,
+		std::function<void(int, int)> onProgress
+	);
+
+	流程：
+
+	1. 创建临时目录 NewFogL\exports\临时文件\{timestamp}\
+	2. 读取 instance.json
+	3. 复制实例配置到临时目录
+	4. 生成 manifest.json
+	5. 复制选中的内容到临时目录：
+		· mods-deployed\         → 临时\mods\
+		· configs\               → 临时\configs\
+		· defaultconfigs\        → 临时\defaultconfigs\
+		· saves\                 → 临时\saves\
+		· ...（根据选项）
+	6. 压缩成 .nfp
+	7. 移动到目标位置
+	8. 删除临时目录
+	9. 返回结果
+
+
+--------------------------------------------------------------------------------
+9.4  PackImporter.h / PackImporter.cpp
+--------------------------------------------------------------------------------
+
+	入口方法：
+
+	struct ImportOptions {
+		std::string sourcePath;
+		std::string targetInstanceName;
+	};
+
+	struct ImportResult {
+		bool success;
+		std::string instanceName;
+		std::string errorMsg;
+	};
+
+	ImportResult importPack(
+		const ImportOptions& options,
+		std::function<void(int, int)> onProgress
+	);
+
+	流程：
+
+	1. 校验文件头：
+		· 是否为 zip
+		· 是否含 manifest.json
+	2. 读取 manifest.json
+	3. 调用 ManifestValidator 校验
+	4. 检查目标实例名是否已存在：
+		· 存在 → 返回冲突，让 UI 处理
+	5. 解压到 NewFogL\imports\{timestamp}\
+	6. 校验文件完整性：
+		· jar 能否打开
+		· manifest 里的文件是否都在
+	7. 自动创建实例：
+		· 创建 versions\{实例名}\
+		· 释放 1.20.1.jar + 1.20.1.json
+		· 释放加载器核心
+		· 创建 NewFogL\mods\{实例名}\mods\
+		· 复制解压的模组到 mods\
+		· 创建 NewFogL\cache\{实例名}\
+		· 复制配置到 cache\{实例名}\configs\
+		· 复制存档到 versions\{实例名}\saves\
+		· 创建 NewFogL\instances\{实例名}.json
+		· 写入 instance.json 到 versions\{实例名}\
+		· 建立所有 Junction
+	8. 清理暂存区
+	9. 返回结果
+
+
+================================================================================
+第十部分  ipc/ 通信层
+================================================================================
+
+--------------------------------------------------------------------------------
+10.1  StdoutReader.h / StdoutReader.cpp
+--------------------------------------------------------------------------------
+
+	职责：
+
+	· 读取加载器进程的 stdout 输出
+	· 逐行解析并分发
+
+	方法：
+
+	class StdoutReader {
+	public:
+		void start(HANDLE hReadPipe,
+				   std::function<void(const std::string&)> onLine);
+		void stop();
+
+	private:
+		void readerLoop();
+		HANDLE hReadPipe_;
+		std::atomic<bool> running_;
+	};
+
+
+--------------------------------------------------------------------------------
+10.2  StateParser.h / StateParser.cpp
+--------------------------------------------------------------------------------
+
+	职责：
+
+	· 解析 [STATE] 行
+	· 更新 UI 状态
+
+	方法：
+
+	enum class LoaderState {
+		SCAN_START,
+		SCAN_DONE,
+		PREFLIGHT_START,
+		PREFLIGHT_DONE,
+		RESOLVE_START,
+		RESOLVE_DONE,
+		DEPLOY_START,
+		DEPLOY_DONE,
+		SANDBOX_START,
+		SANDBOX_DONE,
+		PLAN_READY,
+		ABORT,
+		UNKNOWN
+	};
+
+	LoaderState parse stdState(const std::string&:: line, std::string& param) {
+		if (line.find("[STATE] ") != 0) return LoaderState::UNKNOWN;
+
+		std::string content = line.substr(8);
+		// 解析 content，提取阶段和参数
+	}
+
+
+--------------------------------------------------------------------------------
+10.3  LogForwarder.h / LogForwarder.cpp
+--------------------------------------------------------------------------------
+
+	职责：
+
+	· 转发加载器日志到 UI 日志面板
+	· 转发游戏日志到 UI 日志面板
+
+	方法：
+
+	class LogForwarder {
+	public:
+		void forward(const std::string& line);
+		void setUiCallback(std::function<void(const std::string&)> callbackstring);
+
+	private:
+		std::function<void(const std::&string&)> uiCallback loader_;
+	};
+
+
+================================================================================
+第十一部分  resource/ 内嵌资源释放
+================================================================================
+
+--------------------------------------------------------------------------------
+11.1  ResourceExtractor.h / ResourceExtractor.cpp
+--------------------------------------------------------------------------------
+
+	职责：
+
+	· 首次启动时解压内嵌资源到 %TEMP% 和 .minecraft
+	· 版本比对，版本一致则跳过
+
+	方法：
+
+	class ResourceExtractor {
+	public:
+		// 检查并解压启动器运行所需资源
+		static bool extractLauncherResources();
+
+		// 检查并解压游戏运行所需资源
+		static bool extractGameResources(const std::string& instanceName,
+										 const);
+
+		// 检查并解压 JRE
+		static bool extractJre(int javaVersion);
+
+	private:
+		static bool needsExtract(const std::string& versionFile,
+								 const std::string& currentVersion);
+		static void extractTo(const std::string& resourceName,
+							  const std::string& targetDir);
+	};
+
+
+--------------------------------------------------------------------------------
+11.2  VersionChecker.h / VersionChecker.cpp
+--------------------------------------------------------------------------------
+
+	职责：
+
+	· 比对 %TEMP%\NewFogL\.version 文件和当前 exe 版本
+	· 决定是否需要重新解压
+
+	方法：
+
+	bool needsReExtract() {
+		std::string versionFile = "%TEMP%\\NewFogL\\.version";
+		if (!exists(versionFile)) return true;
+
+		std::string content = readFile(versionFile);
+		// 解析 JSON，比对 resourceVersion
+		return false;
+	}
+
+
+================================================================================
+第十二部分  instance/ 实例管理
+================================================================================
+
+--------------------------------------------------------------------------------
+12.1  InstanceConfig.h（instance.json 数据结构）
+--------------------------------------------------------------------------------
+
+	struct JavaErrorPrompt {
+		bool showVersionConflict = true;
+		bool showMissingJava = true;
+		bool showLoaderIncompatible = true;
+		bool showModJavaMismatch = true;
+	};
+
+	struct InstanceConfig {
+		std::string instanceName;
+		std::string gameVersion = "1.20.1";
+		std::string loader;
+		std::string loaderVersion;
+		int javaVersion = 17;
+		std::string javaPath;
+		std::string maxMemory = "4G";
+		std::string minMemory = "2G";
+		std::vector<std::string> jvmArgs;
+		JavaErrorPrompt javaErrorPrompt;
+		bool javaConflictResolved = false;
+		std::string lastLaunched;
+		std::string lastResult;
+	};
+
+
+--------------------------------------------------------------------------------
+12.2  InstanceManager.h / InstanceManager.cpp
+--------------------------------------------------------------------------------
+
+	职责：
+
+	· 扫描 NewFogL\instances\ 下的所有实例
+	· 提供实例的增删改查
+
+	方法：
+
+	class InstanceManager {
+	public:
+		static std::vector<InstanceConfig> loadAll();
+		static InstanceConfig load(const std::string& name);
+		static void save(const InstanceConfig& config);
+		static void remove(const std::string& name);
+		static bool exists(const std::string& name);
+		static void createInstanceDirectories(const std::string& name);
+	};
+
+
+--------------------------------------------------------------------------------
+12.3  JunctionSync.h / JunctionSync.cpp
+--------------------------------------------------------------------------------
+
+	职责：
+
+	· 为实例建立所有 Junction
+	· 同步 versions\{实例名}\ 下的目录
+
+	方法：
+
+	class JunctionSync {
+	public:
+		static void syncAll(const std::string& instanceName);
+
+	private:
+		static const std::vector<std::string> STANDARD_DIRS;
+		// = {
+		//     "mods", "config", "defaultconfigs", "saves",
+		//     "resourcepacks", "shaderpacks", "screenshots",
+		//     "logs", "crash-reports", "journeymap", "xaero",
+		//     "iris", "sodium"
+		// }
+
+		static void syncDirectory(const std::string& instanceName,
+								  const std::string& dirName);
+		static void reverseScan(const std::string& instanceName);
+	};
+
+
+================================================================================
+第十三部分  启动流程（详细）
+================================================================================
+
+--------------------------------------------------------------------------------
+13.1  阶段0：初始化
+--------------------------------------------------------------------------------
+
+	1. 获取 exe 所在目录（PathResolver::getExeDir）
+	2. 检测 .minecraft 目录结构完整性
+	3. 释放内嵌资源到 %TEMP%（首次启动）
+	4. 释放内嵌资源到 .minecraft（首次启动）
+	5. 读取全局配置 NewFogL-config.json
+	6. 加载实例列表
+	7. 初始化日志系统
+	8. 显示启动器 UI
+
+
+--------------------------------------------------------------------------------
+13.2  阶段1：用户选择实例
+--------------------------------------------------------------------------------
+
+	1. 用户点击实例
+	2. 读取 NewFogL\instances\{实例名}.json
+	3. 校验实例目录完整性
+	4. 显示实例详情
+
+
+--------------------------------------------------------------------------------
+13.3  阶段2：游戏核心校验
+--------------------------------------------------------------------------------
+
+	1. 检测 versions\{实例名}\1.20.1.jar 是否存在
+	2. 不存在 → 从备份恢复或提示用户
+	3. 解析 jar 内 version.json
+	4. 校验 id == "1.20.1"
+	5. 不匹配 → 中止
+
+
+--------------------------------------------------------------------------------
+13.4  阶段3：Java 运行时校验
+--------------------------------------------------------------------------------
+
+	1. 检测实例配置的 javaPath 是否存在
+	2. 不存在 → 检查 javaErrorPrompt.showMissingJava
+		· 开启 → 弹窗提示
+		· 关闭 → 静默下载
+	3. 检测 Java 版本是否匹配
+	4. 检测加载器与 Java 兼容性
+
+
+--------------------------------------------------------------------------------
+13.5  阶段4~10：调用加载器
+--------------------------------------------------------------------------------
+
+	构造命令行参数：
+
+	std::string cmdLine = jre21Path + " -jar " + loaderJarPath +
+		" --instance \"" + instanceName + "\"" +
+		" --mods-dir \"" + modsDir + "\"" +
+		" --cache-dir \"" + cacheDir + "\"" +
+		" --versions-dir \"" + versionsDir + "\"" +
+		" --config \"" + configPath + "\"" +
+		" --log-file \"" + logFilePath + "\"";
+
+	执行并等待：
+
+	ProcessResult result = ProcessLauncher::launchLoader(
+		jre21Path, loaderJarPath, instanceName,
+		modsDir, cacheDir, versionsDir, configPath, logFilePath,
+		[this](const std::string& line) {
+			onLoaderOutput(line);
+		}
+	);
+
+
+--------------------------------------------------------------------------------
+13.6  阶段11：处理加载器结果
+--------------------------------------------------------------------------------
+
+	根据加载器退出码处理：
+
+	switch (result.exitCode) {
+		case 0:
+			// 加载器成功，游戏正常退出
+			updateInstanceLastResult(instanceName, "success");
+			break;
+		case 1:
+			showCrashDialog("静态预检失败", result.output);
+			break;
+		case 2:
+			showCrashDialog("依赖解析失败", result.output);
+			break;
+		case 3:
+			showCrashDialog("部署失败", result.output);
+			break;
+		case 4:
+			showCrashDialog("沙盒规划失败", result.output);
+			break;
+		case 5:
+			showCrashDialog("加载器内部错误", result.output);
+			break;
+		case 6:
+			showCrashDialog("参数错误", result.output);
+			break;
+		case 7:
+			showCrashDialog("游戏进程拉起失败", result.output);
+			break;
+		default:
+			showCrashDialog("未知错误", result.output);
+			break;
+	}
+
+
+--------------------------------------------------------------------------------
+13.7  阶段12~13：运行时监控与退出清理
+--------------------------------------------------------------------------------
+
+	1. 加载器退出后，UI 恢复"就绪".c状态
+	2. 更新实例的 lastLaunched 和 lastResult
+	3. 如果是make复制模式的 options.txt 和 servers
+.dat，--------------------------------------------------------------------------------同步回缓存区
+	4
+
+. UI 恢复"启动游戏"按钮
+
+
+================================================================	================
+第十四部分  内嵌资源释放逻辑
+================================================================================
+
+--------------------------------------------------------------------------------
+14.1  启动器运行所需
+--------------------------------------------------------------------------------
+
+	内嵌资源					释放到							时机
+	----------------------		----------------------------	----------------
+	/launcher/ui-framework/*	%TEMP%\NewFogL\ui-framework\	首次启动 exe
+	/launcher/icons/*			%TEMP%\NewFogL\icons\			首次启动 exe
+	/launcher/lang/*			%TEMP%\NewFogL\lang\			首次启动 exe
+	/config/*					%TEMP%\NewFogL\config\			首次启动 exe
+
+
+--------------------------------------------------------------------------------
+14.2  游戏运行所需
+--------------------------------------------------------------------------------
+
+	内嵌资源					释放到											时机
+	----------------------		--------------------------------------------	----------------
+	/runtime/jre-17/*			.minecraft\runtime\jre-17\						首次启动游戏
+	/runtime/jre-21/*			.minecraft\runtime\jre-21\						首次启动游戏
+	/minecraft/1.20.1/*			.minecraft\versions\{实例名}\					创建实例时
+	/loaders/forge/*			.minecraft\NewFogL\loaders\						创建 Forge 实例时
+	/loaders/neoforge/*			.minecraft\NewFogL\loaders\						创建 NeoForge 实例时
+	/loaders/fabric/*			.minecraft\NewFogL\loaders\						创建 Fabric 实例时
+	/mods/fabric-api-*.jar		.minecraft\NewFogL\mods\{实例名}\mods\			创建 Fabric 实例时
+	/mods/nf-skinmod.jar		.minecraft\NewFogL\cache\{实例名}\mods-deployed\	部署阶段
+	/core/newfog-loader.jar		.minecraft\NewFogL\core\						首次启动游戏
+
+
+--------------------------------------------------------------------------------
+14.3  解压触发条件
+--------------------------------------------------------------------------------
+
+	· %TEMP%\NewFogL\.version 不存在 → 全量解压
+	· %TEMP%\NewFogL\.version 存在但版本不匹配 → 清空后重新解压
+	· %TEMP%\NewFogL\.version 存在且版本匹配 → 跳过
+
+
+================================================================================
+第十五部分  日志系统
+================================================================================
+
+--------------------------------------------------------------------------------
+15.1  Logger 关键实现
+--------------------------------------------------------------------------------
+
+	格式：
+
+	[2026-10-15 14:30:01] [INFO] [Scanner] 开始扫描: D:\MC\NewFogL\mods\工业时代\mods
+
+	时间戳格式：yyyy-MM-dd HH:mm:ss
+
+	级别：DEBUG / INFO / WARN / ERROR / FATAL
+
+	模块：
+
+		UI         启动器界面事件         控制台 ✗
+		Config     配置读写               控制台 ✗
+		Instance   实例管理               控制台 ✗
+		Scanner    扫描 mod 目录          控制台 ✓
+		PreFlight  静态预检               控制台 ✓
+		Resolver   依赖解析               控制台 ✓
+		Arbiter    仲裁决策               控制台 ✓
+		Deploy     部署与重命名           控制台 ✓
+		Launcher   启动器拉起游戏         控制台 ✓
+		Game       游戏进程输出           控制台 ✓
+
+
+--------------------------------------------------------------------------------
+15.2  LogRotator
+--------------------------------------------------------------------------------
+
+	规则：
+
+	· 单文件超过 10 MB → 自动切分
+	· 保留最近 5 个历史文件
+	· 命名：runtime.log → runtime-1.log → runtime-2.log → ……
+	· 超出 5 个的自动删除最旧的
+
+
+================================================================================
+第十六部分  打包
+================================================================================
+
+--------------------------------------------------------------------------------
+16.1  编译流程
+--------------------------------------------------------------------------------
+
+	1. 配置 CMake
+	2. 编译 C++ 启动器
+	3. 生成资源文件（GenerateResources.cmake）
+	4. 链接所有资源和第三方库
+	5. 输出 NewFogL.exe
+
+
+--------------------------------------------------------------------------------
+16.2  GenerateResources功能：
+
+	· 把 resources/ 下的文件转成 .rc 资源脚本
+	· 每个文件作为一个 RCDATA 嵌入
+	· 生成 resources.rc 供 CMake 使用
+
+
+--------------------------------------------------------------------------------
+16.3  内嵌资源总大小
+--------------------------------------------------------------------------------
+
+	内容							压缩前		压缩后
+	---------------------------		----------	----------
+	C++ 代码 + UI 框架				2 MB		1.5 MB
+	图标 + 语言 + 配置				0.5 MB		0.4 MB
+	JRE 17（100% 适配）				110 MB		约 65 MB
+	JRE 21（100% 适配）				120 MB		约 72 MB
+	MC 1.20.1 核心					22 MB		18 MB
+	Forge 安装器					7 MB		6 MB
+	NeoForge 安装器					7 MB		6 MB
+	Fabric Loader					1 MB		0.9 MB
+	newfog-loader.jar				3 MB		2.5 MB
+	fabric-api.jar					1.5 MB		1.3 MB
+	nf-skinmod.jar					0.1 MB		0.1 MB
+	---------------------------		----------	----------
+	总计							约 274 MB	约 174 MB
+
+	最终 exe 约 175-190 MB
+
+
+================================================================================
+第十七部分  开发顺序
+================================================================================
+
+	1. 工程骨架
+		· CMakeLists.txt
+		· 目录结构
+		· 第三方库集成
+
+	2. core/ 核心基础层
+		· Constants
+		· Logger
+		· Config
+		· PathResolver
+
+	3. fs/ 文件操作层
+		· FileUtil
+		· HardLink
+		· Junction
+		· FileLock
+
+	4. process/ 进程管理层
+		· ProcessLauncher
+		· ProcessMonitor
+		· ProcessKiller
+		· ProcessScanner
+
+	5. ipc/ 通信层
+		· StdoutReader
+		· StateParser
+		· LogForwarder
+
+	6. guardian/ 守护层
+		· CrashDetector
+		· CrashAnalyzer
+
+	7. resource/ 内嵌资源释放
+		· ResourceExtractor
+		· VersionChecker
+
+	8. instance/ 实例管理
+		· InstanceConfig
+		· InstanceManager
+		· JunctionSync
+
+	9. pack/ 导出/导入模块
+		· PackManifest
+		· ManifestValidator
+		· PackExporter
+		· PackImporter
+
+	10. ui/ UI 层（待定）
+		· 主窗口
+		· 实例列表
+		· 实例详情
+		· 日志面板
+		· 设置对话框
+		· 导出/导入向导
+		· 崩溃对话框
+
+	11. 打包
+		· GenerateResources.cmake
+		· 内嵌资源
+
+	12. 与加载器联调
+
+	13. 单元测试
+
+
+================================================================================
+第十八部分  待补充
+================================================================================
+
+	· UI 设计（后续补充）
+	· 图标设计
+	· 自动更新机制
+	· 数字签名
+
+
+================================================================================
+（启动器开发文档结束）
+================================================================================
+```

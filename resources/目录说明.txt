@@ -1,0 +1,31 @@
+resources\
+├── launcher\              启动器运行所需
+│   ├── icons\             图标
+│   ├── lang\              语言文件
+│   └── ui-framework\      UI 框架 DLL
+│
+├── runtime\               Java 运行时
+│   ├── jre-17\
+│   └── jre-21\
+│
+├── minecraft\             MC 核心
+│   └── 1.20.1\
+│       ├── 1.20.1.jar
+│       └── 1.20.1.json
+│
+├── loaders\               三大加载器
+│   ├── forge\
+│   ├── neoforge\
+│   └── fabric\
+│
+├── mods\                  内嵌模组
+│   ├── fabric-api-0.92.12+1.20.1.jar
+│   └── nf-skinmod.jar
+│
+├── core\                  Java 加载器
+│   └── newfog-loader.jar
+│
+└── config\                默认配置模板
+    ├── NewFogL-config.json
+    ├── instance-template.json
+    └── pack-manifest-template.json

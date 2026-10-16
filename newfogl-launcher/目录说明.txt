@@ -1,0 +1,49 @@
+newfogl-launcher\
+├── CMakeLists.txt           CMake 构建配置
+└── src\
+    ├── main.cpp             程序入口
+    │
+    ├── core\                核心基础（4 个模块）
+    │   ├── Constants.h       常量定义
+    │   ├── Logger.h/.cpp     日志系统
+    │   ├── Config.h/.cpp     配置读写
+    │   └── PathResolver.h/.cpp  路径推导
+    │
+    ├── fs\                  文件操作（4 个模块）
+    │   ├── FileUtil.h/.cpp   复制、删除
+    │   ├── HardLink.h/.cpp   硬链接
+    │   ├── Junction.h/.cpp   Junction 创建
+    │   └── FileLock.h/.cpp   文件占用检测
+    │
+    ├── process\             进程管理（4 个模块）
+    │   ├── ProcessLauncher.h/.cpp  拉起进程
+    │   ├── ProcessMonitor.h/.cpp   监控退出
+    │   ├── ProcessKiller.h/.cpp    强制终止
+    │   └── ProcessScanner.h/.cpp   残留进程检测
+    │
+    ├── ipc\                 通信（3 个模块）
+    │   ├── StdoutReader.h/.cpp     读加载器输出
+    │   ├── StateParser.h/.cpp      解析 [STATE] 行
+    │   └── LogForwarder.h/.cpp     日志转发
+    │
+    ├── guardian\            守护（3 个模块）
+    │   ├── CrashDetector.h/.cpp    崩溃检测
+    │   ├── CrashAnalyzer.h/.cpp    崩溃分析
+    │   └── CrashDialog.h/.cpp      崩溃提示框
+    │
+    ├── resource\            资源释放（2 个模块）
+    │   ├── ResourceExtractor.h/.cpp  解压内嵌资源
+    │   └── VersionChecker.h/.cpp     版本比对
+    │
+    ├── instance\            实例管理（3 个模块）
+    │   ├── InstanceConfig.h         实例配置结构
+    │   ├── InstanceManager.h/.cpp   实例增删改查
+    │   └── JunctionSync.h/.cpp      Junction 同步
+    │
+    ├── pack\                导出/导入（4 个模块）
+    │   ├── PackManifest.h           manifest 结构
+    │   ├── ManifestValidator.h/.cpp manifest 校验
+    │   ├── PackExporter.h/.cpp      导出 .nfp
+    │   └── PackImporter.h/.cpp      导入 .nfp
+    │
+    └── ui\                  UI 层（待定）
