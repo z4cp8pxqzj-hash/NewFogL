@@ -20,7 +20,7 @@ import java.util.Map;
  *
  * 不负责：
  *   · 实际的类加载（由游戏进程内的 ClassLoader 负责）
- *   · 共享库判定（留待 SharedLibraryResolver）
+ *   · 共享库判定（由 SharedLibraryResolver 负责）
  *
  * 被依赖：
  *   · Main - 阶段8 沙盒规划
@@ -114,7 +114,16 @@ public class SandboxPlanner {
      * FABRIC → Fabric
      */
     private static String toCamelCase(String name) {
-        String lower = name.toLowerCase();
-        return Character.toUpperCase(lower.charAt(0)) + lower.substring(1);
+        switch (name) {
+            case "FORGE":
+                return "Forge";
+            case "NEOFORGE":
+                return "NeoForge";
+            case "FABRIC":
+                return "Fabric";
+            default:
+                String lower = name.toLowerCase();
+                return Character.toUpperCase(lower.charAt(0)) + lower.substring(1);
+        }
     }
 }
