@@ -21,6 +21,8 @@ set(SOURCES
     src/fs/FileUtil.cpp
     src/fs/HardLink.h
     src/fs/HardLink.cpp
+    src/fs/FileLock.h
+    src/fs/FileLock.cpp
 )
 
 add_executable(NewFogL ${SOURCES})
