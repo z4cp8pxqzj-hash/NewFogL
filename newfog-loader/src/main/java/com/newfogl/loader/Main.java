@@ -2,13 +2,22 @@ package com.newfogl.loader;
 
 import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.log.NewFogLogger;
+import com.newfogl.loader.model.Dependency;
+import com.newfogl.loader.model.LoaderTag;
 import com.newfogl.loader.model.ModDescriptor;
 import com.newfogl.loader.preflight.FatalArbitrationError;
 import com.newfogl.loader.preflight.PreFlightChecker;
+import com.newfogl.loader.resolver.CycleGroupResolver;
+import com.newfogl.loader.resolver.DependencyGraph;
+import com.newfogl.loader.resolver.LoaderPrioritySorter;
+import com.newfogl.loader.resolver.TarjanSCC;
+import com.newfogl.loader.resolver.TopologicalSorter;
 import com.newfogl.loader.scanner.MetadataScanner;
 
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Main - 加载器程序入口
@@ -22,10 +31,10 @@ import java.util.List;
  *
  * 阶段进度：
  *   [1] 扫描 mods        ✅
- *   [2] 分配短编号        ⬜ 待实现
+ *   [2] 分配短编号        ✅
  *   [3] 静态预检          ✅
- *   [4] 依赖解析          ⬜ 待实现
- *   [5] 加载器优先级      ⬜ 待实现
+ *   [4] 依赖解析          ✅
+ *   [5] 加载器优先级      ✅
  *   [6] 指纹比对          ⬜ 待实现
  *   [7] 部署              ⬜ 待实现
  *   [8] 沙盒规划          ⬜ 待实现
@@ -63,7 +72,7 @@ public class Main {
             logger.info(LogModule.Launcher, "总计 " + mods.size() + " 个模组");
 
             // ========== 阶段2：分配短编号 ==========
-            // TODO: 等 MetadataScanner 扩展后调用
+            assignShortIds(mods, logger);
 
             // ========== 阶段3：静态预检 ==========
             Path cacheDir = Path.of("newfog-loader/build/cache");
@@ -77,11 +86,46 @@ public class Main {
                 System.exit(1);
             }
 
-            // ========== 阶段4~10 ==========
+            // ========== 阶段4：依赖解析 ==========
+            DependencyGraph graph = buildGraph(mods, logger);
+            TopologicalSorter.Result sortResult = TopologicalSorter.sort(graph);
+
+            if (sortResult.hasCycle()) {
+                logger.warn(LogModule.Resolver, "检测到循环依赖");
+
+                TarjanSCC tarjan = new TarjanSCC(graph);
+                List<List<String>> cycles = tarjan.findCycleGroups();
+                CycleGroupResolver.Result cycleResult = CycleGroupResolver.resolve(cycles);
+
+                logger.warn(LogModule.Resolver,
+                        "发现 " + cycleResult.getGroups().size() + " 个环组");
+                for (CycleGroupResolver.CycleGroup group : cycleResult.getGroups()) {
+                    logger.info(LogModule.Resolver,
+                            "环组 " + group.getGroupId() + ": " + group.getNodes());
+                }
+            } else {
+                logger.info(LogModule.Resolver,
+                        "拓扑排序完成，共 " + sortResult.getSorted().size() + " 个节点");
+            }
+
+            // ========== 阶段5：加载器优先级 ==========
+            Map<LoaderTag, Integer> counts = LoaderPrioritySorter.countByLoader(mods);
+
+            StringBuilder statLine = new StringBuilder();
+            for (Map.Entry<LoaderTag, Integer> entry : counts.entrySet()) {
+                if (statLine.length() > 0) statLine.append(", ");
+                statLine.append(entry.getKey().name()).append("=").append(entry.getValue());
+            }
+            logger.info(LogModule.Resolver, "加载器统计: " + statLine);
+
+            List<LoaderTag> priority = LoaderPrioritySorter.sort(mods);
+            logger.info(LogModule.Resolver, "加载器优先级: " + priority);
+
+            // ========== 阶段6~10 ==========
             // TODO: 逐步补充
 
             // ========== 收尾 ==========
-            logger.info(LogModule.Launcher, "加载器完成（当前仅实现扫描 + 预检）");
+            logger.info(LogModule.Launcher, "加载器完成（当前实现：扫描 + 预检 + 解析 + 优先级）");
             logger.close();
 
         } catch (Exception e) {
@@ -89,5 +133,84 @@ public class Main {
             e.printStackTrace();
             System.exit(5);
         }
+    }
+
+    /**
+     * 阶段2：为每个模组分配短编号
+     *
+     * 编号规则：[F/N/B]-[三位数字]，每个加载器独立计数
+     *   · F → Forge
+     *   · N → NeoForge
+     *   · B → Fabric
+     * UNKNOWN 不分配
+     */
+    private static void assignShortIds(List<ModDescriptor> mods, NewFogLogger logger) {
+        int forgeCount = 1;
+        int neoForgeCount = 1;
+        int fabricCount = 1;
+
+        for (ModDescriptor mod : mods) {
+            String prefix;
+            int num;
+
+            switch (mod.getLoaderType()) {
+                case FORGE:
+                    prefix = "F";
+                    num = forgeCount++;
+                    break;
+                case NEOFORGE:
+                    prefix = "N";
+                    num = neoForgeCount++;
+                    break;
+                case FABRIC:
+                    prefix = "B";
+                    num = fabricCount++;
+                    break;
+                default:
+                    continue;
+            }
+
+            mod.setShortId(String.format("%s-%03d", prefix, num));
+        }
+
+        logger.info(LogModule.Launcher, "短编号分配完成");
+    }
+
+    /**
+     * 阶段4：构建依赖图
+     *
+     * 节点：每个模组的短编号
+     * 边：如果 A 硬依赖 B，则 B → A（B 必须先加载）
+     */
+    private static DependencyGraph buildGraph(List<ModDescriptor> mods, NewFogLogger logger) {
+        // 建立 modId → ModDescriptor 索引
+        Map<String, ModDescriptor> byModId = new HashMap<>();
+        for (ModDescriptor mod : mods) {
+            if (mod.getModId() != null) {
+                byModId.put(mod.getModId(), mod);
+            }
+        }
+
+        DependencyGraph graph = new DependencyGraph();
+
+        for (ModDescriptor mod : mods) {
+            if (mod.getShortId() == null) {
+                continue;
+            }
+            graph.addNode(mod.getShortId());
+
+            for (Dependency dep : mod.getHardDeps()) {
+                ModDescriptor depMod = byModId.get(dep.getModId());
+                if (depMod == null || depMod.getShortId() == null) {
+                    // 系统依赖或未识别的依赖，跳过
+                    continue;
+                }
+                // 边：被依赖者 → 依赖者
+                graph.addEdge(depMod.getShortId(), mod.getShortId());
+            }
+        }
+
+        logger.info(LogModule.Resolver, "构建依赖图，共 " + graph.size() + " 个节点");
+        return graph;
     }
 }

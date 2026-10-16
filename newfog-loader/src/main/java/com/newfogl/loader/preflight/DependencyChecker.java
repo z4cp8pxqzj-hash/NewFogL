@@ -1,5 +1,7 @@
 package com.newfogl.loader.preflight;
 
+import com.newfogl.loader.log.LogModule;
+import com.newfogl.loader.log.NewFogLogger;
 import com.newfogl.loader.model.Dependency;
 import com.newfogl.loader.model.LoaderTag;
 import com.newfogl.loader.model.ModDescriptor;
@@ -21,9 +23,9 @@ import java.util.Set;
  *   · 检查加载器归属不明的模组（UNKNOWN）
  *   · 检查硬依赖是否缺失
  *   · 检查硬依赖版本是否匹配
+ *   · 检查软依赖是否缺失（缺失打 WARN，不拦）
  *   · 支持 jar-in-jar：捆绑的嵌套 mod 视为已提供
  *   · 跳过 Fabric API 子模块（fabric-* 前缀）
- *   · 检测到时抛出 FatalArbitrationError
  *
  * 不负责：
  *   · 中止启动（由 PreFlightChecker 捕获后处理）
@@ -50,10 +52,11 @@ public class DependencyChecker {
     /**
      * 检查依赖是否完整
      *
-     * @param mods 所有已解析的模组
-     * @throws FatalArbitrationError 检测到问题时抛出
+     * @param mods   所有已解析的模组
+     * @param logger 日志
+     * @throws FatalArbitrationError 检测到硬依赖问题时抛出
      */
-    public static void check(List<ModDescriptor> mods) {
+    public static void check(List<ModDescriptor> mods, NewFogLogger logger) {
         // 建立 modId → ModDescriptor 的索引
         Map<String, ModDescriptor> byModId = new HashMap<>();
         // 所有被 jar-in-jar 打包的 modId
@@ -78,25 +81,12 @@ public class DependencyChecker {
             for (Dependency dep : mod.getHardDeps()) {
                 String depId = dep.getModId();
 
-                // 跳过系统依赖
-                if (SYSTEM_DEPS.contains(depId)) {
-                    continue;
-                }
-
-                // Fabric API 的子模块统一跳过
-                // 例：fabric-rendering-data-attachment-v1、fabric-api-base
-                if (depId.startsWith("fabric-")) {
-                    continue;
-                }
-
-                // 跳过当前 mod 自己捆绑的依赖
-                if (mod.getBundledModIds().contains(depId)) {
+                if (shouldSkip(depId, mod, bundledIds)) {
                     continue;
                 }
 
                 ModDescriptor depMod = byModId.get(depId);
                 if (depMod == null) {
-                    // 检查是否被其他 mod 捆绑提供
                     if (bundledIds.contains(depId)) {
                         continue;
                     }
@@ -112,7 +102,6 @@ public class DependencyChecker {
                     throw new FatalArbitrationError("DependencyMissing", message, affected);
                 }
 
-                // 版本范围不匹配
                 if (!versionMatches(depMod.getVersion(), dep.getVersionRange())) {
                     List<String> affected = new ArrayList<>();
                     affected.add(mod.getJarFileName());
@@ -126,15 +115,52 @@ public class DependencyChecker {
                     throw new FatalArbitrationError("DependencyMissing", message, affected);
                 }
             }
+
+            // 检查3：软依赖缺失 → WARN，不拦
+            for (Dependency dep : mod.getSoftDeps()) {
+                String depId = dep.getModId();
+
+                if (shouldSkip(depId, mod, bundledIds)) {
+                    continue;
+                }
+                if (byModId.containsKey(depId)) {
+                    continue;
+                }
+
+                             logger.warn(LogModule.PreFlight,
+                        "模组 " + mod.getModId()
+                        + " 的依赖 " + depId
+                        + " 版本 " + dep.getVersionRange()
+                        + " 未安装，若游戏崩溃可能与缺少该依赖有关");
+            }
         }
     }
 
     /**
-     * 判断版本是否匹配范围
+     * 判断某个依赖是否应该跳过检查
      *
-     * @param version 当前版本（如 "0.5.8"）
-     * @param range   版本范围（如 ">=0.92.0" 或 "[47.0.0,)"）
-     * @return 匹配返回 true
+     * 跳过规则：
+     *   · 系统依赖
+     *   · Fabric API 子模块（fabric- 前缀）
+     *   · 当前 mod 自己捆绑的
+     */
+    private static boolean shouldSkip(String depId,
+                                      ModDescriptor mod,
+                                      Set<String> bundledIds) {
+        if (SYSTEM_DEPS.contains(depId)) {
+            return true;
+        }
+        if (depId.startsWith("fabric-")) {
+            return true;
+        }
+        if (mod.getBundledModIds().contains(depId)) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 判断版本是否匹配范围
      */
     private static boolean versionMatches(String version, String range) {
         if (range == null || range.isEmpty() || "*".equals(range.trim())) {
@@ -147,20 +173,12 @@ public class DependencyChecker {
         version = stripSuffix(version.trim());
         range = decodeUnicode(range.trim());
 
-        // Maven 风格区间：[A,B] / [A,B) / (A,B] / (A,B) / [A,) / (,B]
         if (range.startsWith("[") || range.startsWith("(")) {
             return checkMavenRange(version, range);
         }
-
-        // 操作符风格：>=A / >A / <=A / <A / =A / A
         return checkOperatorRange(version, range);
     }
 
-    /**
-     * 去掉版本号的后缀
-     * 0.3.31+mc1.20.1 -> 0.3.31
-     * 1.0.0-beta.1 -> 1.0.0
-     */
     private static String stripSuffix(String version) {
         int plus = version.indexOf('+');
         if (plus > 0) {
@@ -173,10 +191,6 @@ public class DependencyChecker {
         return version;
     }
 
-    /**
-     * 解码 unicode 转义
-     * \u003e\u003d0.1 -> >=0.1
-     */
     private static String decodeUnicode(String input) {
         StringBuilder sb = new StringBuilder();
         int i = 0;
@@ -189,7 +203,7 @@ public class DependencyChecker {
                     i += 6;
                     continue;
                 } catch (NumberFormatException e) {
-                    // 解析失败，原样输出
+                    // 忽略，继续
                 }
             }
             sb.append(c);
@@ -198,16 +212,11 @@ public class DependencyChecker {
         return sb.toString();
     }
 
-    /**
-     * 把版本字符串拆成数字数组
-     * "1.20.1" -> [1, 20, 1]
-     */
     private static int[] parseVersion(String version) {
         String[] parts = version.split("\\.");
         int[] nums = new int[parts.length];
         for (int i = 0; i < parts.length; i++) {
             try {
-                // 只保留数字部分，"1a" -> "1"
                 nums[i] = Integer.parseInt(parts[i].replaceAll("[^0-9]", ""));
             } catch (NumberFormatException e) {
                 nums[i] = 0;
@@ -216,11 +225,6 @@ public class DependencyChecker {
         return nums;
     }
 
-    /**
-     * 比较两个版本号
-     *
-     * @return v1 > v2 返回正数，v1 < v2 返回负数，相等返回 0
-     */
     private static int compareVersions(String v1, String v2) {
         int[] a = parseVersion(v1);
         int[] b = parseVersion(v2);
@@ -235,17 +239,12 @@ public class DependencyChecker {
         return 0;
     }
 
-    /**
-     * 检查 Maven 风格区间
-     * [A,B] 闭区间、[A,B) 半开、[A,) 无上界
-     */
     private static boolean checkMavenRange(String version, String range) {
         boolean inclLow = range.startsWith("[");
         boolean inclHigh = range.endsWith("]");
         String inner = range.substring(1, range.length() - 1);
         int comma = inner.indexOf(',');
 
-        // 没逗号，视作精确匹配：[1.0.0]
         if (comma < 0) {
             return compareVersions(version, inner.trim()) == 0;
         }
@@ -268,10 +267,6 @@ public class DependencyChecker {
         return true;
     }
 
-    /**
-     * 检查操作符风格
-     * >=A / >A / <=A / <A / =A / A
-     */
     private static boolean checkOperatorRange(String version, String range) {
         String op;
         String target;
@@ -292,7 +287,6 @@ public class DependencyChecker {
             op = "=";
             target = range.substring(1).trim();
         } else {
-            // 没有操作符，视作精确匹配
             op = "=";
             target = range;
         }

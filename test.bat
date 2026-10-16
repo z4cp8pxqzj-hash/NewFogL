@@ -2,6 +2,11 @@
 chcp 65001 >nul
 title NewFogL 测试
 
+echo ========================================
+echo   NewFogL 编译 + 运行
+echo ========================================
+echo.
+
 REM ============ 调用 build.bat 编译 ============
 call "%~dp0build.bat" nopause
 
@@ -31,14 +36,24 @@ if not defined JAVA_HOME (
     exit /b 1
 )
 
-REM ============ 检查 Main.java ============
-set "MAIN_SRC=%~dp0newfog-loader\src\main\java\com\newfogl\loader\Main.java"
+REM ============ 检查编译产物 ============
+set "CLASSES=%~dp0newfog-loader\build\classes"
 
-if not exist "%MAIN_SRC%" (
-    echo.
-    echo [信息] Main.java 不存在，跳过运行
+if not exist "%CLASSES%\com\newfogl\loader\Main.class" (
+    echo [错误] 找不到 Main.class
+    echo 请先运行 build.bat
     pause
-    exit /b 0
+    exit /b 1
+)
+
+REM ============ mod 目录 ============
+set "MODS_DIR=%~dp0test-mods"
+
+if not exist "%MODS_DIR%" (
+    echo [错误] 找不到 test-mods 目录
+    echo 请确认 %MODS_DIR%
+    pause
+    exit /b 1
 )
 
 REM ============ 运行 ============
@@ -47,9 +62,16 @@ echo ========================================
 echo   运行 Main
 echo ========================================
 echo.
+echo JDK:      %JAVA_HOME%
+echo mods 目录: %MODS_DIR%
+echo.
 
-cd /d "%~dp0newfog-loader\build\classes"
-"%JAVA_HOME%\bin\java" -Dfile.encoding=UTF-8 com.newfogl.loader.Main
+cd /d "%CLASSES%"
+"%JAVA_HOME%\bin\java" -Dfile.encoding=UTF-8 com.newfogl.loader.Main "%MODS_DIR%"
 
+echo.
+echo ========================================
+echo   运行结束
+echo ========================================
 echo.
 pause
