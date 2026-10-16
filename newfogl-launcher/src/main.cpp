@@ -12,6 +12,7 @@
 #include "fs/Junction.h"
 #include "process/ProcessMonitor.h"
 #include "process/ProcessLauncher.h"
+#include "guardian/CrashDetector.h"
 
 /**
  * main.cpp - 启动器入口
@@ -20,7 +21,7 @@
  *
  * 职责：
  *   · 程序入口
- *   · 当前阶段：验证 core 层 + fs 层 + process 层
+ *   · 当前阶段：验证 core 层 + fs 层 + process 层 + guardian 层
  *   · 后续阶段：扩展为完整的 13 阶段启动流程
  *
  * 不负责：
@@ -32,6 +33,7 @@
  *   · PathResolver / Logger / Config
  *   · FileUtil / HardLink / FileLock / Junction
  *   · ProcessMonitor / ProcessLauncher
+ *   · CrashDetector
  *   · Constants / <windows.h>
  *
  * @author NewFogL
@@ -389,6 +391,62 @@ namespace {
     }
 
     /**
+     * 验证 CrashDetector 的退出码映射
+     *
+     * 文档依据：04 号文档 8.1 节
+     *
+     * @return 全部通过返回 true
+     */
+    bool verifyCrashDetector() {
+        using namespace NewFogL;
+
+        bool ok = true;
+
+        struct Case {
+            unsigned long code;
+            CrashType     expected;
+        };
+        const Case cases[] = {
+            {0,  CrashType::NONE},
+            {1,  CrashType::PREFLIGHT_FAILED},
+            {2,  CrashType::RESOLVE_FAILED},
+            {3,  CrashType::DEPLOY_FAILED},
+            {4,  CrashType::SANDBOX_FAILED},
+            {5,  CrashType::INTERNAL_ERROR},
+            {6,  CrashType::PARAM_ERROR},
+            {7,  CrashType::GAME_LAUNCH_FAILED},
+            {99, CrashType::UNKNOWN},
+            {0xFFFFFFFF, CrashType::UNKNOWN},
+        };
+
+        for (const auto& c : cases) {
+            CrashType got = CrashDetector::detect(c.code);
+            if (got != c.expected) {
+                Logger::instance().error("Launcher",
+                    "CrashDetector 验证失败: 退出码 "
+                    + std::to_string(c.code)
+                    + " 期望 " + CrashDetector::toString(c.expected)
+                    + " 实际 " + CrashDetector::toString(got));
+                ok = false;
+            }
+        }
+
+        for (const auto& c : cases) {
+            std::string name = CrashDetector::toString(c.expected);
+            if (name.empty()) {
+                Logger::instance().error("Launcher",
+                    "CrashDetector 验证失败: toString 返回空");
+                ok = false;
+            }
+        }
+
+        if (ok) {
+            Logger::instance().info("Launcher", "CrashDetector 验证通过");
+        }
+        return ok;
+    }
+
+    /**
      * 验证 ProcessLauncher 的进程拉起与 stdout 捕获
      *
      * 文档依据：04 号文档 7.1 节
@@ -542,6 +600,12 @@ int main() {
         std::cout << "ProcessLauncher 验证: 通过" << std::endl;
     } else {
         std::cout << "ProcessLauncher 验证: 失败（详见日志）" << std::endl;
+    }
+
+    if (verifyCrashDetector()) {
+        std::cout << "CrashDetector 验证: 通过" << std::endl;
+    } else {
+        std::cout << "CrashDetector 验证: 失败（详见日志）" << std::endl;
     }
 
     Logger::instance().close();
