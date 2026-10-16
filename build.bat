@@ -14,38 +14,61 @@ REM 先检查环境变量
 if defined JAVA_HOME (
     if exist "%JAVA_HOME%\bin\javac.exe" goto :found
 )
+REM 只搜 JDK 21，不搜其他版本
+set "JAVA_HOME="
 
-REM 常见安装路径
-for /d %%i in ("C:\Program Files\Java\jdk*") do (
-    if exist "%%i\bin\javac.exe" (
-        set "JAVA_HOME=%%i"
-        goto :found
-    )
-)
-for /d %%i in ("C:\Program Files\Eclipse Adoptium\jdk*") do (
-    if exist "%%i\bin\javac.exe" (
-        set "JAVA_HOME=%%i"
-        goto :found
-    )
-)
-for /d %%i in ("C:\Program Files\Microsoft\jdk*") do (
-    if exist "%%i\bin\javac.exe" (
-        set "JAVA_HOME=%%i"
-        goto :found
-    )
-)
-for /d %%i in ("C:\Program Files\Zulu\zulu*") do (
+REM Eclipse Adoptium 的 JDK 21
+for /d %%i in ("C:\Program Files\Eclipse Adoptium\jdk-21*") do (
     if exist "%%i\bin\javac.exe" (
         set "JAVA_HOME=%%i"
         goto :found
     )
 )
 
-echo [错误] 找不到 JDK
+REM Oracle / OpenJDK 官方安装路径
+for /d %%i in ("C:\Program Files\Java\jdk-21*") do (
+    if exist "%%i\bin\javac.exe" (
+        set "JAVA_HOME=%%i"
+        goto :found
+    )
+)
+
+REM Microsoft JDK 21
+for /d %%i in ("C:\Program Files\Microsoft\jdk-21*") do (
+    if exist "%%i\bin\javac.exe" (
+        set "JAVA_HOME=%%i"
+        goto :found
+    )
+)
+
+REM Zulu JDK 21
+for /d %%i in ("C:\Program Files\Zulu\zulu-21*") do (
+    if exist "%%i\bin\javac.exe" (
+        set "JAVA_HOME=%%i"
+        goto :found
+    )
+)
+
+REM Amazon Corretto 21
+for /d %%i in ("C:\Program Files\Amazon Corretto\jdk21*") do (
+    if exist "%%i\bin\javac.exe" (
+        set "JAVA_HOME=%%i"
+        goto :found
+    )
+)
+
+echo [错误] 找不到 JDK 21
 echo.
 echo 请检查：
-echo 1. 是否安装了 JDK 21
-echo 2. 安装路径是否在上述目录里
+echo 1. 是否安装了 JDK 21（不是 JDK 17）
+echo 2. 安装路径是否在以下目录之一：
+echo    - C:\Program Files\Eclipse Adoptium\jdk-21*
+echo    - C:\Program Files\Java\jdk-21*
+echo    - C:\Program Files\Microsoft\jdk-21*
+echo    - C:\Program Files\Zulu\zulu-21*
+echo    - C:\Program Files\Amazon Corretto\jdk21*
+echo.
+echo 下载地址: https://adoptium.net/temurin/releases/?version=21
 echo.
 pause
 exit /b 1
