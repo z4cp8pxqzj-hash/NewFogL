@@ -134,11 +134,12 @@ newfog-loader/
 	│	│		│	└── SkinInjector.java
 	│	│		│
 	│	│		├── launcher/                    # 启动脚本与游戏进程
+	│	│		│	├── LaunchPlanWriter.java
 	│	│		│	├── ScriptGenerator.java
 	│	│		│	├── JvmArgsBuilder.java
-	│	│		│	└── Game2ProcessLauncher.java
-	│	│.		 │
-	│	│		存在└── log/                         # fabric 日志
+	│	│		│	└── GameProcessLauncher.java
+	│	│		│
+	│	│		└── log/                         # 日志
 	│	│			├── NewFogLogger.java
 	│	│			├── LogLevel.java
 	│	│			├── LogModule.java
@@ -1233,6 +1234,40 @@ SandboxPlan 结构：
 ================================================================================
 
 --------------------------------------------------------------------------------
+12.0  LaunchPlanWriter（启动计划写入）
+--------------------------------------------------------------------------------
+
+	职责：
+		· 把沙盒规划、加载顺序、Java 路径、脚本路径写成 newfog-rules.json
+		· 输出到 {cacheDir}/newfog-rules.json
+		· 供启动器侧读取
+
+	不负责：
+		· 生成沙盒（由 SandboxPlanner 负责）
+		· 生成加载顺序（由 TopologicalSorter 负责）
+		· 生成脚本（由 ScriptGenerator 负责）
+
+	输出结构（对齐 02 号接口文档 5.2 节）：
+		{
+			"instanceName": "...",
+			"gameVersion": "1.20.1",
+			"loader": "mixed",
+			"loaderVersion": "mixed",
+			"javaVersion": 17,
+			"javaPath": "...",
+			"scriptPath": "...",
+			"sandboxes": [...],
+			"loadOrder": [...],
+			"cycleGroups": [...],
+			"shortIdMap": {...}
+		}
+
+	说明：
+		· loader 和 loaderVersion 填 "mixed"，表示三加载器混装
+		· 原有 12.1 / 12.2 / 12.3 编号不变
+
+
+--------------------------------------------------------------------------------
 12.1  ScriptGenerator（脚本生成器）
 --------------------------------------------------------------------------------
 
@@ -1545,6 +1580,7 @@ SandboxPlan 结构：
 		· SkinInjector
 
 	9. 启动脚本生成
+		· LaunchPlanWriter
 		· ScriptGenerator
 		· JvmArgsBuilder
 

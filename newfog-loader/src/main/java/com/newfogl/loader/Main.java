@@ -4,6 +4,8 @@ import com.newfogl.loader.deploy.CacheValidator;
 import com.newfogl.loader.deploy.DeployManifestWriter;
 import com.newfogl.loader.deploy.FingerprintGenerator;
 import com.newfogl.loader.deploy.ModDeployer;
+import com.newfogl.loader.launcher.LaunchPlanWriter;
+import com.newfogl.loader.launcher.ScriptGenerator;
 import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.log.NewFogLogger;
 import com.newfogl.loader.model.Dependency;
@@ -21,14 +23,13 @@ import com.newfogl.loader.sandbox.SharedLibraryResolver;
 import com.newfogl.loader.scanner.MetadataScanner;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
  * Main - 加载器程序入口
- *
- * 文档依据：03 号文档（mod加载器开发文档）14.1 节
  *
  * 阶段进度：
  *   [1] 扫描 mods        ✅
@@ -39,7 +40,7 @@ import java.util.Map;
  *   [6] 指纹比对          ✅
  *   [7] 部署              ✅
  *   [8] 沙盒规划          ✅
- *   [9] 生成启动脚本      ⬜ 待实现
+ *   [9] 生成启动脚本      ✅
  *   [10] 拉起游戏         ⬜ 待实现
  */
 public class Main {
@@ -88,14 +89,18 @@ public class Main {
             DependencyGraph graph = buildGraph(mods, logger);
             TopologicalSorter.Result sortResult = TopologicalSorter.sort(graph);
 
+            List<CycleGroupResolver.CycleGroup> cycleGroups = new ArrayList<>();
+
             if (sortResult.hasCycle()) {
                 logger.warn(LogModule.Resolver, "检测到循环依赖");
                 TarjanSCC tarjan = new TarjanSCC(graph);
                 List<List<String>> cycles = tarjan.findCycleGroups();
                 CycleGroupResolver.Result cycleResult = CycleGroupResolver.resolve(cycles);
+                cycleGroups = cycleResult.getGroups();
+
                 logger.warn(LogModule.Resolver,
-                        "发现 " + cycleResult.getGroups().size() + " 个环组");
-                for (CycleGroupResolver.CycleGroup group : cycleResult.getGroups()) {
+                        "发现 " + cycleGroups.size() + " 个环组");
+                for (CycleGroupResolver.CycleGroup group : cycleGroups) {
                     logger.info(LogModule.Resolver,
                             "环组 " + group.getGroupId() + ": " + group.getNodes());
                 }
@@ -145,18 +150,50 @@ public class Main {
                 // 阶段7：部署
                 ModDeployer deployer = new ModDeployer(logger);
                 ModDeployer.Result deployResult = deployer.deploy(mods, cacheDir);
-
-                // 写清单
                 DeployManifestWriter.write(cacheDir, deployResult.getMappings(), logger);
-
-                // 写指纹
                 CacheValidator.writeFingerprint(cacheDir, fingerprint);
             }
 
-            // 阶段9/10
-            // TODO: 逐步补充
+            // 阶段9：生成启动计划 + 启动脚本
+            String instanceName = "test";
+            Path scriptDir = Path.of("newfog-loader/build/scripts");
+            Path gameDir = Path.of("newfog-loader/build/cache/game");
+            Path assetsDir = Path.of("newfog-loader/build/cache/assets");
+            String javaPath = "runtime/jre-17/bin/java.exe";
 
-            logger.info(LogModule.Launcher, "加载器完成（当前实现：扫描 + 预检 + 解析 + 优先级 + 沙盒 + 部署）");
+            List<String> jvmArgs = new ArrayList<>();
+            jvmArgs.add("-Xmx4G");
+            jvmArgs.add("-Xms2G");
+            jvmArgs.add("-Dfile.encoding=UTF-8");
+
+            Path scriptPath = ScriptGenerator.generate(
+                    scriptDir,
+                    instanceName,
+                    gameDir,
+                    cacheDir.resolve("mods-deployed"),
+                    cacheDir.resolve("configs"),
+                    assetsDir,
+                    javaPath,
+                    jvmArgs,
+                    logger);
+
+            LaunchPlanWriter.write(
+                    cacheDir,
+                    instanceName,
+                    "1.20.1",
+                    17,
+                    javaPath,
+                    scriptPath.toString(),
+                    plans,
+                    sortResult.getSorted(),
+                    cycleGroups,
+                    mods,
+                    logger);
+
+            // 阶段10
+            // TODO: 拉起游戏
+
+            logger.info(LogModule.Launcher, "加载器完成（当前实现：阶段1~9）");
             logger.close();
 
         } catch (Exception e) {
