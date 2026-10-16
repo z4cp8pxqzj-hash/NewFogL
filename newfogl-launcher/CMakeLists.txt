@@ -39,6 +39,9 @@ set(SOURCES
     src/process/ProcessScanner.cpp
     src/ipc/StateParser.h
     src/ipc/StateParser.cpp
+    src/ipc/LogForwarder.h
+    src/ipc/LogForwarder.cpp
+
 )
 
 add_executable(NewFogL ${SOURCES})

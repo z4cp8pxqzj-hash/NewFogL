@@ -15,6 +15,7 @@
 #include "process/ProcessScanner.h"
 #include "guardian/CrashDetector.h"
 #include "ipc/StateParser.h"
+#include "ipc/LogForwarder.h"
 
 /**
  * main.cpp - 启动器入口
@@ -629,6 +630,66 @@ namespace {
         Logger::instance().info("Launcher", "StateParser 验证通过");
         return true;
     }
+
+        /**
+     * 验证 LogForwarder 的转发与 [STATE] 跳过
+     *
+     * 文档依据：04 号文档 10.3 节
+     *
+     * @return 全部通过返回 true
+     */
+    bool verifyLogForwarder() {
+        using namespace NewFogL;
+
+        LogForwarder fwd;
+        std::vector<std::string> got;
+
+        fwd.setUiCallback([&got](const std::string& line) {
+            got.push_back(line);
+        });
+
+        // ---- 1. 日志行应被转发 ----
+        fwd.forward("[2026-10-15 14:30:01] [INFO] [Scanner] 开始扫描");
+        if (got.size() != 1) {
+            Logger::instance().error("Launcher",
+                "LogForwarder 验证失败: 日志行未转发");
+            return false;
+        }
+
+        // ---- 2. [STATE] 行应被跳过 ----
+        fwd.forward("[STATE] SCAN_START");
+        if (got.size() != 1) {
+            Logger::instance().error("Launcher",
+                "LogForwarder 验证失败: [STATE] 行被误转发");
+            return false;
+        }
+
+        // ---- 3. 其他行原样转发 ----
+        fwd.forward("随便一行");
+        if (got.size() != 2 || got[1] != "随便一行") {
+            Logger::instance().error("Launcher",
+                "LogForwarder 验证失败: 其他行未转发");
+            return false;
+        }
+
+        // ---- 4. 以 [STATE] 开头的畸形行同样按状态行跳过 ----
+        // 文档依据：02 号接口文档 4.7 节
+        // "以 [STATE] 开头的行"一律归状态行，不看前缀后是否跟空白
+        fwd.forward("[STATE]X 伪状态行");
+        if (got.size() != 2) {
+            Logger::instance().error("Launcher",
+                "LogForwarder 验证失败: 以 [STATE] 开头的行未被跳过");
+            return false;
+        }
+
+        // ---- 5. 未设回调时不应崩 ----
+        LogForwarder bare;
+        bare.forward("[INFO] 无人接收");
+        bare.forward("[STATE] SCAN_START");
+
+        Logger::instance().info("Launcher", "LogForwarder 验证通过");
+        return true;
+    }
 }
 
 /**
@@ -719,6 +780,11 @@ int main() {
         std::cout << "StateParser 验证: 通过" << std::endl;
     } else {
         std::cout << "StateParser 验证: 失败（详见日志）" << std::endl;
+    }
+        if (verifyLogForwarder()) {
+        std::cout << "LogForwarder 验证: 通过" << std::endl;
+    } else {
+        std::cout << "LogForwarder 验证: 失败（详见日志）" << std::endl;
     }
     Logger::instance().close();
     return 0;
