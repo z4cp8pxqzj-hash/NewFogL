@@ -113,4 +113,4 @@ echo.
 echo 输出目录: %OUT_DIR%
 echo.
 
-pause
+if not "%~1"=="nopause" pause
