@@ -11,6 +11,7 @@
 #include "fs/FileLock.h"
 #include "fs/Junction.h"
 #include "process/ProcessMonitor.h"
+#include "process/ProcessLauncher.h"
 
 /**
  * main.cpp - 启动器入口
@@ -30,7 +31,7 @@
  * 依赖：
  *   · PathResolver / Logger / Config
  *   · FileUtil / HardLink / FileLock / Junction
- *   · ProcessMonitor
+ *   · ProcessMonitor / ProcessLauncher
  *   · Constants / <windows.h>
  *
  * @author NewFogL
@@ -347,24 +348,12 @@ namespace {
         return ok;
     }
 
-    /**
-     * 验证 ProcessMonitor 的存活判断
-     *
-     * 文档依据：04 号文档 7.2 节
-     *
-     * @return 全部通过返回 true
-     *
-     * 注意事项：
-     *   · 用当前进程自己的 PID 作为监控目标（自己肯定活着）
-     *   · 测完立刻 stop，避免句柄泄漏
-     */
     bool verifyProcessMonitor() {
         using namespace NewFogL;
 
         ProcessMonitor mon;
         DWORD selfPid = GetCurrentProcessId();
 
-        // ---- 1. 监控自己：应报告运行中 ----
         mon.start(selfPid);
 
         bool running = mon.isRunning();
@@ -383,7 +372,6 @@ namespace {
             return false;
         }
 
-        // ---- 2. stop 后应报告未运行 ----
         mon.stop();
         if (mon.isRunning()) {
             Logger::instance().error("Launcher",
@@ -398,6 +386,88 @@ namespace {
 
         Logger::instance().info("Launcher", "ProcessMonitor 验证通过");
         return true;
+    }
+
+    /**
+     * 验证 ProcessLauncher 的进程拉起与 stdout 捕获
+     *
+     * 文档依据：04 号文档 7.1 节
+     *
+     * @return 全部通过返回 true
+     *
+     * 注意事项：
+     *   · 用 cmd.exe 做靶子，不依赖 Java 环境
+     *   · 测三种场景：单行输出 / 多行输出 / 非零退出码
+     */
+    bool verifyProcessLauncher() {
+        using namespace NewFogL;
+
+        bool ok = true;
+
+        // ---- 1. 单行输出 ----
+        {
+            std::vector<std::string> lines;
+            ProcessResult r = ProcessLauncher::executeAndWait(
+                "cmd.exe /c echo hello_newfogl",
+                "",
+                [&lines](const std::string& line) {
+                    lines.push_back(line);
+                });
+
+            if (r.exitCode != 0) {
+                Logger::instance().error("Launcher",
+                    "ProcessLauncher 验证失败: echo 退出码非 0");
+                ok = false;
+            }
+            if (lines.size() != 1 || lines[0] != "hello_newfogl") {
+                Logger::instance().error("Launcher",
+                    "ProcessLauncher 验证失败: 单行输出不对");
+                ok = false;
+            }
+            if (r.output.find("hello_newfogl") == std::string::npos) {
+                Logger::instance().error("Launcher",
+                    "ProcessLauncher 验证失败: output 未包含内容");
+                ok = false;
+            }
+        }
+
+        // ---- 2. 多行输出 ----
+        {
+            std::vector<std::string> lines;
+            ProcessResult r = ProcessLauncher::executeAndWait(
+                "cmd.exe /c \"echo line1 & echo line2 & echo line3\"",
+                "",
+                [&lines](const std::string& line) {
+                    lines.push_back(line);
+                });
+
+            if (lines.size() != 3) {
+                Logger::instance().error("Launcher",
+                    "ProcessLauncher 验证失败: 多行输出行数不对 ("
+                    + std::to_string(lines.size()) + ")");
+                ok = false;
+            }
+        }
+
+        // ---- 3. 非零退出码 ----
+        {
+            ProcessResult r = ProcessLauncher::executeAndWait(
+                "cmd.exe /c exit 42",
+                "",
+                nullptr);
+
+            if (r.exitCode != 42) {
+                Logger::instance().error("Launcher",
+                    "ProcessLauncher 验证失败: 退出码不是 42 ("
+                    + std::to_string(r.exitCode) + ")");
+                ok = false;
+            }
+        }
+
+        if (ok) {
+            Logger::instance().info("Launcher", "ProcessLauncher 验证通过");
+        }
+        return ok;
     }
 
 }
@@ -466,6 +536,12 @@ int main() {
         std::cout << "ProcessMonitor 验证: 通过" << std::endl;
     } else {
         std::cout << "ProcessMonitor 验证: 失败（详见日志）" << std::endl;
+    }
+
+    if (verifyProcessLauncher()) {
+        std::cout << "ProcessLauncher 验证: 通过" << std::endl;
+    } else {
+        std::cout << "ProcessLauncher 验证: 失败（详见日志）" << std::endl;
     }
 
     Logger::instance().close();

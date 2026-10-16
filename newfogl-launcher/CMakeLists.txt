@@ -31,6 +31,8 @@ set(SOURCES
     src/process/ProcessKiller.cpp
     src/process/ProcessMonitor.h
     src/process/ProcessMonitor.cpp
+    src/process/ProcessLauncher.h
+    src/process/ProcessLauncher.cpp
 )
 
 add_executable(NewFogL ${SOURCES})
