@@ -12,6 +12,8 @@ import com.newfogl.loader.resolver.DependencyGraph;
 import com.newfogl.loader.resolver.LoaderPrioritySorter;
 import com.newfogl.loader.resolver.TarjanSCC;
 import com.newfogl.loader.resolver.TopologicalSorter;
+import com.newfogl.loader.sandbox.SandboxPlanner;
+import com.newfogl.loader.sandbox.SharedLibraryResolver;
 import com.newfogl.loader.scanner.MetadataScanner;
 
 import java.nio.file.Path;
@@ -24,11 +26,6 @@ import java.util.Map;
  *
  * 文档依据：03 号文档（mod加载器开发文档）14.1 节
  *
- * 职责：
- *   · 解析命令行参数
- *   · 初始化日志
- *   · 串联 10 个阶段
- *
  * 阶段进度：
  *   [1] 扫描 mods        ✅
  *   [2] 分配短编号        ✅
@@ -37,7 +34,7 @@ import java.util.Map;
  *   [5] 加载器优先级      ✅
  *   [6] 指纹比对          ⬜ 待实现
  *   [7] 部署              ⬜ 待实现
- *   [8] 沙盒规划          ⬜ 待实现
+ *   [8] 沙盒规划          ✅
  *   [9] 生成启动脚本      ⬜ 待实现
  *   [10] 拉起游戏         ⬜ 待实现
  */
@@ -121,11 +118,27 @@ public class Main {
             List<LoaderTag> priority = LoaderPrioritySorter.sort(mods);
             logger.info(LogModule.Resolver, "加载器优先级: " + priority);
 
-            // ========== 阶段6~10 ==========
+            // ========== 阶段8：沙盒规划 ==========
+            SharedLibraryResolver.Result sharedResult = SharedLibraryResolver.resolve(mods);
+            logger.info(LogModule.Arbiter,
+                    "共享库识别: " + sharedResult.getSharedLibs().size() + " 个");
+            for (String lib : sharedResult.getSharedLibs()) {
+                logger.info(LogModule.Arbiter, "  共享库: " + lib);
+            }
+
+            List<SandboxPlanner.SandboxPlan> plans = SandboxPlanner.plan(mods);
+            logger.info(LogModule.Arbiter, "沙盒规划完成");
+            for (SandboxPlanner.SandboxPlan plan : plans) {
+                logger.info(LogModule.Arbiter,
+                        "沙盒 [" + plan.getClassLoaderName() + "]: "
+                        + plan.getMods().size() + " 个模组");
+            }
+
+            // ========== 阶段6/7/9/10 ==========
             // TODO: 逐步补充
 
             // ========== 收尾 ==========
-            logger.info(LogModule.Launcher, "加载器完成（当前实现：扫描 + 预检 + 解析 + 优先级）");
+            logger.info(LogModule.Launcher, "加载器完成（当前实现：扫描 + 预检 + 解析 + 优先级 + 沙盒规划）");
             logger.close();
 
         } catch (Exception e) {
@@ -137,12 +150,6 @@ public class Main {
 
     /**
      * 阶段2：为每个模组分配短编号
-     *
-     * 编号规则：[F/N/B]-[三位数字]，每个加载器独立计数
-     *   · F → Forge
-     *   · N → NeoForge
-     *   · B → Fabric
-     * UNKNOWN 不分配
      */
     private static void assignShortIds(List<ModDescriptor> mods, NewFogLogger logger) {
         int forgeCount = 1;
@@ -178,12 +185,8 @@ public class Main {
 
     /**
      * 阶段4：构建依赖图
-     *
-     * 节点：每个模组的短编号
-     * 边：如果 A 硬依赖 B，则 B → A（B 必须先加载）
      */
     private static DependencyGraph buildGraph(List<ModDescriptor> mods, NewFogLogger logger) {
-        // 建立 modId → ModDescriptor 索引
         Map<String, ModDescriptor> byModId = new HashMap<>();
         for (ModDescriptor mod : mods) {
             if (mod.getModId() != null) {
@@ -202,10 +205,8 @@ public class Main {
             for (Dependency dep : mod.getHardDeps()) {
                 ModDescriptor depMod = byModId.get(dep.getModId());
                 if (depMod == null || depMod.getShortId() == null) {
-                    // 系统依赖或未识别的依赖，跳过
                     continue;
                 }
-                // 边：被依赖者 → 依赖者
                 graph.addEdge(depMod.getShortId(), mod.getShortId());
             }
         }

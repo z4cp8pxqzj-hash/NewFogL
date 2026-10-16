@@ -4,7 +4,6 @@ NewFogL\
 ├── newfogl-launcher\        C++ 启动器（外壳）
 ├── resources\               内嵌资源（打包进 exe 的东西）
 ├── third_party\             第三方库
-├──build.bat              编译bat
-├──run-loader.bat    
+├──build.bat              编译bat  
 ├──test.bat                编译并测试的bat
 └── tests\                   测试代码
