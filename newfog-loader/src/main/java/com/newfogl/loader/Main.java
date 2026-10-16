@@ -4,6 +4,8 @@ import com.newfogl.loader.deploy.CacheValidator;
 import com.newfogl.loader.deploy.DeployManifestWriter;
 import com.newfogl.loader.deploy.FingerprintGenerator;
 import com.newfogl.loader.deploy.ModDeployer;
+import com.newfogl.loader.launcher.GameProcessLauncher;
+import com.newfogl.loader.launcher.JvmArgsBuilder;
 import com.newfogl.loader.launcher.LaunchPlanWriter;
 import com.newfogl.loader.launcher.ScriptGenerator;
 import com.newfogl.loader.log.LogModule;
@@ -22,6 +24,7 @@ import com.newfogl.loader.sandbox.SandboxPlanner;
 import com.newfogl.loader.sandbox.SharedLibraryResolver;
 import com.newfogl.loader.scanner.MetadataScanner;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -41,7 +44,7 @@ import java.util.Map;
  *   [7] 部署              ✅
  *   [8] 沙盒规划          ✅
  *   [9] 生成启动脚本      ✅
- *   [10] 拉起游戏         ⬜ 待实现
+ *   [10] 拉起游戏         ✅（检测路径，缺失则跳过）
  */
 public class Main {
 
@@ -154,26 +157,24 @@ public class Main {
                 CacheValidator.writeFingerprint(cacheDir, fingerprint);
             }
 
-            // 阶段9：生成启动计划 + 启动脚本
+            // 阶段9：组装 JVM 参数 + 生成启动计划 + 生成启动脚本
             String instanceName = "test";
             Path scriptDir = Path.of("newfog-loader/build/scripts");
             Path gameDir = Path.of("newfog-loader/build/cache/game");
             Path assetsDir = Path.of("newfog-loader/build/cache/assets");
-            String javaPath = "runtime/jre-17/bin/java.exe";
+            Path javaPath = Path.of("runtime/jre-17/bin/java.exe");
+            Path configDir = cacheDir.resolve("configs");
 
-            List<String> jvmArgs = new ArrayList<>();
-            jvmArgs.add("-Xmx4G");
-            jvmArgs.add("-Xms2G");
-            jvmArgs.add("-Dfile.encoding=UTF-8");
+            List<String> jvmArgs = JvmArgsBuilder.build("4G", "2G", configDir, null);
 
             Path scriptPath = ScriptGenerator.generate(
                     scriptDir,
                     instanceName,
                     gameDir,
                     cacheDir.resolve("mods-deployed"),
-                    cacheDir.resolve("configs"),
+                    configDir,
                     assetsDir,
-                    javaPath,
+                    javaPath.toString(),
                     jvmArgs,
                     logger);
 
@@ -182,7 +183,7 @@ public class Main {
                     instanceName,
                     "1.20.1",
                     17,
-                    javaPath,
+                    javaPath.toString(),
                     scriptPath.toString(),
                     plans,
                     sortResult.getSorted(),
@@ -190,10 +191,19 @@ public class Main {
                     mods,
                     logger);
 
-            // 阶段10
-            // TODO: 拉起游戏
+            // 阶段10：拉起游戏（缺失路径则跳过）
+            if (Files.exists(javaPath) && Files.exists(gameDir)) {
+                logger.info(LogModule.Launcher, "拉起游戏进程");
+                int exitCode = GameProcessLauncher.launch(
+                        javaPath, gameDir, assetsDir, jvmArgs, logger);
+                logger.info(LogModule.Launcher, "游戏退出码: " + exitCode);
+            } else {
+                logger.warn(LogModule.Launcher,
+                        "游戏运行环境不完整，跳过阶段10（Java=" + javaPath
+                        + ", gameDir=" + gameDir + "）");
+            }
 
-            logger.info(LogModule.Launcher, "加载器完成（当前实现：阶段1~9）");
+            logger.info(LogModule.Launcher, "加载器完成（阶段1~10 全部实现）");
             logger.close();
 
         } catch (Exception e) {
