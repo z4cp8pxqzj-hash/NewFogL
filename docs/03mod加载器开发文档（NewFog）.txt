@@ -18,7 +18,7 @@ New Fog 加载器是 NewFogL 启动器的核心引擎，由 C++ 启动器以独�
 职责范围：
 
 	· 扫描 mod 源目录，解析元数据，判定加载器归属
-	· 执行六道红线静态预检
+	· 执行五道红线静态预检
 	· 构建依赖图，拓扑排序，处理循环依赖
 	· 部署模组到部署区，按规则重命名
 	· 规划沙盒，隔离三大加载器
@@ -105,7 +105,6 @@ newfog-loader/
 	│	│		│	├── MultiVersionChecker.java
 	│	│		│	├── CrossLoaderChecker.java
 	│	│		│	├── DependencyChecker.java
-	│	│		│	├── LoaderMismatchChecker.java
 	│	│		│	├── SkinModChecker.java
 	│	│		│	├── DuplicateChecker.java
 	│	│		│	└── FatalArbitrationError.java
@@ -208,6 +207,7 @@ hardDeps			列表<Dependency>	硬依赖
 softDeps			列表<Dependency>	软依赖
 conflicts			列表<字符串>		冲突声明
 fileHash			字符串				SHA-256 哈希
+bundledModIds		集合<字符串>		本 mod 通过 jar-in-jar 捆绑的嵌套 modId
 
 
 --------------------------------------------------------------------------------
@@ -412,6 +412,7 @@ descriptor			ModDescriptor		关联的描述符
 	· version		→ version
 	· displayName	→ displayName
 	· dependencies	→ hardDeps / softDeps
+	· 读取 META-INF/jarjar/ 下的嵌套 jar，提取其 modId
 
 依赖格式：
 
@@ -477,14 +478,13 @@ descriptor			ModDescriptor		关联的描述符
 
 	check(List<ModDescriptor> mods) → PreFlightResult
 
-执行顺序（六道红线，顺序不能变）：
+执行顺序（五道红线，顺序不能变）：
 
 	1. MultiVersionChecker
 	2. CrossLoaderChecker
 	3. DependencyChecker
-	4. LoaderMismatchChecker
-	5. SkinModChecker
-	6. DuplicateChecker
+	4. SkinModChecker
+	5. DuplicateChecker
 
 任一道触发 → 抛出 FatalArbitrationError，中止预检
 
@@ -494,7 +494,6 @@ descriptor			ModDescriptor		关联的描述符
 	[INFO] [PreFlight] 多版本拦截: 通过
 	[INFO] [PreFlight] 缝合怪拦截: 通过
 	[INFO] [PreFlight] 依赖模糊拦截: 通过
-	[INFO] [PreFlight] 加载器错配拦截: 通过
 	[INFO] [PreFlight] 套壳模组拦截: 通过
 	[INFO] [PreFlight] 跨加载器重复拦截: 通过
 	[INFO] [PreFlight] 静态预检通过
@@ -581,6 +580,9 @@ descriptor			ModDescriptor		关联的描述符
 		查找本地是否有对应 modId
 		不存在 → 拦截
 		存在但版本不匹配 → 拦截
+	跳过规则：
+		· 当前 mod 的硬依赖，如果在自己或其他 mod 的 bundledModIds 里 → 跳过
+		· modId 以 "fabric-" 开头的，视作 Fabric API 子模块 → 跳过
 
 弹窗标题：依赖解析失败
 
@@ -597,38 +599,7 @@ descriptor			ModDescriptor		关联的描述符
 
 
 --------------------------------------------------------------------------------
-7.5  红线4：LoaderMismatchChecker（加载器错配拦截）
---------------------------------------------------------------------------------
-
-触发条件：
-
-	模组的加载器标签与实例绑定的加载器不符
-
-检测逻辑：
-
-	instanceLoader = 实例配置里的 loader
-	for (ModDescriptor mod : allMods) {
-		if (!mod.getLoaderType().equals(instanceLoader)) {
-			throw FatalArbitrationError;
-		}
-	}
-
-弹窗标题：加载器错配
-
-弹窗内容：
-
-	实例“{实例名}”绑定的是 {loader}，
-	但检测到 {otherLoader} 模组：
-	- {filename}
-	请移除该模组或更换实例加载器。
-
-日志示例：
-
-	[ERROR] [PreFlight] LoaderMismatch: sodium-fabric-0.5.8.jar 是 FABRIC 模组，但实例绑定 FORGE
-
-
---------------------------------------------------------------------------------
-7.6  红线5：SkinModChecker（套壳模组拦截）
+7.5  红线4：SkinModChecker（套壳模组拦截）
 --------------------------------------------------------------------------------
 
 触发条件：
@@ -662,7 +633,7 @@ descriptor			ModDescriptor		关联的描述符
 
 
 --------------------------------------------------------------------------------
-7.7  红线6：DuplicateChecker（跨加载器重复拦截）
+7.6  红线5：DuplicateChecker（跨加载器重复拦截）
 --------------------------------------------------------------------------------
 
 触发条件：
@@ -703,7 +674,7 @@ descriptor			ModDescriptor		关联的描述符
 
 
 --------------------------------------------------------------------------------
-7.8  FatalArbitrationError（统一异常）
+7.7  FatalArbitrationError（统一异常）
 --------------------------------------------------------------------------------
 
 字段：
@@ -1474,7 +1445,7 @@ SandboxPlan 结构：
 		· 阶段1：扫描 mods
 		· 阶段2：解析元数据
 		· 阶段3：分配短编号
-		· 阶段4：静态预检（六道红线）
+		· 阶段4：静态预检（五道红线）
 		· 阶段5：依赖解析（拓扑排序 + Tarjan SCC）
 		· 阶段6：加载器优先级
 		· 阶段7：指纹比对
@@ -1545,7 +1516,6 @@ SandboxPlan 结构：
 		· MultiVersionChecker
 		· CrossLoaderChecker
 		· DependencyChecker
-		· LoaderMismatchChecker
 		· SkinModChecker
 		· DuplicateChecker
 		· FatalArbitrationError

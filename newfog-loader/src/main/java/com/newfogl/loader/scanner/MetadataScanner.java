@@ -61,6 +61,7 @@ public class MetadataScanner {
             try {
                 ModDescriptor mod = parseOne(jar);
                 if (mod != null) {
+                    mod.setJarPath(jar);
                     result.add(mod);
                     logger.debug(LogModule.Scanner,
                             "解析: " + jar.getFileName() + " → modid=" + mod.getModId()

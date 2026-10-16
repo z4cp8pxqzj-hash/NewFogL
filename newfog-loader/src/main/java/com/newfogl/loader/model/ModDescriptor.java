@@ -1,5 +1,6 @@
 package com.newfogl.loader.model;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -13,6 +14,7 @@ import java.util.Set;
  * 职责：
  *   · 描述一个已解析的模组的完整信息
  *   · 承载扫描器解析出来的元数据
+ *   · 记录 jar-in-jar 里捆绑的嵌套 mod
  *   · 作为预检、解析、部署各阶段的输入
  *
  * 不负责：
@@ -24,9 +26,11 @@ import java.util.Set;
  *   · PreFlightChecker - 预检时逐条检查
  *   · DependencyGraph - 构建依赖图时用
  *   · ModDeployer - 部署时读取字段决定文件名
+ *   · SkinModChecker - 读取 jar 计算字节码相似度
  */
 public class ModDescriptor {
 
+    private Path jarPath;
     private String jarFileName;
     private String modId;
     private String version;
@@ -38,6 +42,7 @@ public class ModDescriptor {
     private List<Dependency> softDeps;
     private List<String> conflicts;
     private String fileHash;
+    private Set<String> bundledModIds;
 
     public ModDescriptor() {
         this.loaderType = LoaderTag.UNKNOWN;
@@ -45,6 +50,15 @@ public class ModDescriptor {
         this.hardDeps = new ArrayList<>();
         this.softDeps = new ArrayList<>();
         this.conflicts = new ArrayList<>();
+        this.bundledModIds = new HashSet<>();
+    }
+
+    public Path getJarPath() {
+        return jarPath;
+    }
+
+    public void setJarPath(Path jarPath) {
+        this.jarPath = jarPath;
     }
 
     public String getJarFileName() {
@@ -133,5 +147,13 @@ public class ModDescriptor {
 
     public void setFileHash(String fileHash) {
         this.fileHash = fileHash;
+    }
+
+    public Set<String> getBundledModIds() {
+        return bundledModIds;
+    }
+
+    public void setBundledModIds(Set<String> bundledModIds) {
+        this.bundledModIds = bundledModIds;
     }
 }

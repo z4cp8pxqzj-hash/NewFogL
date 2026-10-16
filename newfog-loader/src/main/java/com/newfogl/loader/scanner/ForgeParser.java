@@ -8,11 +8,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
 
 /**
  * ForgeParser - Forge / NeoForge 模组元数据解析器
@@ -22,47 +24,30 @@ import java.util.zip.ZipFile;
  * 职责：
  *   · 解析 META-INF/mods.toml
  *   · 提取 modId、version、displayName、依赖
+ *   · 提取 jar-in-jar 里打包的嵌套 mod（bundledModIds）
  *   · 封装成 ModDescriptor
  *
  * 不负责：
  *   · 判断 jar 属于 Forge 还是 NeoForge（由 LoaderDetector 负责）
  *   · 校验依赖是否存在（由 DependencyChecker 负责）
- *
- * 说明：
- *   · Forge 和 NeoForge 的 mods.toml 格式相同，本类通用
- *   · 由调用方决定把 LoaderType 设成 FORGE 还是 NEOFORGE
- *
- * 被依赖：
- *   · MetadataScanner - 扫描到 Forge/NeoForge 模组时调用
  */
 public class ForgeParser {
 
     private static final String MODS_TOML = "META-INF/mods.toml";
+    private static final String JARJAR_PREFIX = "META-INF/jarjar/";
 
-    // 匹配 key="value" 或 key='value'
     private static final Pattern STRING_KV =
             Pattern.compile("(\\w+)\\s*=\\s*[\"']([^\"']*)[\"']");
 
-    // 匹配 key=true 或 key=false
     private static final Pattern BOOL_KV =
             Pattern.compile("(\\w+)\\s*=\\s*(true|false)");
 
-    // 匹配 [[mods]] 块
     private static final Pattern MODS_BLOCK =
             Pattern.compile("\\[\\[mods\\]\\]([\\s\\S]*?)(?=\\[\\[|$)");
 
-    // 匹配 [[dependencies.xxx]] 块
     private static final Pattern DEPS_BLOCK =
             Pattern.compile("\\[\\[dependencies\\.[^\\]]+\\]\\]([\\s\\S]*?)(?=\\[\\[|$)");
 
-    /**
-     * 解析 Forge/NeoForge 的 mods.toml
-     *
-     * @param jarPath    jar 文件路径
-     * @param loaderType 判定结果（FORGE 或 NEOFORGE）
-     * @return ModDescriptor
-     * @throws IOException 读取 jar 失败
-     */
     public static ModDescriptor parse(Path jarPath, LoaderTag loaderType) throws IOException {
         ModDescriptor mod = new ModDescriptor();
         mod.setJarFileName(jarPath.getFileName().toString());
@@ -79,27 +64,25 @@ public class ForgeParser {
                 toml = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             }
 
-           // 提取第一个 [[mods]] 块
-parseModsBlock(toml, mod);
+            parseModsBlock(toml, mod);
 
-// 如果 version 是占位符 ${...}，从 MANIFEST.MF 读真实版本
-if (mod.getVersion() != null && mod.getVersion().contains("${")) {
-    String manifestVersion = readManifestVersion(zip);
-    if (manifestVersion != null) {
-        mod.setVersion(manifestVersion);
-    }
-}
+            if (mod.getVersion() != null && mod.getVersion().contains("${")) {
+                String manifestVersion = readManifestVersion(zip);
+                if (manifestVersion != null) {
+                    mod.setVersion(manifestVersion);
+                }
+            }
 
-// 提取所有 [[dependencies.xxx]] 块
-parseDependenciesBlocks(toml, mod);
+            parseDependenciesBlocks(toml, mod);
+
+            // 读取 jar-in-jar 里的嵌套 mod
+            Set<String> bundled = readBundledModIds(zip);
+            mod.getBundledModIds().addAll(bundled);
         }
 
         return mod;
     }
 
-    /**
-     * 解析第一个 [[mods]] 块
-     */
     private static void parseModsBlock(String toml, ModDescriptor mod) {
         Matcher blockMatcher = MODS_BLOCK.matcher(toml);
         if (!blockMatcher.find()) {
@@ -127,9 +110,6 @@ parseDependenciesBlocks(toml, mod);
         }
     }
 
-    /**
-     * 解析所有 [[dependencies.xxx]] 块
-     */
     private static void parseDependenciesBlocks(String toml, ModDescriptor mod) {
         Matcher blockMatcher = DEPS_BLOCK.matcher(toml);
         while (blockMatcher.find()) {
@@ -159,10 +139,6 @@ parseDependenciesBlocks(toml, mod);
                 }
             }
 
-
-
-
-
             Matcher boolKv = BOOL_KV.matcher(block);
             while (boolKv.find()) {
                 String key = boolKv.group(1);
@@ -173,7 +149,6 @@ parseDependenciesBlocks(toml, mod);
             }
 
             if (modId != null) {
-                // side=SERVER 的依赖忽略（只做客户端）
                 if ("SERVER".equals(side)) {
                     continue;
                 }
@@ -188,11 +163,6 @@ parseDependenciesBlocks(toml, mod);
         }
     }
 
-    /**
-     * 从 META-INF/MANIFEST.MF 读 Implementation-Version
-     *
-     * 用于处理 mods.toml 里版本号写成 ${file.jarVersion} 的情况。
-     */
     private static String readManifestVersion(ZipFile zip) throws IOException {
         ZipEntry entry = zip.getEntry("META-INF/MANIFEST.MF");
         if (entry == null) {
@@ -210,4 +180,49 @@ parseDependenciesBlocks(toml, mod);
         return null;
     }
 
+    /**
+     * 读取 META-INF/jarjar/ 下所有嵌套 jar 的 modId
+     *
+     * Forge 的 jar-in-jar 机制允许 mod 把前置打包进自己的 jar。
+     * 这些嵌套 mod 会在运行时被 Forge 解包加载，因此也算"已提供"。
+     */
+    private static Set<String> readBundledModIds(ZipFile zip) {
+        Set<String> modIds = new HashSet<>();
+
+        zip.stream()
+                .filter(e -> !e.isDirectory())
+                .filter(e -> e.getName().startsWith(JARJAR_PREFIX))
+                .filter(e -> e.getName().endsWith(".jar"))
+                .forEach(entry -> {
+                    try (InputStream in = zip.getInputStream(entry);
+                         ZipInputStream zin = new ZipInputStream(in)) {
+                        ZipEntry inner;
+                        while ((inner = zin.getNextEntry()) != null) {
+                            String name = inner.getName();
+                            if (name.equals("META-INF/mods.toml")
+                                    || name.equals("META-INF/neoforge.mods.toml")) {
+                                String content = new String(zin.readAllBytes(), StandardCharsets.UTF_8);
+                                Matcher m = Pattern.compile(
+                                        "modId\\s*=\\s*[\"']([^\"']+)[\"']").matcher(content);
+                                if (m.find()) {
+                                    modIds.add(m.group(1));
+                                }
+                                break;
+                            } else if (name.equals("fabric.mod.json")) {
+                                String content = new String(zin.readAllBytes(), StandardCharsets.UTF_8);
+                                Matcher m = Pattern.compile(
+                                        "\"id\"\\s*:\\s*\"([^\"]+)\"").matcher(content);
+                                if (m.find()) {
+                                    modIds.add(m.group(1));
+                                }
+                                break;
+                            }
+                        }
+                    } catch (IOException e) {
+                        // 嵌套 jar 读取失败，跳过
+                    }
+                });
+
+        return modIds;
+    }
 }

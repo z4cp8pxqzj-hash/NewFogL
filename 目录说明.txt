@@ -1,17 +1,10 @@
 NewFogL\
-├── .git\               Git 仓库（本地）
-├── .gitignore          Git 忽略规则
-├── .gitattributes      Git 属性配置
-├── docs\               设计文档（11 份）
-├── newfog-loader\      Java 加载器（核心引擎）
-├── newfogl-launcher\   C++ 启动器（外壳）
-├── resources\          内嵌资源（打包进 exe 的东西）
-├── tests\              测试代码
-├── third_party\        第三方库
-├── test-mods\          测试用的 mod jar（不提交）
-├── build.bat           编译脚本
-├── run-loader.bat      运行加载器（扫描测试）
-├── test.bat            编译 + 运行测试
-├── LICENSE             许可证
-├── README.md           项目说明
-└── 目录说明.txt         本文件
+├── docs\                    设计文档（11 份）
+├── newfog-loader\           Java 加载器（核心引擎）
+├── newfogl-launcher\        C++ 启动器（外壳）
+├── resources\               内嵌资源（打包进 exe 的东西）
+├── third_party\             第三方库
+├──build.bat              编译bat
+├──run-loader.bat    
+├──test.bat                编译并测试的bat
+└── tests\                   测试代码

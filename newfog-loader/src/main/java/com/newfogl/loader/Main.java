@@ -3,6 +3,8 @@ package com.newfogl.loader;
 import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.log.NewFogLogger;
 import com.newfogl.loader.model.ModDescriptor;
+import com.newfogl.loader.preflight.FatalArbitrationError;
+import com.newfogl.loader.preflight.PreFlightChecker;
 import com.newfogl.loader.scanner.MetadataScanner;
 
 import java.nio.file.Path;
@@ -19,9 +21,9 @@ import java.util.List;
  *   · 串联 10 个阶段
  *
  * 阶段进度：
- *   [1] 扫描 mods        ✅ 已实现
+ *   [1] 扫描 mods        ✅
  *   [2] 分配短编号        ⬜ 待实现
- *   [3] 静态预检          ⬜ 待实现
+ *   [3] 静态预检          ✅
  *   [4] 依赖解析          ⬜ 待实现
  *   [5] 加载器优先级      ⬜ 待实现
  *   [6] 指纹比对          ⬜ 待实现
@@ -64,16 +66,22 @@ public class Main {
             // TODO: 等 MetadataScanner 扩展后调用
 
             // ========== 阶段3：静态预检 ==========
-            // TODO: 等 PreFlightChecker 写完
+            Path cacheDir = Path.of("newfog-loader/build/cache");
+            PreFlightChecker preFlight = new PreFlightChecker(logger);
 
-            // ========== 阶段4：依赖解析 ==========
-            // TODO: 等 TopologicalSorter 写完
+            try {
+                preFlight.check(mods, cacheDir);
+            } catch (FatalArbitrationError e) {
+                logger.fatal(LogModule.Launcher, "预检失败，中止启动");
+                logger.close();
+                System.exit(1);
+            }
 
-            // ========== 阶段5~10 ==========
+            // ========== 阶段4~10 ==========
             // TODO: 逐步补充
 
             // ========== 收尾 ==========
-            logger.info(LogModule.Launcher, "加载器完成（当前仅实现扫描阶段）");
+            logger.info(LogModule.Launcher, "加载器完成（当前仅实现扫描 + 预检）");
             logger.close();
 
         } catch (Exception e) {
