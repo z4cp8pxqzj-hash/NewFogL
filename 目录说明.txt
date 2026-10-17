@@ -6,7 +6,7 @@ NewFogL\
 ├── .gitattributes           Git 属性配置
 ├── LICENSE                  开源许可证（AGPL-3.0）
 ├── README.md                项目说明
-│
+├── Qt   ui库
 ├── docs\                    设计文档
 │   ├── 00 项目介绍.txt
 │   ├── 01 架构文档.txt

@@ -49,3 +49,5 @@ Desktop.ini
 *.bak
 *.pid
 *.orig
+# Qt 运行环境
+Qt/
