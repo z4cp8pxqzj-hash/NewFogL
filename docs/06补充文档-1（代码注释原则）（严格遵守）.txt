@@ -2,7 +2,7 @@
 NewFogL 代码注释原则
 ================================================================================
 
-文档版本：1.0.0
+文档版本：1.1.0
 适用范围：C++ 启动器（NewFogL）+ Java 加载器（newfog-loader）
 目的：让每个接手代码的人（包括未来的你自己、AI、其他贡献者）
 	  能在不看完整实现的情况下，理解一段代码的职责、依据和边界
@@ -511,12 +511,19 @@ NewFogL 代码注释原则
 	ModDeployer					mod加载器开发文档 9.3
 	FileLinker					mod加载器开发文档 9.4
 	SandboxPlanner				mod加载器开发文档 10.1
-	SkinResolver				mod加载器开发文档 11.1
-	SkinValidator				mod加载器开发文档 11.2
+	SkinResolver				mod加载器开发文档 11.1（当前版本未实现）
+	SkinValidator				mod加载器开发文档 11.2（当前版本未实现）
 	ScriptGenerator				mod加载器开发文档 12.1
 	GameProcessLauncher			mod加载器开发文档 12.3
 	NewFogLogger				mod加载器开发文档 13.1
 	Main						mod加载器开发文档 14.1
+	FingerprintGenerator		mod加载器开发文档 9.3/9.4
+	CacheValidator				mod加载器开发文档 9.3/9.4
+	DeployManifestWriter		mod加载器开发文档 9.3/9.4
+	JvmArgsBuilder				mod加载器开发文档 12.1/12.2/12.3
+	LaunchPlanWriter			mod加载器开发文档 12.1/12.2/12.3
+	GameOptionsInitializer		mod加载器开发文档 12.1/12.2/12.3
+	NewFogSandboxClassLoader	mod加载器开发文档 10.1
 
 	Junction.h / .cpp			启动器开发文档 6.3
 	FileLock.h / .cpp			启动器开发文档 6.4
@@ -531,6 +538,30 @@ NewFogL 代码注释原则
 	ResourceExtractor.h / .cpp	启动器开发文档 11.1
 	JunctionSync.h / .cpp		启动器开发文档 12.3
 	Logger.h / .cpp				启动器开发文档 15.1
+	Constants.h					启动器开发文档 5.1
+	Config.h / .cpp				启动器开发文档 5.3
+	PathResolver.h / .cpp		启动器开发文档 5.4
+	FileUtil.h / .cpp			启动器开发文档 6.1
+	HardLink.h / .cpp			启动器开发文档 6.2
+	ProcessScanner.h / .cpp		启动器开发文档 7.4
+	LogForwarder.h / .cpp		启动器开发文档 10.3
+	RulesParser.h / .cpp		接口文档 3.2
+	VersionChecker.h / .cpp		启动器开发文档 11.2
+	InstanceConfig.h / .cpp		启动器开发文档 12.1
+	InstanceManager.h / .cpp	启动器开发文档 12.2
+	PackManifest.h				启动器开发文档 9.1
+	ManifestValidator.h / .cpp	启动器开发文档 9.2
+	LaunchFlow.h / .cpp			启动器开发文档 13 节
+	FramelessWindow.h / .cpp	UI设计文档 一/二/三/四
+	MainWindow.h / .cpp				UI设计文档 一/二/三/四
+	Sidebar.h / .cpp			UI设计文档 一/二/三/四
+	LogPanel.h / .cpp			UI设计文档 一/二/三/四
+	VersionSelectPage.h / .cpp	UI设计文档 一/二/三/四
+	InstanceSettingsPage.h / .cpp	UI设计文档 一/二/三/四
+	NFButton.h / .cpp			UI设计文档 一/二/三/四
+	NFListWidget.h / .cpp		UI设计文档 一/二/三/四
+	NFSwitch.h / .cpp			UI设计文档 一/二/三/四
+	NFDialog.h / .cpp			UI设计文档 一/二/三/四
 
 
 --------------------------------------------------------------------------------
@@ -604,5 +635,22 @@ NewFogL 代码注释原则
 
 
 ================================================================================
+第十部分  变更记录
+================================================================================
+
+--------------------------------------------------------------------------------
+10.1  版本历史
+--------------------------------------------------------------------------------
+
+	1.1.0
+		· 7.1 节对照表补齐 C++ 模块（core / fs / process / ipc / resource / instance / pack / app / ui）
+		· 7.1 节对照表补齐 Java 模块（deploy / launcher / sandbox 的新增类）
+		· SkinResolver / SkinValidator 标注（当前版本未实现）
+		· 其余章节与已有章节号保持不变
+
+	1.0.0
+		· 初版
+
+
 （文档结束）
 ================================================================================

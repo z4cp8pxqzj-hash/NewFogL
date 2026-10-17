@@ -2,7 +2,7 @@
 NewFogL 补充文档 4 —— 模块依赖图
 ================================================================================
 
-文档版本：1.0.0
+文档版本：1.1.0
 目的：明确模块之间的依赖方向，防止循环依赖
 
 
@@ -51,8 +51,9 @@ NewFogL 补充文档 4 —— 模块依赖图
 		第6层：resource（资源，依赖 core + fs）
 		第7层：instance（实例，依赖 core + fs）
 		第8层：pack（导出导入，依赖 core + fs）
-		第9层：ui（界面，依赖以上全部）
-		第10层：main.cpp（入口）
+		第9层：app（启动流程编排，依赖 core + process + ipc + instance）
+		第10层：ui（界面，依赖所有前置层 + app）
+		第11层：main.cpp（入口）
 
 
 ================================================================================
@@ -181,9 +182,9 @@ NewFogL 补充文档 4 —— 模块依赖图
 	被依赖：Main
 
 	类清单：
-		· SkinResolver
-		· SkinValidator
-		· SkinInjector
+		· SkinResolver（当前版本未实现）
+		· SkinValidator（当前版本未实现）
+		· SkinInjector（当前版本未实现）
 
 
 --------------------------------------------------------------------------------
@@ -195,9 +196,11 @@ NewFogL 补充文档 4 —— 模块依赖图
 	被依赖：Main
 
 	类清单：
+		· LaunchPlanWriter
 		· ScriptGenerator
 		· JvmArgsBuilder
 		· GameProcessLauncher
+		· GameOptionsInitializer
 
 
 --------------------------------------------------------------------------------
@@ -251,7 +254,7 @@ NewFogL 补充文档 4 —— 模块依赖图
 
 	依赖：core
 
-	被依赖：ipc、guardian、ui
+	被依赖：ipc、guardian、app、ui
 
 	文件：
 		· ProcessLauncher.h / .cpp
@@ -266,11 +269,12 @@ NewFogL 补充文档 4 —— 模块依赖图
 
 	依赖：core、process
 
-	被依赖：ui
+	被依赖：app、ui
 
 	文件：
 		· StateParser.h / .cpp		解析 [STATE] 行
 		· LogForwarder.h / .cpp		转发日志行到 UI
+		· RulesParser.h / .cpp		解析 newfog-rules.json
 
 	说明：
 		· 原设计中的 stdout 读取器（读管道 + 逐行拆分）
@@ -289,7 +293,7 @@ NewFogL 补充文档 4 —— 模块依赖图
 	文件：
 		· CrashDetector.h / .cpp
 		· CrashAnalyzer.h / .cpp
-		· CrashDialog.h / .cpp
+		· CrashDialog.h / .cpp（当前版本未实现）
 
 
 --------------------------------------------------------------------------------
@@ -311,10 +315,10 @@ NewFogL 补充文档 4 —— 模块依赖图
 
 	依赖：core、fs
 
-	被依赖：ui
+	被依赖：app、ui
 
 	文件：
-		· InstanceConfig.h
+		· InstanceConfig.h / .cpp
 		· InstanceManager.h / .cpp
 		· JunctionSync.h / .cpp
 
@@ -335,31 +339,53 @@ NewFogL 补充文档 4 —— 模块依赖图
 
 
 --------------------------------------------------------------------------------
-3.9  ui 包（第9层）
+3.9  app 包（第9层）
 --------------------------------------------------------------------------------
 
-	依赖：所有前置层
+	依赖：core、process、ipc、instance
+
+	被依赖：ui
+
+	职责：启动流程编排（串联资源校验、实例装载、进程启动与状态/日志转发）
+
+	文件：
+		· LaunchFlow.h / .cpp
+
+
+--------------------------------------------------------------------------------
+3.10  ui 包（第10层）
+--------------------------------------------------------------------------------
+
+	依赖：所有前置层 + app
 
 	被依赖：main.cpp
 
 	文件：
+		· FramelessWindow.h / .cpp
 		· MainWindow.h / .cpp
-		· InstanceList.h / .cpp
-		· InstanceDetail.h / .cpp
-		· SettingsDialog.h / .cpp
-		· ExportDialog.h / .cpp
-		· ImportDialog.h / .cpp
+		· Sidebar.h / .cpp
 		· LogPanel.h / .cpp
-		· CrashDialog.h / .cpp
+		· VersionSelectPage.h / .cpp
+		· InstanceSettingsPage.h / .cpp
+		· NFButton.h / .cpp
+		· NFListWidget.h / .cpp
+		· NFSwitch.h / .cpp
+		· NFDialog.h / .cpp
+
+	说明：
+		· ui/InstanceSelectPage.h / .cpp 存在于源码目录，
+		  但未纳入 CMakeLists.txt，不参与编译
+		· src/main-cmd.cpp 为命令行测试入口，
+		  未纳入 CMakeLists.txt，保留备用
 
 
 --------------------------------------------------------------------------------
-3.10  main.cpp（第10层）
+3.11  main.cpp（第11层）
 --------------------------------------------------------------------------------
 
 	依赖：所有层
 
-	职责：程序入口，初始化，主循环
+	职责：程序入口，初始化并进入 Qt 事件循环
 
 
 ================================================================================
@@ -385,6 +411,9 @@ NewFogL 补充文档 4 —— 模块依赖图
 
 	禁止5：core 依赖 fs
 		· core 是启动器的最底层，不依赖任何业务模块
+
+	禁止6：ui 绕过 app 直接调用 process/ipc 的业务细节
+		· ui 只通过 app 层（LaunchFlow）间接触达底层流程
 
 
 --------------------------------------------------------------------------------
@@ -493,7 +522,7 @@ NewFogL 补充文档 4 —— 模块依赖图
 		↓
 	CrashAnalyzer.analyze()
 		↓
-	CrashDialog.show()
+	CrashDialog.show()（当前版本未实现）
 		↓
 	InstanceManager.save()
 
@@ -509,6 +538,25 @@ NewFogL 补充文档 4 —— 模块依赖图
 	□ Main 和 main.cpp 在最顶层
 	□ import 语句中没有反向依赖
 	□ 新增模块时更新本依赖图
+
+
+================================================================================
+第七部分  变更记录
+================================================================================
+
+	v1.1.0（2026-10-17）
+		· 1.2 节启动器（C++ 侧）层次划分更新为 11 层，新增第9层 app
+		· 3.4 ipc 增补 RulesParser.h / .cpp（解析 newfog-rules.json）
+		· 3.5 guardian 的 CrashDialog 标注（当前版本未实现）
+		· 3.7 instance 补齐 InstanceConfig.h / .cpp
+		· 原 3.9 ui 顺延为 3.10，并按 CMakeLists 替换为真实文件清单
+		· 新增 3.9 app 包（LaunchFlow.h / .cpp）
+		· 原 3.10 main.cpp 顺延为 3.11
+		· 4.1 增补禁止6（ui 不得绕过 app 直接调用 process/ipc 业务细节）
+		· 5.2 调用链标注 CrashDialog.show() 未实现
+		· 文档版本 1.0.0 → 1.1.0
+
+	v1.0.0（初始版本）
 
 
 ================================================================================

@@ -2,6 +2,8 @@
 NewFogL 架构文档（完整版）
 ================================================================================
 
+文档版本：1.1.0
+
 
 ================================================================================
 一、目录结构
@@ -115,22 +117,28 @@ NewFogL 架构文档（完整版）
 NewFogL.exe（二进制文件）
 │
 ├── [PE头]
-├── [代码段]
-│   ├── ui/                               # UI 逻辑（含导出/导入向导）
-│   ├── process/                          # 进程管理
-│   ├── guardian/                         # 守护
-│   ├── fs/                               # 文件操作
-│   ├── pack/                             # 导出/导入模块（纯文件操作）
-│   │   ├── PackExporter                  # 打包 .nfp
-│   │   └── PackImporter                  # 解压 .nfp
-│   └── ipc/                              # 通信（启动游戏时才用）
+├── [代码段]（Qt6 Widgets GUI，源码清单见 newfogl-launcher\CMakeLists.txt 的 SOURCES）
+│   ├── core/                             # Constants / Logger / Config / PathResolver
+│   ├── fs/                               # FileUtil / HardLink / FileLock / Junction
+│   ├── process/                          # ProcessLauncher / ProcessMonitor / ProcessKiller / ProcessScanner
+│   ├── ipc/                              # StateParser / LogForwarder / RulesParser
+│   ├── guardian/                         # CrashDetector / CrashAnalyzer（无 CrashDialog）
+│   ├── resource/                         # VersionChecker / ResourceExtractor
+│   ├── instance/                         # InstanceConfig / InstanceManager / JunctionSync
+│   ├── pack/                             # PackManifest / ManifestValidator / PackExporter / PackImporter
+│   ├── app/                              # LaunchFlow（启动流程编排层）
+│   └── ui/                               # FramelessWindow / MainWindow / Sidebar / LogPanel / VersionSelectPage
+│                                         # InstanceSettingsPage / NFButton / NFListWidget / NFSwitch / NFDialog
+│                                         # 另存有 ui/InstanceSelectPage、src/main-cmd.cpp，未纳入编译
 │
 ├── [资源段]
 │   │
 │   ├── /launcher/
 │   │   ├── NewFogL.exe.manifest
-│   │   ├── ui-framework/
-│   │   │   ├── imgui.dll
+│   │   ├── qt-runtime/
+│   │   │   ├── Qt6Core.dll
+│   │   │   ├── Qt6Gui.dll
+│   │   │   ├── Qt6Widgets.dll
 │   │   │   └── ...
 │   │   ├── icons/
 │   │   │   ├── app.ico
@@ -172,7 +180,7 @@ NewFogL.exe（二进制文件）
 │   │
 │   ├── /mods/
 │   │   ├── fabric-api-0.92.12+1.20.1.jar
-│   │   └── nf-skinmod.jar
+│   │   └── nf-skinmod.jar                 # 离线皮肤 Mod（当前版本未实现）
 │   │
 │   ├── /core/
 │   │   └── newfog-loader.jar
@@ -232,7 +240,7 @@ NewFogL.exe（二进制文件）
 [阶段7] 指纹比对 → 一致则跳过阶段8
     │
     ▼ 不一致
-[阶段8] 部署与 Junction → 重命名 → 硬链接 → 释放皮肤Mod → 同步 Junction
+[阶段8] 部署与 Junction → 重命名 → 硬链接 → 释放皮肤Mod（当前版本未实现） → 同步 Junction
     │
     ▼
 [阶段9] 沙盒规划 → 库类先加载 → 共享库放父加载器 → 模组后加载
@@ -274,7 +282,7 @@ NewFogL.exe（二进制文件）
     │   ├── 4.4 套壳模组拦截
     │   └── 4.5 跨加载器重复拦截
     │
-    ├── 触发 → 中止 + 弹窗
+    ├── 触发 → 中止 + 弹窗（当前版本未实现弹窗，仅日志中止）
     │
     ▼ 通过
 [阶段5] 构建依赖图 → 拓扑排序 → Tarjan SCC 处理环组 → 库类先行
@@ -303,6 +311,24 @@ NewFogL.exe（二进制文件）
   · 流程 B 结束后，回到流程 A 的阶段 11，继续拉起游戏进程。
 
 
+--------------------------------------------------------------------------------
+2.3 实际启动流程（C++ 启动器，app/LaunchFlow.cpp）
+--------------------------------------------------------------------------------
+
+  当前版本 C++ 启动器已从控制台迁移为 Qt6 Widgets 图形界面，入口为
+  src/main.cpp（创建 QApplication + MainWindow），启动编排集中在
+  app/LaunchFlow.cpp，真实流程如下：
+
+    [1] 校验实例
+    [2] 同步 Junction
+    [3] 解析 JRE / loader / jars
+    [4] 启动 Java 加载器（newfog-loader.jar）
+    [5] 转发日志 / 解析 [STATE] 行
+    [6] 收到 PLAN_READY 后读取 newfog-rules.json
+    [7] 处理游戏退出码
+    [8] CrashDetector / CrashAnalyzer 分析崩溃
+
+
 ================================================================================
 三、核心设计原则
 ================================================================================
@@ -311,7 +337,7 @@ NewFogL.exe（二进制文件）
 --------------|------------------------------------------------------------
 快速失败      | 五道红线全部在静态预检阶段执行，触发即中止
 物理隔离      | 每个加载器独立沙盒，库类先加载，共享库放父加载器
-静态预判      | 不进行运行时共存测试，全靠元数据分析和拓扑排序
+静态预判      | 不进行运行时共存测试，全靠元数据分析和拓扑排序（三加载器共存当前版本未实现）
 资源约束      | 通过指纹比对跳过重复部署，节省启动时间
 复杂问题降维  | Tarjan SCC 处理循环依赖，短编号提升效率
 极致可读性    | 部署文件命名 F001_jei.jar，日志带 [NewFog] 前缀
@@ -819,6 +845,31 @@ jdk.zipfs
 依赖模糊        | 缺少硬依赖、元数据解析失败、加载器归属不明        | 依赖解析失败
 套壳模组拦截    | 字节码相似度 >85% 且功能标签重叠                  | 检测到套壳模组
 跨加载器重复    | 同一 modid 出现在多个加载器中（核心库白名单除外） | 同一模组存在于多个加载器
+
+注：表中“弹窗标题”为设计规划，当前版本未实现拦截/崩溃弹窗（CrashDialog），仅输出日志。
+
+
+================================================================================
+变更记录
+================================================================================
+
+--------------------------------------------------------------------------------
+版本 1.1.0（对齐真实代码）
+--------------------------------------------------------------------------------
+
+  · 1.2 内嵌结构：UI 框架由 imgui 更正为 Qt6 Widgets，[代码段] 改为
+    newfogl-launcher\CMakeLists.txt 的真实 SOURCES 模块清单。
+  · 二、启动流程：新增 2.3 实际启动流程（app/LaunchFlow.cpp），
+    说明入口 src/main.cpp 与 Qt6 GUI 现状。
+  · 1.2 的 nf-skinmod.jar、2.1 阶段8、2.2 阶段4、三、附录 E：对离线皮肤、
+    拦截弹窗、三加载器共存等未实现设计追加“（当前版本未实现）”。
+  · 文档版本由 1.0.0 升为 1.1.0。
+
+--------------------------------------------------------------------------------
+版本 1.0.0
+--------------------------------------------------------------------------------
+
+  · 初始版本。
 
 
 ================================================================================

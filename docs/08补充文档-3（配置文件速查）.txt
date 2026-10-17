@@ -2,7 +2,7 @@
 NewFogL 补充文档 3 —— 配置文件速查
 ================================================================================
 
-文档版本：1.0.0
+文档版本：1.1.0
 目的：集中列出项目所有 JSON 配置文件，方便查阅和交叉引用
 
 
@@ -16,7 +16,7 @@ NewFogL 补充文档 3 —— 配置文件速查
 	instance.json			.minecraft\versions\{实例名}\				启动器
 	{实例名}.json			.minecraft\NewFogL\instances\				启动器
 	newfog-rules.json		.minecraft\NewFogL\cache\{实例名}\			加载器
-	newfog-fingerprint		.minecraft\NewFogL\cache\{实例名}\			加载器
+	newfog-fingerprint.sha256		.minecraft\NewFogL\cache\{实例名}\			加载器
 	deploy-manifest.json	.minecraft\NewFogL\cache\{实例名}\			加载器
 	manifest.json			.nfp 包内									导出/导入
 	.version				%TEMP%\NewFogL\								启动器
@@ -207,8 +207,8 @@ NewFogL 补充文档 3 —— 配置文件速查
 	{
 		"instanceName": "工业时代",
 		"gameVersion": "1.20.1",
-		"loader": "forge",
-		"loaderVersion": "47.4.26",
+		"loader": "mixed",
+		"loaderVersion": "mixed",
 		"javaVersion": 17,
 		"javaPath": "runtime\\jre-17\\bin\\java.exe",
 		"scriptPath": "NewFogL\\scripts\\工业时代.bat",
@@ -241,13 +241,11 @@ NewFogL 补充文档 3 —— 配置文件速查
 	------------------------	--------	----------------------------
 	instanceName				string		实例名
 	gameVersion					string		固定 "1.20.1"
-	loader						string		forge / neoforge / fabric
+	loader						string		mixed（当前固定写 "mixed"，各加载器归属见 sandboxes[].loader）
 	loaderVersion				string		加载器版本
 	javaVersion					int			17 或 21
-	java
-
-Path					string			Java 可执行文件路径
-	script.minecraftPath					string		生成的 .\bat 路径
+	javaPath					string			Java 可执行文件路径
+	scriptPath					string		生成的 .bat 路径
 	sandboxes					array		沙盒规划结果
 	sandboxes[].loader			string		加载器标签
 	sandboxes[].classLoaderName	string		类加载器名称
@@ -259,13 +257,19 @@ Path					string			Java 可执行文件路径
 	shortIdMap					object		长 ID → 短编号映射
 
 
+	说明：loader / loaderVersion 当前由加载器固定写为 "mixed"；
+	各加载器实际归属见 sandboxes[].loader。
+
+
 ================================================================================
 第五部分  newfog-fingerprint.sha256
 ================================================================================
 
 --------------------------------------------------------------------------------
 5.1  位置
---------------------------------------------------------------------------------NewFogL\cache\{实例名}\newfog-fingerprint.sha256
+--------------------------------------------------------------------------------
+
+	.minecraft\NewFogL\cache\{实例名}\newfog-fingerprint.sha256
 
 
 --------------------------------------------------------------------------------
@@ -467,6 +471,10 @@ Path					string			Java 可执行文件路径
 		}
 
 
+	当前实现（Config::loadGlobal）：version 不以 "1." 开头时，记 WARN 并直接
+	返回默认配置，不做旧版本迁移，也未抛出异常（上文伪代码为设计意图）。
+
+
 --------------------------------------------------------------------------------
 9.3  字段缺失的处理
 --------------------------------------------------------------------------------
@@ -477,6 +485,21 @@ Path					string			Java 可执行文件路径
 		config.logging.debugEnabled = json.getOrDefault("debugEnabled", true);
 
 	不因为字段缺失而抛异常。
+
+
+================================================================================
+第十部分  变更记录
+================================================================================
+
+	1.1.0（本次修订）
+	· 4.3 / 4.4 节：newfog-rules.json 的 loader / loaderVersion 修正为 "mixed"；
+	  修复 4.4 节字段表被破坏的 javaPath / scriptPath 两行。
+	· 5.1 节：修复分隔线与路径粘连的排版错误，并补回 .minecraft\ 前缀。
+	· 1 节：指纹文件名更正为 newfog-fingerprint.sha256。
+	· 9.2 节：标注版本校验的实际实现（不迁移、不抛异常）。
+
+	1.0.0（初版）
+	· 汇总项目全部 JSON 配置文件与目录约定。
 
 
 ================================================================================

@@ -2,7 +2,7 @@
 New Fog 加载器 开发文档（完整版·无省略）
 ================================================================================
 
-文档版本：1.0.0
+文档版本：1.1.0
 模块名称：newfog-loader.jar
 运行环境：Java 21（强制）
 语言：Java 21
@@ -128,7 +128,7 @@ newfog-loader/
 	│	│		│	├── NewFogSandboxClassLoader.java
 	│	│		│	└── SharedLibraryResolver.java
 	│	│		│
-	│	│		├── skin/                        # 离线皮肤
+	│	│		├── skin/                        # 离线皮肤（当前版本未实现）
 	│	│		│	├── SkinResolver.java
 	│	│		│	├── SkinValidator.java
 	│	│		│	└── SkinInjector.java
@@ -137,7 +137,8 @@ newfog-loader/
 	│	│		│	├── LaunchPlanWriter.java
 	│	│		│	├── ScriptGenerator.java
 	│	│		│	├── JvmArgsBuilder.java
-	│	│		│	└── GameProcessLauncher.java
+	│	│		│	├── GameProcessLauncher.java
+	│	│		│	└── GameOptionsInitializer.java
 	│	│		│
 	│	│		└── log/                         # 日志
 	│	│			├── NewFogLogger.java
@@ -328,39 +329,25 @@ descriptor			ModDescriptor		关联的描述符
 判定优先级（严格顺序）：
 
 	1. 存在 META-INF/neoforge.mods.toml → NEOFORGE
-	.mod.json → FABRIC
+	2. 存在 fabric.mod.json → FABRIC
 	3. 存在 META-INF/mods.toml → 二次判定：
-		a. 读 modLoader 字段：
-			- "neoforge" → NEOFORGE
-			- "javafml" → 继续
-		b. 读 dependencies 列表：
-			- 含 "neoforge" → NEOFORGE
-			- 含 "forge" → FORGE
-		c. 扫 class 文件的包名：
-			- 含 "net.neoforged" → NEOFORGE
-			- 含 "net.minecraftforge" → FORGE
-		d. 兜底 → FORGE
+		a. 文件内容含 "neoforge" → NEOFORGE
+		b. 否则 → FORGE
 	4. 无任何元数据 → UNKNOWN
 
 伪代码：
 
-	LoaderTag detect(JarFile jar) {
-		if (jar.contains("META-INF/neoforge.mods.toml")) {
+	LoaderTag detect(Path jarPath) {
+		ZipFile zip = openZip(jarPath);
+		if (zip.contains("META-INF/neoforge.mods.toml")) {
 			return NEOFORGE;
 		}
-		if (jar.contains("fabric.mod.json")) {
+		if (zip.contains("fabric.mod.json")) {
 			return FABRIC;
 		}
-		if (jar.contains("META-INF/mods.toml")) {
-			TomlData data = parseToml(jar, "META-INF/mods.toml");
-			String modLoader = data.getModLoader();
-			if ("neoforge".equals(modLoader)) return NEOFORGE;
-			Set<String> deps = data.getDependencyModIds();
-			if (deps.contains("neoforge")) return NEOFORGE;
-			if (deps.contains("forge")) return FORGE;
-			String pkg = scanClassPackages(jar);
-			if (pkg.contains("net.neoforged")) return NEOFORGE;
-			if (pkg.contains("net.minecraftforge")) return FORGE;
+		if (zip.contains("META-INF/mods.toml")) {
+			String content = readEntry(zip, "META-INF/mods.toml");
+			if (content.contains("neoforge")) return NEOFORGE;
 			return FORGE;
 		}
 		return UNKNOWN;
@@ -453,7 +440,7 @@ descriptor			ModDescriptor		关联的描述符
 
 规则：
 
-	· LoaderTag.FORGE 的模组，依赖列表含 fabric-api → 拦截
+	· Forge / NeoForge 的模组，依赖列表含 fabric-api / fabric / fabricloader → 拦截
 	· LoaderTag.FABRIC 的模组，依赖列表含 forge / neoforge → 拦截
 	· 依赖列表含 sinytra_connector / forgified-fabric-api → 拦截
 
@@ -605,20 +592,20 @@ descriptor			ModDescriptor		关联的描述符
 
 触发条件：
 
-	字节码相似度 > 85% 且功能标签重叠
+	字节码相似度 > 85% 且 modId 不同（仅同加载器内比较）
 
 检测逻辑：
 
 	1. 提取每个 jar 里所有 .class 文件的 SHA-256 集合
 	2. 计算两两之间的 Jaccard 相似度：
 		相似度 = |A ∩ B| / |A ∪ B|
-	3. 相似度 > 0.85 且功能标签重叠 → 拦截
+	3. 相似度 > 0.85 且 modId 不同 → 拦截
 
 缓存优化：
 
 	· 首次扫描时计算特征码，写入缓存
 	· 后续启动只对新增/修改的 jar 重算
-	· 缓存文件：NewFogL\cache\{实例名}\skinmod-cache.json
+	· 缓存文件：{cacheDir}/skinmod-cache.txt（缓存键：jar 文件大小_修改时间）
 
 弹窗标题：检测到套壳模组
 
@@ -749,29 +736,41 @@ descriptor			ModDescriptor		关联的描述符
 
 流程：
 
-	1. 计算每个节点的入度
-	2. 将入度为 0 的节点入队
-	3. {
- 依次出队，		加入有序列表，邻居入	if度减 1
-	 (4. 邻居入度变graph 0 时入队
-.get	5. 重复直到队列为空
+	1. 遍历所有节点，把入度为 0 的节点入队
+	2. 依次出队：加入结果列表，对其每个后继的入度减 1
+	3. 后继入度变为 0 时入队
+	4. 重复直到队列为空
+	5. 结果数量 < 节点总数 → hasCycle = true，交由 TarjanSCC 处理
 
-输出In：List<String>（短编号Degree的有序列表）
+入口方法：
+
+	sort(DependencyGraph graph) → Result
+
+Result 结构：
+
+	class Result {
+		List<String> sorted;    // 排序后的短编号有序列表
+		boolean hasCycle;       // 是否存在环
+	}
 
 伪代码：
 
-	List<String>(node sort(DependencyGraph graph)) {
+	public static Result sort(DependencyGraph graph) {
 		List<String> result = new ArrayList<>();
-	 ==	Queue<String> queue = new LinkedList<>();
-		
- 		for (String node : graph.getAllNodes0())) {
+		Queue<String> queue = new LinkedList<>();
+
+		// 1. 所有入度为 0 的节点先入队
+		for (String node : graph.getAllNodes()) {
+			if (graph.getInDegree(node) == 0) {
 				queue.offer(node);
 			}
 		}
-		
+
+		// 2. BFS 遍历
 		while (!queue.isEmpty()) {
 			String current = queue.poll();
 			result.add(current);
+
 			for (String next : graph.getSuccessors(current)) {
 				graph.decreaseInDegree(next);
 				if (graph.getInDegree(next) == 0) {
@@ -779,13 +778,16 @@ descriptor			ModDescriptor		关联的描述符
 				}
 			}
 		}
-		
-		if (result.size() != graph.getAllNodes().size()) {
-			// 存在环，交给 TarjanSCC 处理
-			throw new CircularDependencyException();
-		}
-		return result;
+
+		// 3. 结果数量 < 节点总数 → 有环
+		boolean hasCycle = result.size() != graph.size();
+		return new Result(result, hasCycle);
 	}
+
+说明：
+
+	· 本方法不再抛 CircularDependencyException，而是通过 Result.hasCycle 返回"是否有环"
+	· 是否进入 TarjanSCC 由调用方（Main 阶段4）依据 hasCycle 决定，不在本类内处理
 
 日志输出：
 
@@ -934,9 +936,14 @@ descriptor			ModDescriptor		关联的描述符
 9.2  CacheValidator（缓存校验）
 --------------------------------------------------------------------------------
 
-读取路径：
+读取路径（以启动器传入的 cacheDir 为基目录，用 Path.resolve 拼接，路径分隔符为 /）：
 
-	NewFogL\cache\{实例名}\newfog-fingerprint.sha256
+	{cacheDir}/newfog-fingerprint.sha256
+
+说明：
+
+	· 代码不写死 NewFogL 前缀，只拼接文件名 newfog-fingerprint.sha256
+	· cacheDir 由启动器传入，对应 .minecraft 下的 NewFogL/cache/{实例名}
 
 判定：
 
@@ -957,7 +964,7 @@ descriptor			ModDescriptor		关联的描述符
 
 入口方法：
 
-	deploy(List<ModDescriptor> mods, Path targetDir) → DeployResult
+	deploy(List<ModDescriptor> mods, Path cacheDir) → Result
 
 流程：
 
@@ -965,7 +972,7 @@ descriptor			ModDescriptor		关联的描述符
 	2. 对每个 mod：
 		a. 生成新文件名：[F/N/B][编号]_[modid].jar
 		b. 源路径：mods-dir/{原文件名}
-		c. 目标路径：targetDir/{新文件名}
+		c. 目标路径：cacheDir/mods-deployed/{新文件名}
 		d. 优先硬链接，失败降级复制
 	3. 写入 deploy-manifest.json
 
@@ -1005,9 +1012,9 @@ descriptor			ModDescriptor		关联的描述符
 9.5  DeployManifestWriter（清单写入）
 --------------------------------------------------------------------------------
 
-输出路径：
+输出路径（以启动器传入的 cacheDir 为基目录，用 Path.resolve 拼接，路径分隔符为 /）：
 
-	NewFogL\cache\{实例名}\deploy-manifest.json
+	{cacheDir}/deploy-manifest.json
 
 结构：
 
@@ -1026,7 +1033,7 @@ descriptor			ModDescriptor		关联的描述符
 
 
 ================================================================================
-第十部分  沙盒规划
+第十部分  沙盒规划（三加载器共存与核心引导层当前版本未实现）
 ================================================================================
 
 --------------------------------------------------------------------------------
@@ -1121,7 +1128,7 @@ SandboxPlan 结构：
 
 
 ================================================================================
-第十一部分  离线皮肤
+第十一部分  离线皮肤（当前版本未实现）
 ================================================================================
 
 --------------------------------------------------------------------------------
@@ -1477,20 +1484,19 @@ SandboxPlan 结构：
 	4. 输出 [INFO] [Launcher] New Fog Loader v1.0.0 (Java 21)
 	5. 读取 instance.json
 	6. 执行流程 B 的 10 个阶段：
-		· 阶段1：扫描 mods
-		· 阶段2：解析元数据
-		· 阶段3：分配短编号
-		· 阶段4：静态预检（五道红线）
-		· 阶段5：依赖解析（拓扑排序 + Tarjan SCC）
-		· 阶段6：加载器优先级
-		· 阶段7：指纹比对
+		· 阶段1：扫描 mods（解析元数据并判定加载器归属）
+		· 阶段2：分配短编号
+		· 阶段3：静态预检（五道红线）
+		· 阶段4：依赖解析（拓扑排序 + Tarjan SCC）
+		· 阶段5：加载器优先级
+		· 阶段6：沙盒规划
+		· 阶段7：指纹生成与缓存校验
 		· 阶段8：部署
-		· 阶段9：沙盒规划
-		· 阶段10：生成启动脚本
-	7. 如全部通过，执行 GameProcessLauncher 拉起 Java 17 游戏进程
-	8. 等待游戏进程结束
-	9. 将游戏退出码作为自己的退出码返回
-	10. System.exit(退出码)
+		· 阶段9：生成启动计划与启动脚本
+		· 阶段10：拉起游戏进程（Java 17）
+	7. 记录游戏进程退出码
+	8. 关闭日志
+	9. 正常结束（无异常时进程退出码为 0）
 
 
 --------------------------------------------------------------------------------
@@ -1574,7 +1580,7 @@ SandboxPlan 结构：
 		· NewFogSandboxClassLoader
 		· SharedLibraryResolver
 
-	8. 离线皮肤
+	8. 离线皮肤（当前版本未实现）
 		· SkinResolver
 		· SkinValidator
 		· SkinInjector
@@ -1583,6 +1589,7 @@ SandboxPlan 结构：
 		· LaunchPlanWriter
 		· ScriptGenerator
 		· JvmArgsBuilder
+		· GameOptionsInitializer
 
 	10. GameProcessLauncher（Java 17 拉起游戏）
 
@@ -1591,6 +1598,28 @@ SandboxPlan 结构：
 	12. 单元测试
 
 	13. 与启动器联调
+
+
+================================================================================
+第十六部分  变更记录
+================================================================================
+
+	1.1.0
+		· 文档版本 1.0.0 → 1.1.0，与 Java 代码（共 42 个 .java）对齐
+		· 14.1 修正 Main 的 10 阶段顺序：扫描→短编号→静态预检→依赖解析→加载器优先级→沙盒规划→指纹/缓存校验→部署→生成脚本→拉起进程
+		· 静态预检保持五道红线：MultiVersion → CrossLoader → Dependency → SkinMod → Duplicate，失败抛 FatalArbitrationError
+		· 第三部分项目结构补入 launcher/GameOptionsInitializer.java，launcher 包为 5 个文件
+		· 第十五部分开发顺序补入 GameOptionsInitializer
+		· 标注未实现设计：第十一部分 离线皮肤（整章）、第十部分 三加载器共存与核心引导层
+		· 修正 6.2 LoaderDetector 二次判定为代码实际逻辑（mods.toml 内容含 "neoforge"）
+		· 修正 7.5 SkinModChecker 触发条件（同加载器内 modId 不同，非功能标签）与缓存文件名 skinmod-cache.txt
+		· 修正 6.5 缝合怪规则覆盖 NeoForge 且明确 fabric-api / fabric / fabricloader
+		· 核对一致（未改）：短编号 F-001/N-001/B-001、加载器优先级（数量多者优先、相同 Forge>NeoForge>Fabric）、部署命名 F001_jei.jar
+		· 清理残损文本：8.2 拓扑排序伪代码对齐 TopologicalSorter.java（Kahn 算法，返回 Result.hasCycle，不再抛 CircularDependencyException）；9.2 / 9.5 路径改为以 cacheDir 为基的正斜杠写法
+		· 9.3 ModDeployer 签名与代码统一：deploy(..., Path cacheDir) → Result，目标路径为 cacheDir/mods-deployed/
+
+	1.0.0
+		· 初始版本
 
 
 ================================================================================
