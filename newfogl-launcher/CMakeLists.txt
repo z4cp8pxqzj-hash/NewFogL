@@ -81,6 +81,31 @@ set(SOURCES
     src/ui/FramelessWindow.cpp
     src/ui/MainWindow.h
     src/ui/MainWindow.cpp
+        src/ui/MainWindow.h
+    src/ui/MainWindow.cpp
+    src/ui/FramelessWindow.h
+    src/ui/FramelessWindow.cpp
+    src/ui/Sidebar.h
+    src/ui/Sidebar.cpp
+    src/ui/LogPanel.h
+    src/ui/LogPanel.cpp
+        src/ui/Sidebar.h
+    src/ui/Sidebar.cpp
+    src/ui/LogPanel.h
+    src/ui/LogPanel.cpp
+    src/ui/InstanceSelectPage.h
+    src/ui/InstanceSelectPage.cpp
+    src/ui/VersionSelectPage.h
+    src/ui/VersionSelectPage.cpp
+        src/ui/NFButton.h
+    src/ui/NFButton.cpp
+    src/ui/NFListWidget.h
+    src/ui/NFListWidget.cpp
+    src/ui/NFDialog.h
+    src/ui/NFDialog.cpp
+    src/ui/NFSwitch.h
+    src/ui/NFSwitch.cpp
+
 )
 
 # 暂时不加 WIN32，保留控制台方便看输出，稳定后再加

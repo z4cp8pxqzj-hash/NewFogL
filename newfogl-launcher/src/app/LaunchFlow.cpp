@@ -1,7 +1,5 @@
 #include "app/LaunchFlow.h"
 
-#include <iostream>
-
 #include "core/Logger.h"
 #include "core/PathResolver.h"
 #include "core/Config.h"
@@ -21,9 +19,10 @@
  *
  * 职责：
  *   · 串联各层模块，完成游戏拉起
+ *   · 解析加载器状态并实时回调
  *
  * 依赖：
- *   · 所有底层模块
+ *   · 所有底层业务模块
  *
  * @author NewFogL
  * @since 1.0.0
@@ -35,23 +34,30 @@ namespace NewFogL {
         constexpr const char* kLogModule = "Launcher";
     }
 
-    int LaunchFlow::run(const std::string& instanceName) {
-        std::cout << "========== 开始启动实例: " << instanceName << " ==========" << std::endl;
+    int LaunchFlow::run(const std::string& instanceName, 
+                        std::function<void(const std::string&)> onOutput) {
+        
+        // 统一的内部状态上报函数，同时写日志和回调给 UI
+        auto report = [&](const std::string& msg) {
+            Logger::instance().info(kLogModule, msg);
+            if (onOutput) onOutput("[Launcher] " + msg);
+        };
+
+        report("========== 开始启动实例: " + instanceName + " ==========");
 
         // 1. 检查实例是否存在
         if (!InstanceManager::exists(instanceName)) {
-            Logger::instance().error(kLogModule, "实例不存在: " + instanceName);
+            report("[错误] 实例不存在: " + instanceName);
             return 1;
         }
 
         InstanceConfig cfg = InstanceManager::load(instanceName);
 
         // 2. 同步目录（Junction）
-        Logger::instance().info(kLogModule, "正在同步实例目录...");
+        report("正在同步实例目录...");
         JunctionSync::syncAll(instanceName);
 
         // 3. 解析路径
-        // 此处为真实环境的路径推导，目前测试环境中可能是空的
         std::string jre21Path = PathResolver::getRuntimeDir() + "\\jre-21\\bin\\java.exe";
         std::string loaderJar = PathResolver::getNewFogLDir() + "\\core\\newfog-loader.jar";
         std::string modsDir   = PathResolver::getInstanceModsDir(instanceName);
@@ -61,33 +67,35 @@ namespace NewFogL {
         std::string logFilePath = PathResolver::getInstanceLogDir(instanceName) + "\\runtime.log";
 
         // 4. 准备 IPC 工具
+        // 文档依据：04 号文档 10.3 节
         LogForwarder logFwd;
-        // 暂时把日志打印到控制台
-        logFwd.setUiCallback([](const std::string& line) {
-            std::cout << "[Game/Log] " << line << std::endl;
+        logFwd.setUiCallback([&](const std::string& line) {
+            if (onOutput) onOutput("[Log] " + line);
         });
 
         // 5. 拉起加载器
-        Logger::instance().info(kLogModule, "正在拉起加载器: " + loaderJar);
+        report("正在拉起加载器: " + loaderJar);
         
         ProcessResult result = ProcessLauncher::launchLoader(
             jre21Path, loaderJar, instanceName,
             modsDir, cacheDir, versionsDir, configPath, logFilePath,
             [&](const std::string& line) {
                 // 5.1 解析 [STATE] 行
+                // 文档依据：04 号文档 10.2 节
                 std::string param;
                 LoaderState state = StateParser::parseState(line, param);
                 if (state != LoaderState::UNKNOWN) {
-                    std::cout << "[STATE] " << StateParser::toString(state);
-                    if (!param.empty()) std::cout << " -> " << param;
-                    std::cout << std::endl;
+                    std::string stateMsg = "[STATE] " + StateParser::toString(state);
+                    if (!param.empty()) stateMsg += " -> " + param;
+                    if (onOutput) onOutput(stateMsg);
 
                     // 5.2 遇到 PLAN_READY 时，读取 rules
+                    // 文档依据：02 号接口文档 5.1 ~ 5.4 节
                     if (state == LoaderState::PLAN_READY) {
                         std::string rulesPath = cacheDir + "\\newfog-rules.json";
                         LoadRules rules;
                         if (RulesParser::load(rulesPath, rules)) {
-                            Logger::instance().info(kLogModule, "启动计划读取成功: " + rules.scriptPath);
+                            report("启动计划读取成功: " + rules.scriptPath);
                         }
                     }
                 } else {
@@ -97,18 +105,18 @@ namespace NewFogL {
             });
 
         // 6. 处理加载器退出结果
-        std::cout << "========== 加载器进程退出，退出码: " << result.exitCode << " ==========" << std::endl;
+        // 文档依据：04 号文档 8.1 / 8.2 节
+        report("========== 加载器进程退出，退出码: " + std::to_string(result.exitCode) + " ==========");
 
         CrashType crash = CrashDetector::detect(result.exitCode);
         if (crash != CrashType::NONE) {
             std::string reason = CrashAnalyzer::analyze(logFilePath);
-            Logger::instance().error(kLogModule,
-                "启动失败: " + CrashDetector::toString(crash));
-            Logger::instance().error(kLogModule, "分析结论: " + reason);
+            report("[错误] 启动失败: " + CrashDetector::toString(crash));
+            report("[错误] 分析结论: " + reason);
             return static_cast<int>(result.exitCode);
         }
 
-        Logger::instance().info(kLogModule, "游戏正常退出");
+        report("游戏正常退出");
         return 0;
     }
 
