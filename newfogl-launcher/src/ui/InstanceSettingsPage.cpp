@@ -17,6 +17,8 @@
 #include <QTimer>
 #include <QPainter>
 #include <QSettings>
+#include <QMouseEvent>
+#include <QStyleOptionSlider>
 #include <filesystem>
 #include <windows.h>
 
@@ -27,6 +29,93 @@
 #include "instance/InstanceManager.h"
 #include "resource/ResourceExtractor.h"
 #include "fs/FileUtil.h"
+
+// ---------------------------------------------------------------------------
+// GBSlider - 支持"点哪跳哪"的横向滑块
+//
+// 职责：
+//   · 按下槽上任意位置时，手柄立即定位到指针处
+//   · 拖动过程中手柄全程跟随指针（绝对定位）
+//   · 松手时通过 sliderReleased 通知外部做整数 GB 吸附
+//
+// 不负责：
+//   · 数值的 GB 吸附与保存（由页面在 sliderReleased 时处理）
+//
+// 依赖：
+//   · QStyle::sliderValueFromPosition - 与样式保持一致的像素换算
+//
+// 被依赖：
+//   · InstanceSettingsPage::createSettingsPage
+// ---------------------------------------------------------------------------
+class GBSlider : public QSlider {
+public:
+    explicit GBSlider(QWidget* parent = nullptr)
+        : QSlider(Qt::Horizontal, parent) {}
+
+protected:
+    void mousePressEvent(QMouseEvent* ev) override {
+        // 只接管左键；其余交回基类，保留默认行为
+        if (ev->button() != Qt::LeftButton || !isEnabled()) {
+            QSlider::mousePressEvent(ev);
+            return;
+        }
+
+        // 点哪跳哪：手柄直接落到指针位置，并进入拖动状态
+        setValue(pixelPosToValue(ev->pos()));
+        setSliderDown(true);
+        ev->accept();
+    }
+
+    void mouseMoveEvent(QMouseEvent* ev) override {
+        if (!isSliderDown()) {
+            QSlider::mouseMoveEvent(ev);
+            return;
+        }
+
+        // 拖动中持续跟随指针
+        setValue(pixelPosToValue(ev->pos()));
+        ev->accept();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* ev) override {
+        if (ev->button() != Qt::LeftButton || !isSliderDown()) {
+            QSlider::mouseReleaseEvent(ev);
+            return;
+        }
+
+        // 落点定值后退出拖动状态，触发 sliderReleased 交给页面吸附
+        setValue(pixelPosToValue(ev->pos()));
+        setSliderDown(false);
+        ev->accept();
+    }
+
+    /**
+     * 把鼠标像素横坐标换算成滑块值
+     *
+     * 与 QStyle 内部换算方式保持一致，手柄才能正好停在指针下方
+     *
+     * @param pos 鼠标位置
+     * @return 对应的滑块值
+     */
+    int pixelPosToValue(const QPoint& pos) const {
+        QStyleOptionSlider opt;
+        initStyleOption(&opt);
+
+        QRect groove = style()->subControlRect(
+            QStyle::CC_Slider, &opt, QStyle::SC_SliderGroove, this);
+        QRect handle = style()->subControlRect(
+            QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, this);
+
+        // 手柄中心可到达的左右边界
+        int left  = groove.x();
+        int right = groove.right() - handle.width() + 1;
+        int span  = right - left;
+        if (span <= 0) return value();
+
+        return QStyle::sliderValueFromPosition(
+            minimum(), maximum(), pos.x() - left, span, opt.upsideDown);
+    }
+};
 
 // ---------------------------------------------------------------------------
 // SystemBar - 系统已用内存条（蓝色，右→左填充）
@@ -77,6 +166,16 @@ private:
 
 // ---------------------------------------------------------------------------
 // AllocBar - MC 分配内存条（工业橙，左→右填充）
+//
+// 职责：
+//   · 按分配值 / 可分配上限的比值绘制橙色填充
+//   · 缓存可分配上限，拖动时只更新分配值即可重画
+//
+// 不负责：
+//   · 内存数据的采集（由页面读取系统信息后传入）
+//
+// 被依赖：
+//   · InstanceSettingsPage::createSettingsPage
 // ---------------------------------------------------------------------------
 class AllocBar : public QWidget {
 public:
@@ -87,6 +186,18 @@ public:
     void setValues(long long allocMB, long long limitMB) {
         allocMB_ = allocMB;
         limitMB_ = limitMB;
+        update();
+    }
+
+    /**
+     * 只更新当前分配值，沿用上一次的可分配上限
+     *
+     * 供滑块拖动过程中高频调用，避免反复重算上限造成卡顿
+     *
+     * @param allocMB 当前分配内存（MB）
+     */
+    void setAlloc(long long allocMB) {
+        allocMB_ = allocMB;
         update();
     }
 
@@ -173,7 +284,7 @@ void InstanceSettingsPage::loadSettings() {
         else                     rbAuto_->setChecked(true);
     }
 
-    // 恢复分配值，吸附到整数 GB
+    // 恢复分配值，先吸附到整数 GB 再写入滑块
     int allocMB = settings.value(key + "/allocMB", 4096).toInt();
     if (allocSlider_) {
         int snapped = ((allocMB + 512) / 1024) * 1024;
@@ -221,12 +332,14 @@ void InstanceSettingsPage::refreshBars() {
     // 蓝条：系统已用
     sysBar_->setValues(usedMB, totalMB);
 
-    // 滑块范围：跟随可分配上限
-    int maxGB = (int)(limitMB / 1024);
-    if (maxGB < 1) maxGB = 1;
-    allocSlider_->setRange(1024, maxGB * 1024);
+    // 正在拖动时不改动范围，避免打断拖动造成卡顿
+    if (!allocSlider_->isSliderDown()) {
+        int maxGB = (int)(limitMB / 1024);
+        if (maxGB < 1) maxGB = 1;
+        allocSlider_->setRange(1024, maxGB * 1024);
+    }
 
-    // 橙条：跟随当前滑块值与可分配上限
+    // 橙条：跟随当前分配值与可分配上限
     long long allocMB = allocSlider_->value();
     allocBar_->setValues(allocMB, limitMB);
 }
@@ -525,31 +638,37 @@ QWidget* InstanceSettingsPage::createSettingsPage() {
     sysBar_   = new SystemBar();
     allocBar_ = new AllocBar();
 
-    allocSlider_ = new QSlider(Qt::Horizontal);
+    allocSlider_ = new GBSlider();
     allocSlider_->setRange(1024, 32768);
     allocSlider_->setSingleStep(1024);
     allocSlider_->setPageStep(1024);
     allocSlider_->setEnabled(false);
 
-    // 滑块值吸附到整数 GB
+    // 把任意 MB 值吸附到最近的整数 GB
     auto snapToGB = [](int mb) -> int {
         return ((mb + 512) / 1024) * 1024;
     };
 
-    // 拖动滑块时立即重画橙条（不经过定时器，保证跟手）
+    // 拖动中不吸附、不刷新范围，只重画橙条，保证跟手；
+    // 点击定位等非拖动赋值只刷新显示，吸附统一留到松手时处理
     connect(allocSlider_, &QSlider::valueChanged, this,
-        [this, snapToGB]() {
-            int snapped = snapToGB(allocSlider_->value());
-            if (allocSlider_->value() != snapped) {
-                allocSlider_->setValue(snapped);
+        [this]() {
+            if (allocSlider_->isSliderDown()) {
+                allocBar_->setAlloc(allocSlider_->value());
                 return;
             }
             refreshBars();
         });
 
-    connect(allocSlider_, &QSlider::sliderReleased, this, [this]() {
-        saveSettings();
-    });
+    // 松手时才吸附到整数 GB 并写入配置
+    connect(allocSlider_, &QSlider::sliderReleased, this,
+        [this, snapToGB]() {
+            int snapped = snapToGB(allocSlider_->value());
+            if (allocSlider_->value() != snapped)
+                allocSlider_->setValue(snapped);
+            refreshBars();
+            saveSettings();
+        });
 
     // 定时器只负责系统已用内存（蓝条）与滑块可分配范围
     auto *memTimer = new QTimer(card2);
@@ -577,7 +696,7 @@ QWidget* InstanceSettingsPage::createSettingsPage() {
             modCount = jars.size();
         }
 
-        // 基础 1GB + 每个 Mod 80MB，向上取整到 GB
+        // 基础 1GB + 每个 Mod 80MB，向上取整到整数 GB
         long long autoMB = ((1024 + modCount * 80 + 512) / 1024) * 1024;
 
         MEMORYSTATUSEX memStatus;
