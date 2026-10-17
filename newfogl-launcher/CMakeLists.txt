@@ -45,6 +45,8 @@ set(SOURCES
     src/guardian/CrashAnalyzer.cpp
     src/resource/VersionChecker.h
     src/resource/VersionChecker.cpp
+    src/instance/InstanceConfig.h
+    src/instance/InstanceConfig.cpp
 )
 
 add_executable(NewFogL ${SOURCES})

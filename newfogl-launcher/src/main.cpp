@@ -18,6 +18,8 @@
 #include "ipc/LogForwarder.h"
 #include "guardian/CrashAnalyzer.h"
 #include "resource/VersionChecker.h"
+#include "instance/InstanceConfig.h"
+
 /**
  * main.cpp - 启动器入口
  *
@@ -25,7 +27,7 @@
  *
  * 职责：
  *   · 程序入口
- *   · 当前阶段：验证 core + fs + process + guardian 层
+ *   · 当前阶段：验证 core + fs + process + guardian + ipc + resource + instance 层
  *   · 后续阶段：扩展为完整的 13 阶段启动流程
  *
  * 不负责：
@@ -37,7 +39,8 @@
  *   · PathResolver / Logger / Config
  *   · FileUtil / HardLink / FileLock / Junction
  *   · ProcessMonitor / ProcessLauncher / ProcessScanner
- *   · CrashDetector
+ *   · CrashDetector / CrashAnalyzer / StateParser / LogForwarder
+ *   · VersionChecker / InstanceConfig
  *   · Constants / <windows.h>
  *
  * @author NewFogL
@@ -568,7 +571,8 @@ namespace {
             + std::to_string(pids.size()) + " 个 java.exe");
         return true;
     }
-        /**
+
+    /**
      * 验证 StateParser 的 [STATE] 行解析
      *
      * 文档依据：04 号文档 10.2 节
@@ -632,7 +636,7 @@ namespace {
         return true;
     }
 
-        /**
+    /**
      * 验证 LogForwarder 的转发与 [STATE] 跳过
      *
      * 文档依据：04 号文档 10.3 节
@@ -690,11 +694,9 @@ namespace {
 
         Logger::instance().info("Launcher", "LogForwarder 验证通过");
         return true;
- 
     }
 
-
-        /**
+    /**
      * 验证 CrashAnalyzer 的关键词匹配
      *
      * 文档依据：04 号文档 8.2 节
@@ -797,7 +799,8 @@ namespace {
         }
         return ok;
     }
-        /**
+
+    /**
      * 验证 VersionChecker 的版本比对逻辑
      *
      * 文档依据：04 号文档 11.2 节、08 补充文档 8 部分
@@ -875,6 +878,84 @@ namespace {
         }
         return ok;
     }
+
+    /**
+     * 验证 InstanceConfig 的默认值与读写往返
+     *
+     * 文档依据：04 号文档 12.1 节
+     *
+     * @param logsDir 沙盒目录
+     * @return 全部通过返回 true
+     */
+    bool verifyInstanceConfig(const std::string& logsDir) {
+        using namespace NewFogL;
+
+        bool ok = true;
+        std::string path = logsDir + "\\instance-smoke.json";
+        FileUtil::deleteFile(path);
+
+        // ---- 1. 读不存在的文件 → 应返回默认值 ----
+        InstanceConfig c1 = InstanceConfigIO::load(path);
+        if (c1.gameVersion != "1.20.1"
+            || c1.javaVersion != 17
+            || c1.maxMemory != "4G"
+            || c1.minMemory != "2G"
+            || !c1.javaErrorPrompt.showMissingJava) {
+            Logger::instance().error("Launcher",
+                "InstanceConfig 验证失败: 默认值不正确");
+            ok = false;
+        }
+
+        // ---- 2. 改字段后保存 ----
+        c1.instanceName = "测试实例";
+        c1.loader = "forge";
+        c1.loaderVersion = "47.4.26";
+        c1.jvmArgs.push_back("-XX:+UseG1GC");
+        c1.javaErrorPrompt.showMissingJava = false;
+
+        if (!InstanceConfigIO::save(path, c1)) {
+            Logger::instance().error("Launcher",
+                "InstanceConfig 验证失败: save 返回 false");
+            return false;
+        }
+        if (!FileUtil::exists(path)) {
+            Logger::instance().error("Launcher",
+                "InstanceConfig 验证失败: save 后文件不存在");
+            return false;
+        }
+
+        // ---- 3. 读回来对比 ----
+        InstanceConfig c2 = InstanceConfigIO::load(path);
+        if (c2.instanceName != "测试实例"
+            || c2.loader != "forge"
+            || c2.loaderVersion != "47.4.26"
+            || c2.jvmArgs.size() != 1
+            || c2.jvmArgs[0] != "-XX:+UseG1GC"
+            || c2.javaErrorPrompt.showMissingJava != false) {
+            Logger::instance().error("Launcher",
+                "InstanceConfig 验证失败: 读回值与写入值不一致");
+            ok = false;
+        }
+
+        // ---- 4. 缺字段的 JSON → 默认值补全 ----
+        FileUtil::writeFile(path, "{\"instanceName\":\"残缺\"}");
+        InstanceConfig c3 = InstanceConfigIO::load(path);
+        if (c3.instanceName != "残缺"
+            || c3.gameVersion != "1.20.1"
+            || c3.javaVersion != 17) {
+            Logger::instance().error("Launcher",
+                "InstanceConfig 验证失败: 缺字段未补默认值");
+            ok = false;
+        }
+
+        FileUtil::deleteFile(path);
+
+        if (ok) {
+            Logger::instance().info("Launcher", "InstanceConfig 验证通过");
+        }
+        return ok;
+    }
+
 }
 
 /**
@@ -961,27 +1042,36 @@ int main() {
         std::cout << "ProcessScanner 验证: 失败（详见日志）" << std::endl;
     }
 
-        if (verifyStateParser()) {
+    if (verifyStateParser()) {
         std::cout << "StateParser 验证: 通过" << std::endl;
     } else {
         std::cout << "StateParser 验证: 失败（详见日志）" << std::endl;
     }
-        if (verifyLogForwarder()) {
+
+    if (verifyLogForwarder()) {
         std::cout << "LogForwarder 验证: 通过" << std::endl;
     } else {
         std::cout << "LogForwarder 验证: 失败（详见日志）" << std::endl;
     }
-        if (verifyCrashAnalyzer(logsDir)) {
+
+    if (verifyCrashAnalyzer(logsDir)) {
         std::cout << "CrashAnalyzer 验证: 通过" << std::endl;
     } else {
         std::cout << "CrashAnalyzer 验证: 失败（详见日志）" << std::endl;
     }
-        if (verifyVersionChecker()) {
+
+    if (verifyVersionChecker()) {
         std::cout << "VersionChecker 验证: 通过" << std::endl;
     } else {
         std::cout << "VersionChecker 验证: 失败（详见日志）" << std::endl;
     }
-    
+
+    if (verifyInstanceConfig(logsDir)) {
+        std::cout << "InstanceConfig 验证: 通过" << std::endl;
+    } else {
+        std::cout << "InstanceConfig 验证: 失败（详见日志）" << std::endl;
+    }
+
     Logger::instance().close();
     return 0;
 }
