@@ -53,5 +53,9 @@ namespace NewFogL {
     // ============ 超时（毫秒） ============
     constexpr int PROCESS_WAIT_TIMEOUT_MS = 30000;
     constexpr int FILE_LOCK_CHECK_INTERVAL_MS = 500;
-
+        // ============ 资源版本 ============
+    // 内嵌资源（图标、语言、配置模板）的版本号
+    // 用于 %TEMP%\NewFogL\.version 比对，变更则触发重新解压
+    // 文档依据：08 补充文档 8.3 节
+    constexpr const char* RESOURCE_VERSION = "20261015";
 }

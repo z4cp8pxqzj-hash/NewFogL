@@ -17,6 +17,7 @@
 #include "ipc/StateParser.h"
 #include "ipc/LogForwarder.h"
 #include "guardian/CrashAnalyzer.h"
+#include "resource/VersionChecker.h"
 /**
  * main.cpp - 启动器入口
  *
@@ -796,7 +797,84 @@ namespace {
         }
         return ok;
     }
+        /**
+     * 验证 VersionChecker 的版本比对逻辑
+     *
+     * 文档依据：04 号文档 11.2 节、08 补充文档 8 部分
+     *
+     * @return 全部通过返回 true
+     *
+     * 注意事项：
+     *   · 会真实操作 %TEMP%\NewFogL\.version
+     *   · 测试结束后写回一份"一致"的版本，避免污染环境
+     */
+    bool verifyVersionChecker() {
+        using namespace NewFogL;
 
+        bool ok = true;
+
+        std::string path = VersionChecker::getVersionFilePath();
+        if (path.empty()) {
+            Logger::instance().error("Launcher",
+                "VersionChecker 验证失败: 无法取得 .version 路径");
+            return false;
+        }
+
+        // ---- 1. 清理旧文件 → 应返回 true ----
+        FileUtil::deleteFile(path);
+        if (!VersionChecker::needsReExtract()) {
+            Logger::instance().error("Launcher",
+                "VersionChecker 验证失败: 文件不存在时应返回 true");
+            ok = false;
+        }
+
+        // ---- 2. 写入当前版本 → 应返回 false ----
+        if (!VersionChecker::writeVersionFile(
+                VERSION, "2026-10-17T00:00:00Z", RESOURCE_VERSION)) {
+            Logger::instance().error("Launcher",
+                "VersionChecker 验证失败: writeVersionFile 返回 false");
+            return false;
+        }
+        if (VersionChecker::needsReExtract()) {
+            Logger::instance().error("Launcher",
+                "VersionChecker 验证失败: 版本一致时应返回 false");
+            ok = false;
+        }
+
+        // ---- 3. 写入旧版本 → 应返回 true ----
+        VersionChecker::writeVersionFile(
+            VERSION, "2026-10-17T00:00:00Z", "0");
+        if (!VersionChecker::needsReExtract()) {
+            Logger::instance().error("Launcher",
+                "VersionChecker 验证失败: 版本不一致时应返回 true");
+            ok = false;
+        }
+
+        // ---- 4. 写入非法 JSON → 应返回 true ----
+        FileUtil::writeFile(path, "{ not valid json");
+        if (!VersionChecker::needsReExtract()) {
+            Logger::instance().error("Launcher",
+                "VersionChecker 验证失败: JSON 损坏时应返回 true");
+            ok = false;
+        }
+
+        // ---- 5. 写入缺少字段的 JSON → 应返回 true ----
+        FileUtil::writeFile(path, "{\"exeVersion\":\"1.0.0\"}");
+        if (!VersionChecker::needsReExtract()) {
+            Logger::instance().error("Launcher",
+                "VersionChecker 验证失败: 缺少 resourceVersion 时应返回 true");
+            ok = false;
+        }
+
+        // ---- 6. 恢复一份"一致"的版本，避免污染环境 ----
+        VersionChecker::writeVersionFile(
+            VERSION, "2026-10-17T00:00:00Z", RESOURCE_VERSION);
+
+        if (ok) {
+            Logger::instance().info("Launcher", "VersionChecker 验证通过");
+        }
+        return ok;
+    }
 }
 
 /**
@@ -897,6 +975,11 @@ int main() {
         std::cout << "CrashAnalyzer 验证: 通过" << std::endl;
     } else {
         std::cout << "CrashAnalyzer 验证: 失败（详见日志）" << std::endl;
+    }
+        if (verifyVersionChecker()) {
+        std::cout << "VersionChecker 验证: 通过" << std::endl;
+    } else {
+        std::cout << "VersionChecker 验证: 失败（详见日志）" << std::endl;
     }
     
     Logger::instance().close();

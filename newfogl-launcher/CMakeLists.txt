@@ -43,6 +43,8 @@ set(SOURCES
     src/ipc/LogForwarder.cpp
     src/guardian/CrashAnalyzer.h
     src/guardian/CrashAnalyzer.cpp
+    src/resource/VersionChecker.h
+    src/resource/VersionChecker.cpp
 )
 
 add_executable(NewFogL ${SOURCES})
