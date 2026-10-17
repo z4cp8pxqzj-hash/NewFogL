@@ -17,7 +17,7 @@
  * 文档依据：UI设计文档 一 2
  *
  * 职责：
- *   · 构建顶部渐变标题栏 + 左右分栏布局（Sidebar + QStackedWidget）
+ *   · 构建顶部渐变标题栏（启动器名 + 导航按钮 + 窗口按钮）与左右分栏布局
  *   · 绑定标题栏按钮与侧边栏导航信号，调度页面切换
  *   · handleLaunch：后台 QThread 调用 LaunchFlow::run，实时回调写入 LogPanel
  *   · animatePageSwitch：页面切换 300ms 交叉淡入淡出动画
@@ -62,12 +62,18 @@ void MainWindow::setupUi() {
     titleBar_->setFixedHeight(48);
     auto *titleLayout = new QHBoxLayout(titleBar_);
     titleLayout->setContentsMargins(20, 0, 10, 0);
-    
+
+    // 启动器名：位于导航按钮左侧
+    launcherNameLabel_ = new QLabel("NewFogL", titleBar_);
+    launcherNameLabel_->setObjectName("launcherName");
+
     auto *btnHome = new QPushButton("启动", titleBar_);
     auto *btnSettings = new QPushButton("设置", titleBar_);
     btnHome->setObjectName("btnNav");
     btnSettings->setObjectName("btnNav");
-    
+
+    titleLayout->addWidget(launcherNameLabel_);
+    titleLayout->addSpacing(24);
     titleLayout->addWidget(btnHome);
     titleLayout->addWidget(btnSettings);
     titleLayout->addStretch();
@@ -75,15 +81,15 @@ void MainWindow::setupUi() {
     btnMin_ = new QPushButton("—", titleBar_);
     btnMax_ = new QPushButton("□", titleBar_);
     btnClose_ = new QPushButton("✕", titleBar_);
-    btnMin_->setFixedSize(36, 30); 
-    btnMax_->setFixedSize(36, 30); 
+    btnMin_->setFixedSize(36, 30);
+    btnMax_->setFixedSize(36, 30);
     btnClose_->setFixedSize(36, 30);
-    btnMin_->setObjectName("btnSys"); 
-    btnMax_->setObjectName("btnSys"); 
+    btnMin_->setObjectName("btnSys");
+    btnMax_->setObjectName("btnSys");
     btnClose_->setObjectName("btnClose");
-    
-    titleLayout->addWidget(btnMin_); 
-    titleLayout->addWidget(btnMax_); 
+
+    titleLayout->addWidget(btnMin_);
+    titleLayout->addWidget(btnMax_);
     titleLayout->addWidget(btnClose_);
     mainLayout->addWidget(titleBar_);
 
@@ -91,28 +97,28 @@ void MainWindow::setupUi() {
     contentArea_ = new QWidget(mainContainer_);
     contentArea_->setObjectName("contentArea");
     auto *contentLayout = new QHBoxLayout(contentArea_);
-    contentLayout->setContentsMargins(0, 0, 0, 0); 
-    contentLayout->setSpacing(0); 
+    contentLayout->setContentsMargins(0, 0, 0, 0);
+    contentLayout->setSpacing(0);
 
     sidebar_ = new Sidebar(contentArea_);
-    sidebar_->setFixedWidth(260); 
+    sidebar_->setFixedWidth(260);
 
     rightStack_ = new QStackedWidget(contentArea_);
     rightStack_->setObjectName("rightStack");
     rightStack_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    
+
     logPanel_ = new LogPanel(rightStack_);
     versionSelectPage_ = new VersionSelectPage(rightStack_);
     instanceSettingsPage_ = new InstanceSettingsPage(rightStack_);
-    
-    rightStack_->addWidget(logPanel_);         
-    rightStack_->addWidget(versionSelectPage_); 
-    rightStack_->addWidget(instanceSettingsPage_); 
-    
-    rightStack_->setCurrentWidget(logPanel_); 
+
+    rightStack_->addWidget(logPanel_);
+    rightStack_->addWidget(versionSelectPage_);
+    rightStack_->addWidget(instanceSettingsPage_);
+
+    rightStack_->setCurrentWidget(logPanel_);
 
     contentLayout->addWidget(sidebar_);
-    contentLayout->addWidget(rightStack_, 1); 
+    contentLayout->addWidget(rightStack_, 1);
     mainLayout->addWidget(contentArea_, 1);
 
     // ===== 3. 信号与槽绑定 =====
@@ -121,10 +127,10 @@ void MainWindow::setupUi() {
     connect(btnMax_, &QPushButton::clicked, this, [this]() {
         if (isMaximized()) showNormal(); else showMaximized();
     });
-    
+
     // 启动请求
     connect(sidebar_, &Sidebar::launchRequested, this, &MainWindow::handleLaunch);
-    
+
     // 实例选择 —— 隐藏侧边栏后刷新布局再切页
     connect(sidebar_, &Sidebar::openInstanceSelect, this, [this]() {
         sidebar_->hide();
@@ -134,7 +140,7 @@ void MainWindow::setupUi() {
         QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         animatePageSwitch(versionSelectPage_);
     });
-    
+
     // 实例设置 —— 隐藏侧边栏后刷新布局再切页
     connect(sidebar_, &Sidebar::openInstanceSettings, this, [this](const QString& name) {
         sidebar_->hide();
@@ -144,19 +150,19 @@ void MainWindow::setupUi() {
         QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         animatePageSwitch(instanceSettingsPage_);
     });
-    
+
     // 从实例选择返回
     connect(versionSelectPage_, &VersionSelectPage::goBack, this, [this]() {
         sidebar_->show();
         animatePageSwitch(logPanel_);
     });
-    
+
     // 从实例设置返回
     connect(instanceSettingsPage_, &InstanceSettingsPage::goBack, this, [this]() {
         sidebar_->show();
         animatePageSwitch(logPanel_);
     });
-    
+
     // 同步实例选中状态
     connect(versionSelectPage_, &VersionSelectPage::instanceSelected, sidebar_, &Sidebar::setCurrentInstance);
 }
@@ -180,15 +186,16 @@ void MainWindow::handleLaunch(const QString& instanceName) {
                 logPanel_->appendLog("[严重错误] 启动线程发生未知异常，已被拦截。");
             }, Qt::QueuedConnection);
         }
-        
+
         QMetaObject::invokeMethod(this, [this]() {
             logPanel_->appendLog("流程结束。");
         }, Qt::QueuedConnection);
     });
-    
+
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();
 }
+
 void MainWindow::animatePageSwitch(QWidget* targetWidget) {
     QWidget* currentWidget = rightStack_->currentWidget();
 
@@ -236,62 +243,71 @@ void MainWindow::animatePageSwitch(QWidget* targetWidget) {
 
     fadeOut->start(QAbstractAnimation::DeleteWhenStopped);
 }
+
 void MainWindow::setupStyle() {
     this->setStyleSheet(R"(
-        #mainContainer { 
-            background-color: #FFFFFF; 
-            border-radius: 8px; 
-            border: 1px solid #D0D0D0; 
+        #mainContainer {
+            background-color: #FFFFFF;
+            border-radius: 8px;
+            border: 1px solid #D0D0D0;
         }
-        
-        #titleBar { 
-            background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, 
-                stop:0 #E87D0D, 
-                stop:0.5 #F16436, 
-                stop:1 #DBCDA0); 
-            border-top-left-radius: 8px; 
-            border-top-right-radius: 8px; 
+
+        #titleBar {
+            background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                stop:0 #E87D0D,
+                stop:0.5 #F16436,
+                stop:1 #DBCDA0);
+            border-top-left-radius: 8px;
+            border-top-right-radius: 8px;
         }
-        
+
+        QLabel#launcherName {
+            color: #FFFFFF;
+            font-size: 16px;
+            font-weight: bold;
+            letter-spacing: 1px;
+            background: transparent;
+        }
+
         QPushButton#btnNav {
-            background: transparent; 
-            color: #FFFFFF; 
-            border: none; 
-            font-size: 14px; 
+            background: transparent;
+            color: #FFFFFF;
+            border: none;
+            font-size: 14px;
             padding: 0 12px;
         }
         QPushButton#btnNav:hover {
-            background: rgba(255, 255, 255, 0.2); 
+            background: rgba(255, 255, 255, 0.2);
             border-radius: 4px;
         }
-        
-        QPushButton#btnSys { 
-            background: transparent; 
-            color: #FFFFFF; 
-            border: none; 
-            font-size: 14px; 
+
+        QPushButton#btnSys {
+            background: transparent;
+            color: #FFFFFF;
+            border: none;
+            font-size: 14px;
         }
-        QPushButton#btnSys:hover { 
-            background: rgba(255, 255, 255, 0.2); 
+        QPushButton#btnSys:hover {
+            background: rgba(255, 255, 255, 0.2);
         }
-        
-        QPushButton#btnClose { 
-            background: transparent; 
-            color: #FFFFFF; 
-            border: none; 
-            font-size: 14px; 
+
+        QPushButton#btnClose {
+            background: transparent;
+            color: #FFFFFF;
+            border: none;
+            font-size: 14px;
         }
-        QPushButton#btnClose:hover { 
-            background: #E81123; 
-            border-top-right-radius: 8px; 
+        QPushButton#btnClose:hover {
+            background: #E81123;
+            border-top-right-radius: 8px;
         }
-        
-        #contentArea { 
+
+        #contentArea {
             background-color: #F3F4F6;
-            border-bottom-left-radius: 8px; 
-            border-bottom-right-radius: 8px; 
+            border-bottom-left-radius: 8px;
+            border-bottom-right-radius: 8px;
         }
-        
+
         #rightStack {
             background-color: transparent;
         }

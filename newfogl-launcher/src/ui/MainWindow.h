@@ -19,7 +19,7 @@ class InstanceSettingsPage;
  * 文档依据：UI设计文档 一 2
  *
  * 职责：
- *   · 组装自绘标题栏与左右分栏布局
+ *   · 组装自绘标题栏（启动器名 + 导航按钮 + 窗口按钮）与左右分栏布局
  *   · 通过 QStackedWidget 管理右侧内容区的页面切换
  *   · 接收侧边栏和子页面的信号，调度界面状态
  *
@@ -79,14 +79,16 @@ private:
 
     QWidget *mainContainer_;
     QWidget *titleBar_;
-    QWidget *contentArea_;
-    
+
+    // 标题栏左侧的启动器名
+    QLabel *launcherNameLabel_;
+
     QPushButton *btnClose_;
     QPushButton *btnMax_;
     QPushButton *btnMin_;
-    
+
     Sidebar *sidebar_;
-    
+
     // 右侧页面切换栈
     QStackedWidget *rightStack_;
     LogPanel *logPanel_;
