@@ -56,6 +56,8 @@ set(SOURCES
     src/pack/ManifestValidator.cpp
     src/pack/PackExporter.h
     src/pack/PackExporter.cpp
+    src/pack/PackImporter.h
+    src/pack/PackImporter.cpp
 )
 
 add_executable(NewFogL ${SOURCES})

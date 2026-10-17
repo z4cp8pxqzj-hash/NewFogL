@@ -24,6 +24,7 @@
 #include "pack/PackManifest.h"
 #include "pack/ManifestValidator.h"
 #include "pack/PackExporter.h"
+#include "pack/PackImporter.h"
 
 /**
  * main.cpp - 启动器入口
@@ -1326,7 +1327,72 @@ namespace {
         }
         return ok;
     }
+        /**
+     * 验证 PackImporter 的解包与还原流程
+     *
+     * 文档依据：04 号文档 9.4 节
+     *
+     * @param logsDir 沙盒目录
+     * @return 全部通过返回 true
+     */
+    bool verifyPackImporter(const std::string& logsDir) {
+        using namespace NewFogL;
 
+        const std::string testName = "__smoke_import__";
+        std::string nfpPath = logsDir + "\\test_import.nfp";
+        bool ok = true;
+
+        // 1. 先导出一个包用作测试源
+        InstanceManager::remove(testName);
+             InstanceManager::createInstanceDirectories(testName);
+        InstanceConfig cfg;
+        cfg.instanceName = testName;
+        cfg.loader = "fabric";           // ← 加这行
+        cfg.loaderVersion = "0.15.11";   // ← 顺手把版本也补上
+        InstanceManager::save(cfg);
+
+        ExportOptions eOpt;
+        eOpt.packName = "测试导入";
+        PackExporter::exportPack(testName, nfpPath, eOpt, nullptr);
+
+        // 清理刚才的测试实例
+        InstanceManager::remove(testName);
+
+        if (!FileUtil::exists(nfpPath)) {
+            Logger::instance().error("Launcher",
+                "PackImporter 验证失败: 无法生成测试 .nfp");
+            return false;
+        }
+
+        // 2. 执行导入
+        ImportOptions iOpt;
+        iOpt.sourceNfpPath = nfpPath;
+        iOpt.targetInstanceName = testName;
+
+        ImportResult res = PackImporter::importPack(iOpt, nullptr);
+
+        if (!res.success) {
+            Logger::instance().error("Launcher",
+                "PackImporter 验证失败: " + res.errorMsg);
+            ok = false;
+        } else {
+            // 验证实例确实建好了
+            if (!InstanceManager::exists(testName)) {
+                Logger::instance().error("Launcher",
+                    "PackImporter 验证失败: 导入后实例不存在");
+                ok = false;
+            }
+        }
+
+        // 3. 清理
+        FileUtil::deleteFile(nfpPath);
+        InstanceManager::remove(testName);
+
+        if (ok) {
+            Logger::instance().info("Launcher", "PackImporter 验证通过");
+        }
+        return ok;
+    }
 }
 
 /**
@@ -1469,6 +1535,11 @@ int main() {
         std::cout << "PackExporter 验证: 通过" << std::endl;
     } else {
         std::cout << "PackExporter 验证: 失败（详见日志）" << std::endl;
+    }
+        if (verifyPackImporter(logsDir)) {
+        std::cout << "PackImporter 验证: 通过" << std::endl;
+    } else {
+        std::cout << "PackImporter 验证: 失败（详见日志）" << std::endl;
     }
 
     Logger::instance().close();
