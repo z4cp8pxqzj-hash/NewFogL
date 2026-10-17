@@ -60,6 +60,10 @@ set(SOURCES
     src/pack/PackImporter.cpp
     src/ipc/RulesParser.h
     src/ipc/RulesParser.cpp
+    src/app/LaunchFlow.h
+    src/app/LaunchFlow.cpp
+    src/resource/ResourceExtractor.h
+    src/resource/ResourceExtractor.cpp
 )
 
 add_executable(NewFogL ${SOURCES})
