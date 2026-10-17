@@ -6,18 +6,33 @@
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QThread>
+#include <QTimer>
 #include <QMetaObject>
+#include <QApplication>
 #include "app/LaunchFlow.h"
 
 /**
- * MainWindow.cpp - 启动器主窗口实现
+ * MainWindow.cpp - 启动器主窗口构造、调度与动画逻辑
  *
- * 文档依据：11 UI设计文档 二、窗口结构
+ * 文档依据：UI设计文档 一 2
  *
  * 职责：
- *   · 构建顶部三加载器渐变导航栏
- *   · 调度侧边栏、日志面板、版本选择、实例设置页面的显示与隐藏
- *   · 管理后台启动线程
+ *   · 构建顶部渐变标题栏 + 左右分栏布局（Sidebar + QStackedWidget）
+ *   · 绑定标题栏按钮与侧边栏导航信号，调度页面切换
+ *   · handleLaunch：后台 QThread 调用 LaunchFlow::run，实时回调写入 LogPanel
+ *   · animatePageSwitch：页面切换 300ms 交叉淡入淡出动画
+ *
+ * 不负责：
+ *   · 具体的启动流程实现（由 app/LaunchFlow 负责）
+ *   · 各子页面的内部布局（由各自 Page 负责）
+ *
+ * 依赖：
+ *   · app/LaunchFlow - 核心启动流程
+ *   · Sidebar / LogPanel / VersionSelectPage / InstanceSettingsPage
+ *   · FramelessWindow - 无边框窗口基类
+ *
+ * 被依赖：
+ *   · main.cpp - 程序入口
  *
  * @author NewFogL
  * @since 1.0.0
@@ -84,6 +99,7 @@ void MainWindow::setupUi() {
 
     rightStack_ = new QStackedWidget(contentArea_);
     rightStack_->setObjectName("rightStack");
+    rightStack_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     
     logPanel_ = new LogPanel(rightStack_);
     versionSelectPage_ = new VersionSelectPage(rightStack_);
@@ -109,29 +125,36 @@ void MainWindow::setupUi() {
     // 启动请求
     connect(sidebar_, &Sidebar::launchRequested, this, &MainWindow::handleLaunch);
     
-    // 实例选择请求（隐藏左侧边栏，铺满全屏）
+    // 实例选择 —— 隐藏侧边栏后刷新布局再切页
     connect(sidebar_, &Sidebar::openInstanceSelect, this, [this]() {
-        sidebar_->hide(); 
-        rightStack_->setCurrentWidget(versionSelectPage_);
+        sidebar_->hide();
+        // 强制把 sidebar 释放的宽度同步写进 rightStack_ 的真实像素尺寸
+        contentArea_->layout()->invalidate();
+        contentArea_->layout()->activate();
+        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        animatePageSwitch(versionSelectPage_);
     });
     
-    // 实例设置请求（隐藏左侧边栏，铺满全屏）
+    // 实例设置 —— 隐藏侧边栏后刷新布局再切页
     connect(sidebar_, &Sidebar::openInstanceSettings, this, [this](const QString& name) {
         sidebar_->hide();
         instanceSettingsPage_->setInstanceName(name);
-        rightStack_->setCurrentWidget(instanceSettingsPage_);
+        contentArea_->layout()->invalidate();
+        contentArea_->layout()->activate();
+        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        animatePageSwitch(instanceSettingsPage_);
     });
     
     // 从实例选择返回
     connect(versionSelectPage_, &VersionSelectPage::goBack, this, [this]() {
         sidebar_->show();
-        rightStack_->setCurrentWidget(logPanel_);
+        animatePageSwitch(logPanel_);
     });
     
     // 从实例设置返回
     connect(instanceSettingsPage_, &InstanceSettingsPage::goBack, this, [this]() {
         sidebar_->show();
-        rightStack_->setCurrentWidget(logPanel_);
+        animatePageSwitch(logPanel_);
     });
     
     // 同步实例选中状态
@@ -139,8 +162,8 @@ void MainWindow::setupUi() {
 }
 
 void MainWindow::handleLaunch(const QString& instanceName) {
-    // 启动时自动切回日志页
-    rightStack_->setCurrentWidget(logPanel_);
+    // 切到日志页
+    animatePageSwitch(logPanel_);
 
     logPanel_->appendLog("准备启动实例: " + instanceName);
 
@@ -166,7 +189,53 @@ void MainWindow::handleLaunch(const QString& instanceName) {
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();
 }
+void MainWindow::animatePageSwitch(QWidget* targetWidget) {
+    QWidget* currentWidget = rightStack_->currentWidget();
 
+    // 同一页面不切换
+    if (currentWidget == targetWidget) return;
+
+    // 创建白色遮罩，覆盖整个 rightStack_ 区域。
+    // 从此刻起所有切页操作都在遮罩底下进行，用户只看到遮罩的变化。
+    auto* overlay = new QWidget(rightStack_);
+    overlay->setStyleSheet("background-color: #F3F4F6;");
+    overlay->setGeometry(rightStack_->rect());
+    overlay->raise();
+    overlay->show();
+
+    // 遮罩下面：旧页淡出（150ms）
+    auto* currentEffect = new QGraphicsOpacityEffect(currentWidget);
+    currentWidget->setGraphicsEffect(currentEffect);
+    currentEffect->setOpacity(1.0);
+
+    auto* fadeOut = new QPropertyAnimation(currentEffect, "opacity", this);
+    fadeOut->setDuration(150);
+    fadeOut->setStartValue(1.0);
+    fadeOut->setEndValue(0.0);
+    fadeOut->setEasingCurve(QEasingCurve::InOutQuad);
+
+    connect(fadeOut, &QPropertyAnimation::finished, this, [=]() {
+        // 清理旧特效，在遮罩底下悄悄切到目标页
+        currentWidget->setGraphicsEffect(nullptr);
+        rightStack_->setCurrentWidget(targetWidget);
+
+        // 遮罩淡出（150ms），露出新页面
+        auto* overlayEffect = new QGraphicsOpacityEffect(overlay);
+        overlay->setGraphicsEffect(overlayEffect);
+        overlayEffect->setOpacity(1.0);
+
+        auto* unveil = new QPropertyAnimation(overlayEffect, "opacity", this);
+        unveil->setDuration(150);
+        unveil->setStartValue(1.0);
+        unveil->setEndValue(0.0);
+        unveil->setEasingCurve(QEasingCurve::InOutQuad);
+
+        connect(unveil, &QPropertyAnimation::finished, overlay, &QWidget::deleteLater);
+        unveil->start(QAbstractAnimation::DeleteWhenStopped);
+    });
+
+    fadeOut->start(QAbstractAnimation::DeleteWhenStopped);
+}
 void MainWindow::setupStyle() {
     this->setStyleSheet(R"(
         #mainContainer { 

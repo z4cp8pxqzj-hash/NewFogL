@@ -13,7 +13,12 @@
 #include <QDesktopServices>
 #include <QUrl>
 #include <QFileInfo>
+#include <QDir>
+#include <QTimer>
+#include <QPainter>
+#include <QSettings>
 #include <filesystem>
+#include <windows.h>
 
 #include "NFButton.h"
 #include "NFDialog.h"
@@ -23,13 +28,117 @@
 #include "resource/ResourceExtractor.h"
 #include "fs/FileUtil.h"
 
+// ---------------------------------------------------------------------------
+// SystemBar - 系统已用内存条（蓝色，右→左填充）
+// ---------------------------------------------------------------------------
+class SystemBar : public QWidget {
+public:
+    explicit SystemBar(QWidget* parent = nullptr) : QWidget(parent) {
+        setFixedHeight(18);
+    }
+
+    void setValues(long long usedMB, long long totalMB) {
+        usedMB_  = usedMB;
+        totalMB_ = totalMB;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+
+        int w = width();
+        int h = height();
+        if (totalMB_ <= 0) return;
+
+        double scale = (double)w / totalMB_;
+        int blueW = qBound(0, (int)(usedMB_ * scale), w);
+
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#2C74F1"));
+        if (blueW > 0)
+            p.drawRoundedRect(QRect(w - blueW, 0, blueW, h), 4, 4);
+
+        p.setPen(QColor("#333333"));
+        QFont f = p.font();
+        f.setPixelSize(10);
+        p.setFont(f);
+        p.drawText(rect(), Qt::AlignCenter,
+            QString("已用 %1 GB / 共 %2 GB")
+                .arg(usedMB_ / 1024.0, 0, 'f', 1)
+                .arg(totalMB_ / 1024.0, 0, 'f', 1));
+    }
+
+private:
+    long long usedMB_  = 0;
+    long long totalMB_ = 0;
+};
+
+// ---------------------------------------------------------------------------
+// AllocBar - MC 分配内存条（工业橙，左→右填充）
+// ---------------------------------------------------------------------------
+class AllocBar : public QWidget {
+public:
+    explicit AllocBar(QWidget* parent = nullptr) : QWidget(parent) {
+        setFixedHeight(22);
+    }
+
+    void setValues(long long allocMB, long long limitMB) {
+        allocMB_ = allocMB;
+        limitMB_ = limitMB;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+
+        int w = width();
+        int h = height();
+        if (limitMB_ <= 0) return;
+
+        double scale = (double)w / limitMB_;
+        int orangeW = qBound(0, (int)(allocMB_ * scale), w);
+
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#E87D0D"));
+        if (orangeW > 0)
+            p.drawRoundedRect(QRect(0, 0, orangeW, h), 4, 4);
+
+        p.setPen(QColor("#333333"));
+        QFont f = p.font();
+        f.setPixelSize(11);
+        p.setFont(f);
+        p.drawText(rect(), Qt::AlignCenter,
+            QString("分配 %1 GB / 可分配 %2 GB")
+                .arg(allocMB_ / 1024.0, 0, 'f', 1)
+                .arg(limitMB_ / 1024.0, 0, 'f', 1));
+    }
+
+private:
+    long long allocMB_ = 0;
+    long long limitMB_ = 0;
+};
+
 /**
- * InstanceSettingsPage.cpp - 实例设置页面实现
+ * InstanceSettingsPage.cpp - 实例设置页四大板块的实现
+ *
+ * 文档依据：UI设计文档 三 页面3
+ *
+ * 职责：
+ *   · setupUi：顶部返回栏 + 左侧导航 + 右侧 QStackedWidget 四个子页面
+ *   · createOverviewPage：版本名卡片 → 修改版本名 → 快捷方式 → 高级管理
+ *   · createSettingsPage：Java 选择 + 内存分配 + 自动进服 + JVM 参数
+ *   · loadSettings / saveSettings：按实例名持久化上次配置到 QSettings
+ *   · refreshBars：刷新系统已用内存、滑块可分配范围与分配条刻度
  *
  * @author NewFogL
  * @since 1.0.0
  */
 InstanceSettingsPage::InstanceSettingsPage(QWidget *parent) : QWidget(parent) {
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setupUi();
     setupStyle();
 }
@@ -39,6 +148,87 @@ void InstanceSettingsPage::setInstanceName(const QString& instanceName) {
     if (nameLabel_) {
         nameLabel_->setText(instanceName);
     }
+    loadSettings();
+}
+
+void InstanceSettingsPage::loadSettings() {
+    if (currentInstanceName_.isEmpty() || currentInstanceName_ == "未选择实例") return;
+
+    QSettings settings("NewFogL", "Launcher");
+    QString key = "instance/" + currentInstanceName_;
+
+    // 恢复 Java 版本
+    int javaVer = settings.value(key + "/javaVersion", 17).toInt();
+    if (javaCombo_) {
+        javaCombo_->blockSignals(true);
+        javaCombo_->setCurrentIndex(javaVer == 21 ? 1 : 0);
+        javaCombo_->blockSignals(false);
+    }
+
+    // 恢复分配模式（0=全局, 1=自动, 2=自定义）
+    int allocMode = settings.value(key + "/allocMode", 1).toInt();
+    if (rbGlobal_ && rbAuto_ && rbCustom_) {
+        if      (allocMode == 0) rbGlobal_->setChecked(true);
+        else if (allocMode == 2) rbCustom_->setChecked(true);
+        else                     rbAuto_->setChecked(true);
+    }
+
+    // 恢复分配值，吸附到整数 GB
+    int allocMB = settings.value(key + "/allocMB", 4096).toInt();
+    if (allocSlider_) {
+        int snapped = ((allocMB + 512) / 1024) * 1024;
+        allocSlider_->setValue(snapped);
+    }
+
+    refreshBars();
+}
+
+void InstanceSettingsPage::saveSettings() {
+    if (currentInstanceName_.isEmpty() || currentInstanceName_ == "未选择实例") return;
+
+    QSettings settings("NewFogL", "Launcher");
+    QString key = "instance/" + currentInstanceName_;
+
+    if (javaCombo_) {
+        int javaVer = javaCombo_->currentIndex() == 1 ? 21 : 17;
+        settings.setValue(key + "/javaVersion", javaVer);
+    }
+
+    int allocMode = 1;
+    if (rbGlobal_ && rbGlobal_->isChecked())      allocMode = 0;
+    else if (rbCustom_ && rbCustom_->isChecked()) allocMode = 2;
+    settings.setValue(key + "/allocMode", allocMode);
+
+    if (allocSlider_) {
+        settings.setValue(key + "/allocMB", allocSlider_->value());
+    }
+}
+
+void InstanceSettingsPage::refreshBars() {
+    if (!sysBar_ || !allocBar_ || !allocSlider_) return;
+
+    MEMORYSTATUSEX memStatus;
+    memStatus.dwLength = sizeof(memStatus);
+    if (!GlobalMemoryStatusEx(&memStatus)) return;
+
+    long long totalMB = memStatus.ullTotalPhys / (1024 * 1024);
+    long long usedMB  = (memStatus.ullTotalPhys - memStatus.ullAvailPhys)
+                        / (1024 * 1024);
+
+    long long limitMB = totalMB - usedMB;
+    if (limitMB < 1024) limitMB = 1024;
+
+    // 蓝条：系统已用
+    sysBar_->setValues(usedMB, totalMB);
+
+    // 滑块范围：跟随可分配上限
+    int maxGB = (int)(limitMB / 1024);
+    if (maxGB < 1) maxGB = 1;
+    allocSlider_->setRange(1024, maxGB * 1024);
+
+    // 橙条：跟随当前滑块值与可分配上限
+    long long allocMB = allocSlider_->value();
+    allocBar_->setValues(allocMB, limitMB);
 }
 
 void InstanceSettingsPage::setupUi() {
@@ -46,7 +236,6 @@ void InstanceSettingsPage::setupUi() {
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(0);
 
-    // ===== 顶部返回栏 =====
     auto *topBar = new QWidget(this);
     topBar->setObjectName("topBar");
     topBar->setFixedHeight(50);
@@ -67,12 +256,10 @@ void InstanceSettingsPage::setupUi() {
     topLayout->addStretch();
     mainLayout->addWidget(topBar);
 
-    // ===== 主体左右布局 =====
     auto *contentLayout = new QHBoxLayout();
     contentLayout->setContentsMargins(0, 0, 0, 0);
     contentLayout->setSpacing(0);
 
-    // --- 左侧导航 ---
     auto *navContainer = new QWidget(this);
     navContainer->setObjectName("navContainer");
     navContainer->setFixedWidth(220);
@@ -88,10 +275,10 @@ void InstanceSettingsPage::setupUi() {
     navList_->setCurrentRow(0);
     navLayout->addWidget(navList_);
 
-    // --- 右侧内容栈 ---
     pageStack_ = new QStackedWidget(this);
     pageStack_->setObjectName("pageStack");
-    
+    pageStack_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+
     pageStack_->addWidget(createOverviewPage());
     pageStack_->addWidget(createSettingsPage());
     pageStack_->addWidget(createPlaceholderPage("Mod 管理功能开发中..."));
@@ -109,14 +296,13 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
     auto *scrollArea = new QScrollArea();
     scrollArea->setWidgetResizable(true);
     scrollArea->setObjectName("scrollArea");
-    
+
     auto *content = new QWidget();
     content->setObjectName("scrollContent");
     auto *layout = new QVBoxLayout(content);
     layout->setContentsMargins(20, 20, 20, 20);
     layout->setSpacing(15);
 
-    // 1. 顶部概览卡片
     auto *card1 = new QWidget();
     card1->setObjectName("settingCard");
     auto *c1Layout = new QVBoxLayout(card1);
@@ -125,14 +311,13 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
     c1Layout->addWidget(nameLabel_);
     layout->addWidget(card1);
 
-    // 2. 个性化卡片
     auto *card2 = new QWidget();
     card2->setObjectName("settingCard");
     auto *c2Layout = new QVBoxLayout(card2);
     auto *title2 = new QLabel("个性化");
     title2->setObjectName("cardTitle");
     c2Layout->addWidget(title2);
-    
+
     auto *btnLayout = new QHBoxLayout();
     auto *btnRename = new NFButton("修改版本名");
     btnRename->setStyleType(NFButton::StyleType::Outline);
@@ -142,7 +327,6 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
     c2Layout->addLayout(btnLayout);
     layout->addWidget(card2);
 
-    // 修改版本名逻辑
     connect(btnRename, &NFButton::clicked, this, [this]() {
         NFDialog dlg("修改版本名", "请输入新的实例名称：", true, this);
         if (dlg.exec() == QDialog::Accepted) {
@@ -176,36 +360,35 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
 
                 NFDialog okDlg("成功", "实例名称已修改。", false, this);
                 okDlg.exec();
-            } catch (const std::exception& e) {
+            } catch (const std::exception&) {
                 NFDialog errDlg("错误", "重命名文件夹失败，请检查文件是否被占用。", false, this);
                 errDlg.exec();
             }
         }
     });
 
-    // 3. 快捷方式卡片
     auto *card3 = new QWidget();
     card3->setObjectName("settingCard");
     auto *c3Layout = new QVBoxLayout(card3);
     auto *title3 = new QLabel("快捷方式");
     title3->setObjectName("cardTitle");
     c3Layout->addWidget(title3);
-    
+
     auto *btnLayout3 = new QHBoxLayout();
     btnLayout3->setSpacing(15);
-    
+
     auto *btnVer = new NFButton("版本文件夹");
     btnVer->setStyleType(NFButton::StyleType::Outline);
     btnVer->setFixedHeight(32);
-    
+
     auto *btnSave = new NFButton("存档文件夹");
     btnSave->setStyleType(NFButton::StyleType::Outline);
     btnSave->setFixedHeight(32);
-    
+
     auto *btnScreen = new NFButton("截图文件夹");
     btnScreen->setStyleType(NFButton::StyleType::Outline);
     btnScreen->setFixedHeight(32);
-    
+
     btnLayout3->addWidget(btnVer);
     btnLayout3->addWidget(btnSave);
     btnLayout3->addWidget(btnScreen);
@@ -230,17 +413,16 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
         openFolder(NewFogL::PathResolver::getInstanceCacheDir(currentInstanceName_.toStdString()) + "\\screenshots");
     });
 
-    // 4. 高级管理卡片
     auto *card4 = new QWidget();
     card4->setObjectName("settingCard");
     auto *c4Layout = new QVBoxLayout(card4);
     auto *title4 = new QLabel("高级管理");
     title4->setObjectName("cardTitle");
     c4Layout->addWidget(title4);
-    
+
     auto *btnLayout4 = new QHBoxLayout();
     btnLayout4->setSpacing(15);
-    
+
     auto *btnExport = new NFButton("导出启动脚本");
     btnExport->setStyleType(NFButton::StyleType::Outline);
     btnExport->setFixedHeight(32);
@@ -278,7 +460,7 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
         NFDialog dlg("确认删除", "确定要彻底删除实例 [" + currentInstanceName_ + "] 吗？\n该操作不可恢复。", false, this);
         if (dlg.exec() == QDialog::Accepted) {
             NewFogL::InstanceManager::remove(currentInstanceName_.toStdString());
-            emit goBack(); 
+            emit goBack();
         }
     });
 
@@ -287,61 +469,198 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
     return scrollArea;
 }
 
-// ================== 设置页面 ==================
 QWidget* InstanceSettingsPage::createSettingsPage() {
     auto *scrollArea = new QScrollArea();
     scrollArea->setWidgetResizable(true);
-    
+
     auto *content = new QWidget();
     content->setObjectName("scrollContent");
     auto *layout = new QVBoxLayout(content);
     layout->setContentsMargins(20, 20, 20, 20);
     layout->setSpacing(15);
 
-    // 启动选项（这里已经彻底去掉了版本隔离和游戏窗口标题）
-    auto *card1 = new QWidget(); card1->setObjectName("settingCard");
+    // ---- 启动选项 ----
+    auto *card1 = new QWidget();
+    card1->setObjectName("settingCard");
     auto *c1 = new QVBoxLayout(card1);
     c1->addWidget(new QLabel("启动选项"));
     auto *form1 = new QGridLayout();
-    
+
     form1->addWidget(new QLabel("Java"), 0, 0);
-    auto *comboJava = new QComboBox(); comboJava->addItem("自动选择");
-    form1->addWidget(comboJava, 0, 1);
-    
+    javaCombo_ = new QComboBox();
+    javaCombo_->addItem("Java 17");
+    javaCombo_->addItem("Java 21");
+    form1->addWidget(javaCombo_, 0, 1);
+
+    auto *warn21 = new QLabel(
+        "Java 21 仅影响加载器运行，游戏仍使用 Java 17。\n"
+        "如启动后崩溃，通常是部分 Mod 的 jar 要求 Java 17，\n"
+        "与加载器本身无关。");
+    warn21->setWordWrap(true);
+    warn21->setStyleSheet(
+        "color: #E87D0D;"
+        "font-size: 12px;"
+        "background-color: #FFF8F0;"
+        "border: 1px solid #F0D0A0;"
+        "border-radius: 4px;"
+        "padding: 8px;");
+    warn21->hide();
+    c1->addWidget(warn21);
+
+    connect(javaCombo_, &QComboBox::currentTextChanged, this,
+        [this, warn21](const QString& text) {
+            warn21->setVisible(text.contains("21"));
+            saveSettings();
+        });
+
     c1->addLayout(form1);
     layout->addWidget(card1);
 
-    // 内存分配
-    auto *card2 = new QWidget(); card2->setObjectName("settingCard");
+    // ---- 内存分配 ----
+    auto *card2 = new QWidget();
+    card2->setObjectName("settingCard");
     auto *c2 = new QVBoxLayout(card2);
     c2->addWidget(new QLabel("内存分配"));
-    c2->addWidget(new QRadioButton("跟随全局设置"));
-    auto *rbAuto = new QRadioButton("自动配置");
-    rbAuto->setChecked(true);
-    c2->addWidget(rbAuto);
-    c2->addWidget(new QRadioButton("自定义"));
-    c2->addWidget(new QSlider(Qt::Horizontal));
+
+    sysBar_   = new SystemBar();
+    allocBar_ = new AllocBar();
+
+    allocSlider_ = new QSlider(Qt::Horizontal);
+    allocSlider_->setRange(1024, 32768);
+    allocSlider_->setSingleStep(1024);
+    allocSlider_->setPageStep(1024);
+    allocSlider_->setEnabled(false);
+
+    // 滑块值吸附到整数 GB
+    auto snapToGB = [](int mb) -> int {
+        return ((mb + 512) / 1024) * 1024;
+    };
+
+    // 拖动滑块时立即重画橙条（不经过定时器，保证跟手）
+    connect(allocSlider_, &QSlider::valueChanged, this,
+        [this, snapToGB]() {
+            int snapped = snapToGB(allocSlider_->value());
+            if (allocSlider_->value() != snapped) {
+                allocSlider_->setValue(snapped);
+                return;
+            }
+            refreshBars();
+        });
+
+    connect(allocSlider_, &QSlider::sliderReleased, this, [this]() {
+        saveSettings();
+    });
+
+    // 定时器只负责系统已用内存（蓝条）与滑块可分配范围
+    auto *memTimer = new QTimer(card2);
+    connect(memTimer, &QTimer::timeout, this, [this]() { refreshBars(); });
+    memTimer->start(1000);
+
+    c2->addWidget(sysBar_);
+    c2->addWidget(allocBar_);
+
+    rbGlobal_ = new QRadioButton("跟随全局设置");
+    rbAuto_   = new QRadioButton("自动配置");
+    rbAuto_->setChecked(true);
+    rbCustom_ = new QRadioButton("自定义");
+
+    // 自动分配逻辑（必须先于 connect 定义，否则编译器找不到标识符）
+    auto applyAutoMemory = [this]() {
+        int modCount = 0;
+        QString modsPath = QString::fromStdString(
+            NewFogL::PathResolver::getModsDir()) + "\\" +
+            currentInstanceName_ + "\\mods";
+        QDir modsDir(modsPath);
+        if (modsDir.exists()) {
+            auto jars = modsDir.entryInfoList(QStringList() << "*.jar",
+                QDir::Files | QDir::NoDotAndDotDot);
+            modCount = jars.size();
+        }
+
+        // 基础 1GB + 每个 Mod 80MB，向上取整到 GB
+        long long autoMB = ((1024 + modCount * 80 + 512) / 1024) * 1024;
+
+        MEMORYSTATUSEX memStatus;
+        memStatus.dwLength = sizeof(memStatus);
+        if (GlobalMemoryStatusEx(&memStatus)) {
+            long long totalMB = memStatus.ullTotalPhys / (1024 * 1024);
+            long long usedMB  = (memStatus.ullTotalPhys - memStatus.ullAvailPhys)
+                                / (1024 * 1024);
+            long long limitMB = totalMB - usedMB;
+
+            long long maxMB;
+            if      (totalMB >= 16384) maxMB = 12288;
+            else if (totalMB >= 8192)  maxMB = 6144;
+            else                        maxMB = 3072;
+
+            if (maxMB > limitMB) maxMB = limitMB;
+            if (autoMB  > maxMB) autoMB  = maxMB;
+        }
+
+        if (autoMB < 1024) autoMB = 1024;
+
+        allocSlider_->setValue((int)autoMB);
+        refreshBars();
+    };
+
+    connect(rbGlobal_, &QRadioButton::toggled, this,
+        [this](bool checked) {
+            if (checked) {
+                allocSlider_->setEnabled(false);
+                sysBar_->setValues(0, 1);
+                allocBar_->setValues(0, 1);
+                saveSettings();
+            }
+        });
+
+    connect(rbAuto_, &QRadioButton::toggled, this,
+        [this, applyAutoMemory](bool checked) {
+            if (checked) {
+                allocSlider_->setEnabled(false);
+                applyAutoMemory();
+                saveSettings();
+            }
+        });
+
+    connect(rbCustom_, &QRadioButton::toggled, this,
+        [this](bool checked) {
+            if (checked) allocSlider_->setEnabled(true);
+            if (checked) saveSettings();
+        });
+
+    c2->addWidget(rbGlobal_);
+    c2->addWidget(rbAuto_);
+    c2->addWidget(rbCustom_);
+    c2->addWidget(allocSlider_);
+
+    applyAutoMemory();
+    refreshBars();
+
     layout->addWidget(card2);
 
-    // 服务器（这里已经彻底去掉了登录方式）
-    auto *card3 = new QWidget(); card3->setObjectName("settingCard");
+    // ---- 服务器 ----
+    auto *card3 = new QWidget();
+    card3->setObjectName("settingCard");
     auto *c3 = new QVBoxLayout(card3);
     c3->addWidget(new QLabel("服务器"));
     auto *form3 = new QGridLayout();
-    
+
     form3->addWidget(new QLabel("自动进入服务器"), 0, 0);
     form3->addWidget(new QLineEdit(), 0, 1);
-    
+
     c3->addLayout(form3);
     layout->addWidget(card3);
 
-    // 高级选项
-    auto *card4 = new QWidget(); card4->setObjectName("settingCard");
+    // ---- 高级选项 ----
+    auto *card4 = new QWidget();
+    card4->setObjectName("settingCard");
     auto *c4 = new QVBoxLayout(card4);
     c4->addWidget(new QLabel("高级选项"));
     auto *form4 = new QGridLayout();
     form4->addWidget(new QLabel("Java 虚拟机参数"), 0, 0, Qt::AlignTop);
-    auto *txtJvm = new QTextEdit(); txtJvm->setPlaceholderText("跟随全局设置"); txtJvm->setFixedHeight(60);
+    auto *txtJvm = new QTextEdit();
+    txtJvm->setPlaceholderText("跟随全局设置");
+    txtJvm->setFixedHeight(60);
     form4->addWidget(txtJvm, 0, 1);
     form4->addWidget(new QLabel("游戏参数"), 1, 0);
     form4->addWidget(new QLineEdit(), 1, 1);
@@ -368,7 +687,7 @@ void InstanceSettingsPage::setupStyle() {
         InstanceSettingsPage { background-color: #F3F4F6; }
         #topBar { background-color: #FFFFFF; border-bottom: 1px solid #EAEAEA; }
         QLabel#titleLabel { color: #333333; font-size: 16px; font-weight: bold; }
-        
+
         #navContainer { background-color: #FFFFFF; border-right: 1px solid #EAEAEA; }
         QListWidget#navList {
             background: transparent; border: none; outline: none; font-size: 14px;
@@ -379,17 +698,17 @@ void InstanceSettingsPage::setupStyle() {
         QListWidget#navList::item:selected {
             background-color: #EBF2FF; color: #2C74F1; font-weight: bold;
         }
-        
+
         #pageStack { background: transparent; }
         QScrollArea { border: none; background: transparent; }
-        
+
         QWidget#settingCard {
             background-color: #FFFFFF;
             border: 1px solid #EAEAEA;
             border-radius: 8px;
             padding: 15px;
         }
-        
+
         QLabel#cardTitle {
             font-size: 14px;
             font-weight: bold;
@@ -397,7 +716,7 @@ void InstanceSettingsPage::setupStyle() {
         }
         QLabel { font-size: 13px; color: #333; }
         QLabel#boldText { font-size: 15px; font-weight: bold; }
-        
+
         QComboBox, QLineEdit, QTextEdit {
             background-color: #F8F9FA;
             border: 1px solid #D0D0D0;
@@ -410,7 +729,7 @@ void InstanceSettingsPage::setupStyle() {
             background-color: #FFFFFF;
         }
         QComboBox { padding-right: 20px; }
-        
+
         QCheckBox, QRadioButton { font-size: 13px; color: #333; spacing: 8px; }
     )");
 }

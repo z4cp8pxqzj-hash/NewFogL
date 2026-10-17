@@ -4,6 +4,8 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QStackedWidget>
+#include <QPropertyAnimation>
+#include <QGraphicsOpacityEffect>
 
 // 前置声明
 class Sidebar;
@@ -14,7 +16,7 @@ class InstanceSettingsPage;
 /**
  * MainWindow.h - 启动器主窗口
  *
- * 文档依据：11 UI设计文档 二、窗口结构
+ * 文档依据：UI设计文档 一 2
  *
  * 职责：
  *   · 组装自绘标题栏与左右分栏布局
@@ -60,11 +62,20 @@ private:
     /**
      * 处理从侧边栏发出的启动请求
      *
-     * 文档依据：04 号文档 13 节
+     * 文档依据：启动器开发文档 13 节
      *
      * @param instanceName 要启动的实例名称
      */
     void handleLaunch(const QString& instanceName);
+
+    /**
+     * 带动画效果的页面切换
+     *
+     * 先淡出当前页（150ms），切换 QStackedWidget，再淡入目标页（150ms）
+     *
+     * @param targetWidget 要切换到的目标页面指针
+     */
+    void animatePageSwitch(QWidget* targetWidget);
 
     QWidget *mainContainer_;
     QWidget *titleBar_;
