@@ -47,6 +47,15 @@ set(SOURCES
     src/resource/VersionChecker.cpp
     src/instance/InstanceConfig.h
     src/instance/InstanceConfig.cpp
+    src/instance/InstanceManager.h
+    src/instance/InstanceManager.cpp
+    src/instance/JunctionSync.h
+    src/instance/JunctionSync.cpp
+    src/pack/PackManifest.h
+    src/pack/ManifestValidator.h
+    src/pack/ManifestValidator.cpp
+    src/pack/PackExporter.h
+    src/pack/PackExporter.cpp
 )
 
 add_executable(NewFogL ${SOURCES})

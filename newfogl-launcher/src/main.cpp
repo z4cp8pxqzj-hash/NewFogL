@@ -19,6 +19,11 @@
 #include "guardian/CrashAnalyzer.h"
 #include "resource/VersionChecker.h"
 #include "instance/InstanceConfig.h"
+#include "instance/InstanceManager.h"
+#include "instance/JunctionSync.h"
+#include "pack/PackManifest.h"
+#include "pack/ManifestValidator.h"
+#include "pack/PackExporter.h"
 
 /**
  * main.cpp - 启动器入口
@@ -27,21 +32,13 @@
  *
  * 职责：
  *   · 程序入口
- *   · 当前阶段：验证 core + fs + process + guardian + ipc + resource + instance 层
+ *   · 当前阶段：验证 core + fs + process + guardian + ipc + resource + instance + pack 层
  *   · 后续阶段：扩展为完整的 13 阶段启动流程
  *
  * 不负责：
  *   · UI 交互（由 ui 层负责）
  *   · 加载器进程管理（由 process 层负责）
  *   · 实例管理（由 instance 层负责）
- *
- * 依赖：
- *   · PathResolver / Logger / Config
- *   · FileUtil / HardLink / FileLock / Junction
- *   · ProcessMonitor / ProcessLauncher / ProcessScanner
- *   · CrashDetector / CrashAnalyzer / StateParser / LogForwarder
- *   · VersionChecker / InstanceConfig
- *   · Constants / <windows.h>
  *
  * @author NewFogL
  * @since 1.0.0
@@ -956,6 +953,380 @@ namespace {
         return ok;
     }
 
+    /**
+     * 验证 InstanceManager 的增删改查
+     *
+     * 文档依据：04 号文档 12.2 节
+     *
+     * @return 全部通过返回 true
+     *
+     * 注意事项：
+     *   · 会真实操作 build\Release\ 下的 versions / NewFogL\instances 等目录
+     *   · 测试实例名前缀为 __smoke_test__，测完自动清理
+     */
+    bool verifyInstanceManager() {
+        using namespace NewFogL;
+
+        const std::string testName = "__smoke_test__";
+        bool ok = true;
+
+        // 先清理残留
+        InstanceManager::remove(testName);
+
+        // ---- 1. exists 在未创建时应为 false ----
+        if (InstanceManager::exists(testName)) {
+            Logger::instance().error("Launcher",
+                "InstanceManager 验证失败: 未创建的实例存在");
+            return false;
+        }
+
+        // ---- 2. 创建目录 ----
+        if (!InstanceManager::createInstanceDirectories(testName)) {
+            Logger::instance().error("Launcher",
+                "InstanceManager 验证失败: createInstanceDirectories 返回 false");
+            return false;
+        }
+        if (!FileUtil::isDirectory(
+                PathResolver::getInstanceDir(testName))) {
+            Logger::instance().error("Launcher",
+                "InstanceManager 验证失败: 目录未创建");
+            ok = false;
+        }
+
+        // ---- 3. 保存配置 ----
+        InstanceConfig cfg;
+        cfg.instanceName = testName;
+        cfg.loader = "fabric";
+        cfg.loaderVersion = "0.15.11";
+
+        if (!InstanceManager::save(cfg)) {
+            Logger::instance().error("Launcher",
+                "InstanceManager 验证失败: save 返回 false");
+            return false;
+        }
+
+        if (!InstanceManager::exists(testName)) {
+            Logger::instance().error("Launcher",
+                "InstanceManager 验证失败: save 后 exists 为 false");
+            ok = false;
+        }
+
+        // ---- 4. 读取配置 ----
+        InstanceConfig loaded = InstanceManager::load(testName);
+        if (loaded.instanceName != testName
+            || loaded.loader != "fabric"
+            || loaded.loaderVersion != "0.15.11") {
+            Logger::instance().error("Launcher",
+                "InstanceManager 验证失败: load 回配置不正确");
+            ok = false;
+        }
+
+        // ---- 5. loadAll 能扫描到 ----
+        {
+            bool found = false;
+            std::vector<InstanceConfig> all = InstanceManager::loadAll();
+            for (const auto& c : all) {
+                if (c.instanceName == testName) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                Logger::instance().error("Launcher",
+                    "InstanceManager 验证失败: loadAll 未扫描到测试实例");
+                ok = false;
+            }
+        }
+
+        // ---- 6. 删除实例 ----
+        if (!InstanceManager::remove(testName)) {
+            Logger::instance().error("Launcher",
+                "InstanceManager 验证失败: remove 返回 false");
+            ok = false;
+        }
+        if (InstanceManager::exists(testName)) {
+            Logger::instance().error("Launcher",
+                "InstanceManager 验证失败: remove 后 exists 仍为 true");
+            ok = false;
+        }
+        if (FileUtil::exists(
+                PathResolver::getInstanceDir(testName))) {
+            Logger::instance().error("Launcher",
+                "InstanceManager 验证失败: remove 后 versions 目录残留");
+            ok = false;
+        }
+
+        if (ok) {
+            Logger::instance().info("Launcher", "InstanceManager 验证通过");
+        }
+        return ok;
+    }
+
+    /**
+     * 验证 JunctionSync 的目录链接与数据迁移
+     *
+     * 文档依据：04 号文档 12.3 节
+     *
+     * @return 全部通过返回 true
+     *
+     * 注意事项：
+     *   · 测试实例名前缀为 __smoke_junc__，测完自动清理
+     *   · 验证了空目录建链、重复建链、普通目录迁移
+     */
+    bool verifyJunctionSync() {
+        using namespace NewFogL;
+
+        const std::string testName = "__smoke_junc__";
+        bool ok = true;
+
+        // 清理旧环境
+        InstanceManager::remove(testName);
+
+        // ---- 1. 准备实例环境 ----
+        InstanceManager::createInstanceDirectories(testName);
+        InstanceConfig cfg;
+        cfg.instanceName = testName;
+        InstanceManager::save(cfg);
+
+        // ---- 2. 首次同步：所有目录应为 Junction ----
+        if (!JunctionSync::syncAll(testName)) {
+            Logger::instance().error("Launcher",
+                "JunctionSync 验证失败: 首次 syncAll 失败");
+            InstanceManager::remove(testName);
+            return false;
+        }
+
+        std::string modsTarget = PathResolver::getInstanceDir(testName) + "\\mods";
+        std::string modsSource = PathResolver::getInstanceCacheDir(testName) + "\\mods";
+        if (!Junction::isJunctionPointingTo(modsTarget, modsSource)) {
+            Logger::instance().error("Launcher",
+                "JunctionSync 验证失败: mods 未正确链接");
+            ok = false;
+        }
+
+        // ---- 3. 重复同步：应安全跳过 ----
+        if (!JunctionSync::syncAll(testName)) {
+            Logger::instance().error("Launcher",
+                "JunctionSync 验证失败: 重复 syncAll 失败");
+            ok = false;
+        }
+
+        // ---- 4. 模拟旧数据迁移 ----
+        // 先删掉现有的 junction，模拟游戏生成了一个真实的 config 目录
+        std::string configTarget = PathResolver::getInstanceDir(testName) + "\\config";
+        RemoveDirectoryA(configTarget.c_str());
+        FileUtil::createDirectories(configTarget);
+        FileUtil::writeFile(configTarget + "\\old.txt", "legacy data");
+
+        // 再次同步，应该会触发迁移
+        if (!JunctionSync::syncAll(testName)) {
+            Logger::instance().error("Launcher",
+                "JunctionSync 验证失败: 迁移旧数据失败");
+            ok = false;
+        }
+
+        // 验证旧文件被迁到了 cache 里
+        std::string configSource = PathResolver::getInstanceCacheDir(testName) + "\\config";
+        if (!FileUtil::exists(configSource + "\\old.txt")) {
+            Logger::instance().error("Launcher",
+                "JunctionSync 验证失败: 旧文件未迁移");
+            ok = false;
+        }
+        // 验证 config 现在变成了 Junction
+        if (!Junction::isJunctionPointingTo(configTarget, configSource)) {
+            Logger::instance().error("Launcher",
+                "JunctionSync 验证失败: 迁移后未正确建链");
+            ok = false;
+        }
+
+        // 清理
+        InstanceManager::remove(testName);
+
+        if (ok) {
+            Logger::instance().info("Launcher", "JunctionSync 验证通过");
+        }
+        return ok;
+    }
+
+    /**
+     * 验证 PackManifest 的默认值与字段组装
+     *
+     * 文档依据：04 号文档 9.1 节
+     *
+     * @return 全部通过返回 true
+     */
+    bool verifyPackManifest() {
+        using namespace NewFogL;
+
+        bool ok = true;
+
+        // ---- 1. 默认值检查 ----
+        PackManifest m;
+        if (m.formatVersion != 1
+            || m.javaVersion != 17
+            || m.modCount != 0
+            || m.includes.saves != false
+            || m.includes.skins != false) {
+            Logger::instance().error("Launcher",
+                "PackManifest 验证失败: 默认值不正确");
+            ok = false;
+        }
+
+        // ---- 2. 字段组装 ----
+        m.packName = "测试包";
+        m.packVersion = "1.0.0";
+        m.loader = "forge";
+        m.includes.saves = true;
+
+        ModEntry e1;
+        e1.file = "mods/F001_jei.jar";
+        e1.modId = "jei";
+        e1.version = "15.2.0";
+        m.mods.push_back(e1);
+        m.modCount = static_cast<int>(m.mods.size());
+
+        if (m.packName != "测试包"
+            || m.modCount != 1
+            || m.mods[0].modId != "jei"
+            || m.includes.saves != true) {
+            Logger::instance().error("Launcher",
+                "PackManifest 验证失败: 字段组装不正确");
+            ok = false;
+        }
+
+        if (ok) {
+            Logger::instance().info("Launcher", "PackManifest 验证通过");
+        }
+        return ok;
+    }
+        /**
+     * 验证 ManifestValidator 的字段拦截
+     *
+     * 文档依据：04 号文档 9.2 节
+     *
+     * @return 全部通过返回 true
+     */
+    bool verifyManifestValidator() {
+        using namespace NewFogL;
+
+        bool ok = true;
+        std::string err;
+
+        // 准备一个合法的基础包
+        PackManifest base;
+        base.formatVersion = 1;
+        base.gameVersion = "1.20.1";
+        base.loader = "forge";
+        base.modCount = 0;
+
+        // ---- 1. 合法包应通过 ----
+        if (!ManifestValidator::validate(base, err)) {
+            Logger::instance().error("Launcher",
+                "ManifestValidator 验证失败: 合法包被拦截 (" + err + ")");
+            ok = false;
+        }
+
+        // ---- 2. formatVersion 错误 ----
+        PackManifest m2 = base;
+        m2.formatVersion = 2;
+        if (ManifestValidator::validate(m2, err)) {
+            Logger::instance().error("Launcher",
+                "ManifestValidator 验证失败: 版本过新未被拦截");
+            ok = false;
+        }
+
+        // ---- 3. gameVersion 错误 ----
+        PackManifest m3 = base;
+        m3.gameVersion = "1.12.2";
+        if (ManifestValidator::validate(m3, err)) {
+            Logger::instance().error("Launcher",
+                "ManifestValidator 验证失败: 游戏版本错误未被拦截");
+            ok = false;
+        }
+
+        // ---- 4. loader 错误 ----
+        PackManifest m4 = base;
+        m4.loader = "quilt";
+        if (ManifestValidator::validate(m4, err)) {
+            Logger::instance().error("Launcher",
+                "ManifestValidator 验证失败: 未知加载器未被拦截");
+            ok = false;
+        }
+
+        // ---- 5. 模组数量不匹配 ----
+        PackManifest m5 = base;
+        m5.modCount = 5; // mods 列表还是空的
+        if (ManifestValidator::validate(m5, err)) {
+            Logger::instance().error("Launcher",
+                "ManifestValidator 验证失败: 数量不匹配未被拦截");
+            ok = false;
+        }
+
+        if (ok) {
+            Logger::instance().info("Launcher", "ManifestValidator 验证通过");
+        }
+        return ok;
+    }
+    /**
+     * 验证 PackExporter 的打包流程
+     *
+     * 文档依据：04 号文档 9.3 节
+     *
+     * @param logsDir 沙盒目录
+     * @return 全部通过返回 true
+     */
+    bool verifyPackExporter(const std::string& logsDir) {
+        using namespace NewFogL;
+
+        const std::string testName = "__smoke_export__";
+        std::string nfpPath = logsDir + "\\test_export.nfp";
+        bool ok = true;
+
+        // 准备环境
+        InstanceManager::remove(testName);
+        InstanceManager::createInstanceDirectories(testName);
+        InstanceConfig cfg;
+        cfg.instanceName = testName;
+        cfg.loader = "fabric";
+        InstanceManager::save(cfg);
+
+        // 在 cache 下假装有一个 mods-deployed
+        std::string modsDeployed = PathResolver::getInstanceCacheDir(testName) + "\\mods-deployed";
+        FileUtil::createDirectories(modsDeployed);
+        FileUtil::writeFile(modsDeployed + "\\dummy.jar", "fake jar content");
+
+        // 设置导出选项
+        ExportOptions opt;
+        opt.packName = "冒烟测试包";
+        opt.packVersion = "1.0.0";
+        opt.author = "NewFogL";
+
+        // 执行导出
+        ExportResult res = PackExporter::exportPack(
+            testName, nfpPath, opt, nullptr);
+
+        if (!res.success) {
+            Logger::instance().error("Launcher",
+                "PackExporter 验证失败: " + res.errorMsg);
+            ok = false;
+        } else {
+            if (!FileUtil::exists(nfpPath) || res.fileSize == 0) {
+                Logger::instance().error("Launcher",
+                    "PackExporter 验证失败: .nfp 文件未生成或为空");
+                ok = false;
+            }
+        }
+
+        // 清理
+        FileUtil::deleteFile(nfpPath);
+        InstanceManager::remove(testName);
+
+        if (ok) {
+            Logger::instance().info("Launcher", "PackExporter 验证通过");
+        }
+        return ok;
+    }
+
 }
 
 /**
@@ -1070,6 +1441,34 @@ int main() {
         std::cout << "InstanceConfig 验证: 通过" << std::endl;
     } else {
         std::cout << "InstanceConfig 验证: 失败（详见日志）" << std::endl;
+    }
+
+    if (verifyInstanceManager()) {
+        std::cout << "InstanceManager 验证: 通过" << std::endl;
+    } else {
+        std::cout << "InstanceManager 验证: 失败（详见日志）" << std::endl;
+    }
+
+    if (verifyJunctionSync()) {
+        std::cout << "JunctionSync 验证: 通过" << std::endl;
+    } else {
+        std::cout << "JunctionSync 验证: 失败（详见日志）" << std::endl;
+    }
+
+    if (verifyPackManifest()) {
+        std::cout << "PackManifest 验证: 通过" << std::endl;
+    } else {
+        std::cout << "PackManifest 验证: 失败（详见日志）" << std::endl;
+    }
+        if (verifyManifestValidator()) {
+        std::cout << "ManifestValidator 验证: 通过" << std::endl;
+    } else {
+        std::cout << "ManifestValidator 验证: 失败（详见日志）" << std::endl;
+    }
+        if (verifyPackExporter(logsDir)) {
+        std::cout << "PackExporter 验证: 通过" << std::endl;
+    } else {
+        std::cout << "PackExporter 验证: 失败（详见日志）" << std::endl;
     }
 
     Logger::instance().close();

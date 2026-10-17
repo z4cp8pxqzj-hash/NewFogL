@@ -1,0 +1,135 @@
+#include "instance/JunctionSync.h"
+
+#include <windows.h>
+
+#include "core/Logger.h"
+#include "core/PathResolver.h"
+#include "fs/FileUtil.h"
+#include "fs/Junction.h"
+
+/**
+ * JunctionSync.cpp - 实例目录 Junction 同步实现
+ *
+ * 文档依据：04 号文档（启动器开发文档）12.3 节
+ *
+ * 职责：
+ *   · 遍历标准目录，建立 Junction
+ *   · 迁移旧数据，处理错误指向
+ *
+ * 依赖：
+ *   · JunctionSync.h
+ *   · PathResolver / FileUtil / Junction / Logger
+ *
+ * @author NewFogL
+ * @since 1.0.0
+ */
+
+namespace NewFogL {
+
+    namespace {
+        constexpr const char* kLogModule = "Instance";
+    }
+
+    // 文档依据：01 架构文档 1.1 节
+    const std::vector<std::string> JunctionSync::STANDARD_DIRS = {
+        "mods",
+        "config",
+        "defaultconfigs",
+        "saves",
+        "resourcepacks",
+        "shaderpacks",
+        "screenshots",
+        "logs",
+        "crash-reports",
+        "journeymap",
+        "xaero",
+        "iris",
+        "sodium"
+    };
+
+    bool JunctionSync::syncAll(const std::string& instanceName) {
+        if (instanceName.empty()) {
+            Logger::instance().error(kLogModule,
+                "JunctionSync 实例名为空");
+            return false;
+        }
+
+        bool ok = true;
+        for (const auto& dirName : STANDARD_DIRS) {
+            if (!syncDirectory(instanceName, dirName)) {
+                ok = false;
+            }
+        }
+
+        if (ok) {
+            Logger::instance().info(kLogModule,
+                "实例 Junction 同步完成: " + instanceName);
+        } else {
+            Logger::instance().warn(kLogModule,
+                "实例 Junction 同步部分失败: " + instanceName);
+        }
+        return ok;
+    }
+
+    bool JunctionSync::syncDirectory(const std::string& instanceName,
+                                     const std::string& dirName) {
+        // 真实存放地（源）：NewFogL\cache\{name}\{dir}
+        std::string sourceDir = PathResolver::getInstanceCacheDir(instanceName)
+                              + "\\" + dirName;
+
+        // 游戏读取地（目标）：versions\{name}\{dir}
+        std::string targetDir = PathResolver::getInstanceDir(instanceName)
+                              + "\\" + dirName;
+
+        // ---- 1. 确保源目录存在 ----
+        if (!FileUtil::createDirectories(sourceDir)) {
+            Logger::instance().error(kLogModule,
+                "创建源目录失败: " + sourceDir);
+            return false;
+        }
+
+        // ---- 2. 检查目标目录状态 ----
+        if (FileUtil::exists(targetDir)) {
+            if (Junction::isJunction(targetDir)) {
+                // 已经是个传送门
+                if (Junction::isJunctionPointingTo(targetDir, sourceDir)) {
+                    // 指向正确，跳过
+                    return true;
+                } else {
+                    // 指向错误，拆了重建
+                    Logger::instance().debug(kLogModule,
+                        "Junction 指向错误，正在重建: " + targetDir);
+                    RemoveDirectoryA(targetDir.c_str());
+                }
+            } else if (FileUtil::isDirectory(targetDir)) {
+                // 是个真实的普通目录（包含老数据）
+                Logger::instance().info(kLogModule,
+                    "检测到普通目录，正在迁移数据: " + targetDir);
+
+                // 把旧目录里的东西复制到源目录
+                if (!FileUtil::copyDirectory(targetDir, sourceDir)) {
+                    Logger::instance().error(kLogModule,
+                        "数据迁移失败，跳过此目录: " + targetDir);
+                    return false;
+                }
+
+                // 删掉旧目录
+                if (!FileUtil::deleteDirectory(targetDir)) {
+                    Logger::instance().error(kLogModule,
+                        "清理旧目录失败: " + targetDir);
+                    return false;
+                }
+            }
+        }
+
+        // ---- 3. 创建 Junction ----
+        if (!Junction::createJunction(targetDir, sourceDir)) {
+            Logger::instance().error(kLogModule,
+                "创建 Junction 失败: " + targetDir);
+            return false;
+        }
+
+        return true;
+    }
+
+}
