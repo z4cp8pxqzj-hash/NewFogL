@@ -68,4 +68,5 @@ NewFogL\
 ├── test.bat                 Java 加载器编译 + 运行
 ├── buildNewFogL.bat         C++ 启动器编译
 ├── testNewFogL.bat          C++ 启动器编译 + 运行
+├── run.bat                     带菜单的 测启动流程
 └── 目录说明.txt             本文件
