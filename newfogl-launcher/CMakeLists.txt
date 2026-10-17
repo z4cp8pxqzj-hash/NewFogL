@@ -58,6 +58,8 @@ set(SOURCES
     src/pack/PackExporter.cpp
     src/pack/PackImporter.h
     src/pack/PackImporter.cpp
+    src/ipc/RulesParser.h
+    src/ipc/RulesParser.cpp
 )
 
 add_executable(NewFogL ${SOURCES})

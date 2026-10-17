@@ -25,6 +25,7 @@
 #include "pack/ManifestValidator.h"
 #include "pack/PackExporter.h"
 #include "pack/PackImporter.h"
+#include "ipc/RulesParser.h"
 
 /**
  * main.cpp - 启动器入口
@@ -1393,6 +1394,90 @@ namespace {
         }
         return ok;
     }
+        /**
+     * 验证 RulesParser 的解析与字段提取
+     *
+     * 文档依据：02 号接口文档 5.1 ~ 5.4 节
+     *
+     * @param logsDir 沙盒目录
+     * @return 全部通过返回 true
+     */
+    bool verifyRulesParser(const std::string& logsDir) {
+        using namespace NewFogL;
+
+        bool ok = true;
+        std::string path = logsDir + "\\rules-smoke.json";
+
+        // 1. 构造一份合法的 JSON
+        std::string validJson = R"({
+            "instanceName": "测试实例",
+            "gameVersion": "1.20.1",
+            "loader": "forge",
+            "loaderVersion": "47.4.26",
+            "javaVersion": 17,
+            "javaPath": "runtime\\jre-17\\bin\\java.exe",
+            "scriptPath": "NewFogL\\scripts\\测试实例.bat",
+            "sandboxes": [ {}, {} ],
+            "loadOrder": [ "F-001", "B-002" ],
+            "cycleGroups": []
+        })";
+        FileUtil::writeFile(path, validJson);
+
+        LoadRules rules;
+        if (!RulesParser::load(path, rules)) {
+            Logger::instance().error("Launcher",
+                "RulesParser 验证失败: 合法 JSON 解析失败");
+            ok = false;
+        } else {
+            if (rules.instanceName != "测试实例"
+                || rules.scriptPath != "NewFogL\\scripts\\测试实例.bat"
+                || rules.sandboxCount != 2
+                || rules.loadOrderCount != 2) {
+                Logger::instance().error("Launcher",
+                    "RulesParser 验证失败: 字段提取不正确");
+                ok = false;
+            }
+        }
+
+        // 2. 构造缺少 scriptPath 的 JSON
+        std::string missingScript = R"({
+            "gameVersion": "1.20.1",
+            "instanceName": "无脚本"
+        })";
+        FileUtil::writeFile(path, missingScript);
+        if (RulesParser::load(path, rules)) {
+            Logger::instance().error("Launcher",
+                "RulesParser 验证失败: 缺 scriptPath 未被拦截");
+            ok = false;
+        }
+
+        // 3. 构造版本错误的 JSON
+        std::string wrongVer = R"({
+            "gameVersion": "1.12.2",
+            "scriptPath": "x.bat"
+        })";
+        FileUtil::writeFile(path, wrongVer);
+        if (RulesParser::load(path, rules)) {
+            Logger::instance().error("Launcher",
+                "RulesParser 验证失败: 版本错误未被拦截");
+            ok = false;
+        }
+
+        // 4. 构造损坏的 JSON
+        FileUtil::writeFile(path, "{ not valid json ");
+        if (RulesParser::load(path, rules)) {
+            Logger::instance().error("Launcher",
+                "RulesParser 验证失败: 损坏 JSON 未被拦截");
+            ok = false;
+        }
+
+        FileUtil::deleteFile(path);
+
+        if (ok) {
+            Logger::instance().info("Launcher", "RulesParser 验证通过");
+        }
+        return ok;
+    }
 }
 
 /**
@@ -1540,6 +1625,11 @@ int main() {
         std::cout << "PackImporter 验证: 通过" << std::endl;
     } else {
         std::cout << "PackImporter 验证: 失败（详见日志）" << std::endl;
+    }
+        if (verifyRulesParser(logsDir)) {
+        std::cout << "RulesParser 验证: 通过" << std::endl;
+    } else {
+        std::cout << "RulesParser 验证: 失败（详见日志）" << std::endl;
     }
 
     Logger::instance().close();
