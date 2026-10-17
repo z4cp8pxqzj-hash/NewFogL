@@ -12,7 +12,7 @@
  *
  * 职责：
  *   · 抛弃系统 QSS，完全通过 QPainter 绘制背景、边框与文字
- *   · 手写处理 Hover 和 Pressed 状态
+ *   · 支持普通、主色、危险、描边等样式
  *
  * @author NewFogL
  * @since 1.0.0
@@ -22,45 +22,23 @@ class NFButton : public QWidget {
 
 public:
     /**
-     * 构造函数
-     *
-     * @param text 按钮文字
-     * @param parent 父窗口指针
+     * 按钮样式枚举
      */
+    enum class StyleType {
+        Primary,  // 主色（蓝底白字）
+        Normal,   // 普通（透明背景）
+        Outline,  // 描边（白底黑框黑字）
+        Danger    // 危险（白底红框红字）
+    };
+
     explicit NFButton(const QString& text, QWidget *parent = nullptr);
 
-    /**
-     * 设置按钮字体大小
-     *
-     * @param size 像素大小
-     */
     void setFontSize(int size);
-
-    /**
-     * 设置按钮固定高度
-     *
-     * @param h 高度
-     */
     void setFixedHeight(int h);
-
-    /**
-     * 设置按钮是否为圆角样式
-     *
-     * @param radius 圆角半径
-     */
     void setBorderRadius(int radius);
-
-    /**
-     * 设置是否为主要按钮（影响默认配色）
-     *
-     * @param isPrimary 是否主要按钮
-     */
-    void setPrimary(bool isPrimary);
+    void setStyleType(StyleType type);
 
 signals:
-    /**
-     * 点击信号
-     */
     void clicked();
 
 protected:
@@ -74,7 +52,7 @@ private:
     QString text_;
     int fontSize_ = 13;
     int borderRadius_ = 4;
-    bool isPrimary_ = false;
+    StyleType styleType_ = StyleType::Normal;
     
     bool isHovered_ = false;
     bool isPressed_ = false;

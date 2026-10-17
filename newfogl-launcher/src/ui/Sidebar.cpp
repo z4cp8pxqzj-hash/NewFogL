@@ -1,61 +1,63 @@
 #include "Sidebar.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
-#include <QFontMetrics>
 #include "instance/InstanceManager.h"
 #include "NFSwitch.h"
+#include <QSettings> // 新增：用于保存 UI 状态
 
 /**
  * Sidebar.cpp - 启动器左侧边栏实现
+ *
+ * @author NewFogL
+ * @since 1.0.0
  */
 Sidebar::Sidebar(QWidget *parent) : QWidget(parent) {
     setAttribute(Qt::WA_StyledBackground, true);
     setupUi();
     setupStyle();
     
-    // 加载实例列表
     auto instances = NewFogL::InstanceManager::loadAll();
     for (const auto& inst : instances) {
         if (inst.instanceName.find("__smoke") != std::string::npos) continue;
         comboInstances_->addItem(QString::fromStdString(inst.instanceName));
     }
-    if (comboInstances_->count() == 0) {
-        comboInstances_->addItem("__smoke_test__");
-    }
     
-    // 初始化当前实例名
-    if (comboInstances_->count() > 0) {
-        setCurrentInstance(comboInstances_->itemText(0));
-    }
+    updateButtonTexts();
 }
 
 void Sidebar::setCurrentInstance(const QString& instanceName) {
     currentInstanceName_ = instanceName;
     
-    // 同步更新隐藏下拉框的值
-    int idx = comboInstances_->findText(instanceName);
-    if (idx >= 0) {
-        comboInstances_->setCurrentIndex(idx);
+    if (!instanceName.isEmpty()) {
+        int idx = comboInstances_->findText(instanceName);
+        if (idx >= 0) {
+            comboInstances_->setCurrentIndex(idx);
+        } else {
+            comboInstances_->addItem(instanceName);
+            comboInstances_->setCurrentIndex(comboInstances_->count() - 1);
+        }
+        
+        // 【核心新增】使用 QSettings 记录当前选中的实例
+        QSettings settings("NewFogL", "Launcher");
+        settings.setValue("lastInstance", instanceName);
+        
     } else {
-        comboInstances_->addItem(instanceName);
-        comboInstances_->setCurrentIndex(comboInstances_->count() - 1);
+        comboInstances_->setCurrentIndex(-1);
     }
     
     updateButtonTexts();
 }
 
 void Sidebar::updateButtonTexts() {
-    QString displayName = currentInstanceName_;
-    if (displayName.isEmpty()) displayName = "未选择";
-
-    // 为了防止文字太长撑破按钮，利用 QFontMetrics 截断文字
-    QFontMetrics metrics(btnLaunch_->font());
-    int maxTextWidth = btnLaunch_->width() - 30; // 减去 padding
-    if (maxTextWidth <= 0) maxTextWidth = 150; // 初始兜底
-
-    QString elidedName = metrics.elidedText(displayName, Qt::ElideRight, maxTextWidth);
-
-    btnLaunch_->setText("启动 " + elidedName);
+    if (currentInstanceName_.isEmpty()) {
+        btnLaunch_->setText("请选择实例");
+        btnLaunch_->setEnabled(false);
+        btnSetVer_->setEnabled(false);
+    } else {
+        btnLaunch_->setText("启动 " + currentInstanceName_);
+        btnLaunch_->setEnabled(true);
+        btnSetVer_->setEnabled(true);
+    }
     btnSetVer_->setText("实例设置");
 }
 
@@ -64,7 +66,7 @@ void Sidebar::setupUi() {
     layout->setContentsMargins(20, 20, 20, 20);
     layout->setSpacing(20);
 
-    // ===== 1. 登录切换区 =====
+    // 1. 登录切换区
     auto *loginLayout = new QHBoxLayout();
     loginLayout->addStretch(); 
 
@@ -103,7 +105,7 @@ void Sidebar::setupUi() {
         updateLoginStyle(on);
     });
 
-    // ===== 2. 玩家信息区 =====
+    // 2. 玩家信息区
     auto *nameLayout = new QVBoxLayout();
     userNameLabel_ = new QLabel("正版玩家", this); 
     userNameLabel_->setAlignment(Qt::AlignCenter);
@@ -116,14 +118,14 @@ void Sidebar::setupUi() {
 
     updateLoginStyle(true);
 
-    // ===== 3. 底部按钮区 =====
+    // 3. 底部按钮区
     auto *bottomLayout = new QVBoxLayout();
     bottomLayout->setSpacing(12);
 
     comboInstances_ = new QComboBox(this);
     comboInstances_->hide(); 
 
-    btnLaunch_ = new QPushButton("启动 未选择", this);
+    btnLaunch_ = new QPushButton("请选择实例", this);
     auto *btnSelectVer = new QPushButton("实例选择", this); 
     btnSetVer_ = new QPushButton("实例设置", this);
     
@@ -139,9 +141,10 @@ void Sidebar::setupUi() {
         emit openInstanceSelect();
     });
     
-    // 点击实例设置，发出信号
     connect(btnSetVer_, &QPushButton::clicked, this, [this]() {
-        emit openInstanceSettings(currentInstanceName_);
+        if (!currentInstanceName_.isEmpty()) {
+            emit openInstanceSettings(currentInstanceName_);
+        }
     });
 
     bottomLayout->addWidget(comboInstances_);
@@ -151,7 +154,9 @@ void Sidebar::setupUi() {
     layout->addLayout(bottomLayout);
 
     connect(btnLaunch_, &QPushButton::clicked, this, [this]() {
-        emit launchRequested(currentInstanceName_);
+        if (!currentInstanceName_.isEmpty()) {
+            emit launchRequested(currentInstanceName_);
+        }
     });
 }
 
@@ -167,30 +172,43 @@ void Sidebar::setupStyle() {
             font-size: 16px;
             font-weight: bold;
         }
+        
         QPushButton#btnLaunch {
-            background-color: #2C74F1; /* 变成主色，更显眼 */
+            background-color: #2C74F1;
             color: #FFFFFF;
             border: none;
             border-radius: 8px;
             font-size: 14px;
             font-weight: bold;
-            text-align: left;
-            padding-left: 15px;
+            text-align: center; 
         }
         QPushButton#btnLaunch:hover {
             background-color: #3B82F6;
         }
+        QPushButton#btnLaunch:pressed {
+            background-color: #1D5EC4;
+        }
+        QPushButton#btnLaunch:disabled {
+            background-color: #F0F0F0;
+            color: #A0A0A0;
+            border: 1px solid #E0E0E0;
+        }
+        
         QPushButton#btnSub {
             background-color: #FFFFFF;
             color: #333333;
             border: 1px solid #D0D0D0;
             border-radius: 8px;
             font-size: 13px;
-            text-align: left;
-            padding-left: 15px;
+            text-align: center; 
         }
         QPushButton#btnSub:hover {
             background-color: #F5F5F5;
+        }
+        QPushButton#btnSub:disabled {
+            background-color: #F9F9F9;
+            color: #C0C0C0;
+            border: 1px solid #E5E5E5;
         }
     )");
 }

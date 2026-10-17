@@ -9,14 +9,14 @@ class NFButton;
 class NFListWidget;
 
 /**
- * VersionSelectPage.h - 版本选择页面（全自绘）
+ * VersionSelectPage.h - 版本选择页面
  *
  * 文档依据：PCL2 版本选择页面布局、UI 高度自定义规范
  *
  * 职责：
- *   · 左侧 1/3 显示文件夹列表
- *   · 右侧 2/3 显示实例列表，顶部带新建和删除实例按钮
- *   · 选中实例时发出信号，供外部同步状态
+ *   · 左侧展示真实的 .minecraft 目录列表
+ *   · 右侧自动扫描并展示选中目录下 versions 文件夹内的真实游戏版本
+ *   · 支持直接打开当前选中的文件夹目录
  *
  * @author NewFogL
  * @since 1.0.0
@@ -26,20 +26,16 @@ class VersionSelectPage : public QWidget {
 
 public:
     explicit VersionSelectPage(QWidget *parent = nullptr);
+    void reload();
 
 signals:
     void goBack();
-    
-    /**
-     * 当用户选中了某个实例时触发
-     *
-     * @param instanceName 选中的实例名
-     */
     void instanceSelected(const QString& instanceName);
 
 private:
     void setupUi();
     void setupStyle();
+    void loadInstancesFromFolder(const QString& folderPath);
 
     QSplitter *splitter_;
     NFListWidget *folderList_;
@@ -47,8 +43,9 @@ private:
     
     NFButton *btnAddFolder_;
     NFButton *btnImport_;
+    NFButton *btnOpenFolder_; // 新增：打开文件夹按钮
     NFButton *btnNewInstance_;
     NFButton *btnDeleteInstance_; 
     
-    QPropertyAnimation *bounceAnim_; 
+    QString currentFolderPath_; // 记录当前正在查看的文件夹路径
 };

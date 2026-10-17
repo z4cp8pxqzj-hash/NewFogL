@@ -18,10 +18,9 @@ NFDialog::NFDialog(const QString& title, const QString& message, bool isInput, Q
     // 1. 无边框、半透明底
     setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
     setAttribute(Qt::WA_TranslucentBackground);
-    setFixedWidth(380); // 稍微加宽一点，避免中文换行太频繁
+    setFixedWidth(380);
 
     auto *layout = new QVBoxLayout(this);
-    // 【核心修复】顶部留出 52px 空间给自绘的标题，避免文字重叠
     layout->setContentsMargins(24, 52, 24, 20); 
     layout->setSpacing(15);
 
@@ -51,13 +50,14 @@ NFDialog::NFDialog(const QString& title, const QString& message, bool isInput, Q
     
     // 取消按钮
     auto *btnCancel = new NFButton("取消", this);
+    btnCancel->setStyleType(NFButton::StyleType::Outline); // 使用描边样式
     btnCancel->setFixedSize(75, 32);
     connect(btnCancel, &NFButton::clicked, this, &QDialog::reject);
 
     // 确定按钮（主色调）
     auto *btnOk = new NFButton("确定", this);
+    btnOk->setStyleType(NFButton::StyleType::Primary); // 使用主色样式
     btnOk->setFixedSize(75, 32);
-    btnOk->setPrimary(true);
     connect(btnOk, &NFButton::clicked, this, &QDialog::accept);
 
     btnLayout->addWidget(btnCancel);
@@ -99,13 +99,12 @@ void NFDialog::paintEvent(QPaintEvent *event) {
     painter.drawRoundedRect(rect, 8, 8);
 
     // 绘制顶部标题
-    painter.setPen(QColor("#1A1A1A")); // 标题稍微深一点
+    painter.setPen(QColor("#1A1A1A"));
     QFont font = painter.font();
     font.setPixelSize(16);
     font.setBold(true);
     painter.setFont(font);
     
-    // 标题画在 y=20，高度 30 的区域内
     painter.drawText(QRect(24, 20, width() - 48, 30), Qt::AlignLeft | Qt::AlignVCenter, title_);
 }
 

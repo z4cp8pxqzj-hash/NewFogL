@@ -1,199 +1,212 @@
-#include "InstanceSelectPage.h"
+#include "InstanceSettingsPage.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
-#include <QListWidget>
-#include "instance/InstanceManager.h"
+#include <QLabel>
+#include <QScrollArea>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QTextEdit>
+#include <QCheckBox>
+#include <QRadioButton>
+#include <QSlider>
+#include <QGridLayout>
+#include <QDesktopServices>
+#include <QUrl>
+#include <QFileInfo>
+#include <filesystem>
+
+#include "NFButton.h"
+#include "NFDialog.h"
 #include "core/PathResolver.h"
+#include "core/Logger.h"
+#include "instance/InstanceManager.h"
+#include "resource/ResourceExtractor.h"
+#include "fs/FileUtil.h"
 
 /**
- * InstanceSelectPage.cpp - 版本选择页面实现
+ * InstanceSettingsPage.cpp - 实例设置页面实现
  *
- * 文档依据：11 UI设计文档 四、左栏
+ * @author NewFogL
+ * @since 1.0.0
  */
-InstanceSelectPage::InstanceSelectPage(QWidget *parent) : QWidget(parent) {
+InstanceSettingsPage::InstanceSettingsPage(QWidget *parent) : QWidget(parent) {
     setupUi();
     setupStyle();
 }
 
-void InstanceSelectPage::setupUi() {
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
+void InstanceSettingsPage::setInstanceName(const QString& instanceName) {
+    currentInstanceName_ = instanceName;
+    if (nameLabel_) {
+        nameLabel_->setText(instanceName);
+    }
+}
 
-    // ===== 顶部导航栏 =====
-    auto *titleBar = new QWidget(this);
-    titleBar->setObjectName("titleBar");
-    titleBar->setFixedHeight(48);
-    auto *titleLayout = new QHBoxLayout(titleBar);
-    titleLayout->setContentsMargins(15, 0, 15, 0);
+void InstanceSettingsPage::setupUi() {
+    auto *mainLayout = new QVBoxLayout(this);
+    mainLayout->setContentsMargins(0, 0, 0, 0);
+    mainLayout->setSpacing(0);
 
-    auto *btnBack = new QPushButton("←", titleBar);
-    btnBack->setObjectName("btnBack");
-    btnBack->setFixedSize(36, 30);
-    // 点击返回主页面
-    connect(btnBack, &QPushButton::clicked, this, &InstanceSelectPage::goBack);
+    // ===== 顶部返回栏 =====
+    auto *topBar = new QWidget(this);
+    topBar->setObjectName("topBar");
+    topBar->setFixedHeight(50);
+    auto *topLayout = new QHBoxLayout(topBar);
+    topLayout->setContentsMargins(15, 0, 15, 0);
 
-    auto *titleLabel = new QLabel("版本选择", titleBar);
+    auto *btnBack = new NFButton("← 返回", topBar);
+    btnBack->setStyleType(NFButton::StyleType::Normal);
+    btnBack->setFixedSize(80, 32);
+    connect(btnBack, &NFButton::clicked, this, &InstanceSettingsPage::goBack);
+
+    auto *titleLabel = new QLabel("实例设置 (已更新)", topBar); // 加个后缀证明是新版
     titleLabel->setObjectName("titleLabel");
 
-    titleLayout->addWidget(btnBack);
-    titleLayout->addWidget(titleLabel);
-    titleLayout->addStretch();
-    layout->addWidget(titleBar);
+    topLayout->addWidget(btnBack);
+    topLayout->addSpacing(15);
+    topLayout->addWidget(titleLabel);
+    topLayout->addStretch();
+    mainLayout->addWidget(topBar);
 
-    // ===== 滚动内容区 =====
-    scrollArea_ = new QScrollArea(this);
-    scrollArea_->setWidgetResizable(true);
-    scrollArea_->setObjectName("scrollArea");
+    // ===== 主体左右布局 =====
+    auto *contentLayout = new QHBoxLayout();
+    contentLayout->setContentsMargins(0, 0, 0, 0);
+    contentLayout->setSpacing(0);
+
+    // --- 左侧导航 ---
+    auto *navContainer = new QWidget(this);
+    navContainer->setObjectName("navContainer");
+    navContainer->setFixedWidth(220);
+    auto *navLayout = new QVBoxLayout(navContainer);
+    navLayout->setContentsMargins(15, 20, 15, 20);
+
+    navList_ = new QListWidget(navContainer);
+    navList_->setObjectName("navList");
+    navList_->addItem("概览");
+    navList_->addItem("设置");
+    navList_->addItem("Mod 管理");
+    navList_->addItem("导出");
+    navList_->setCurrentRow(0);
+    navLayout->addWidget(navList_);
+
+    // --- 右侧内容栈 ---
+    pageStack_ = new QStackedWidget(this);
+    pageStack_->setObjectName("pageStack");
     
-    auto *scrollContent = new QWidget(scrollArea_);
-    scrollContent->setObjectName("scrollContent");
-    auto *scrollLayout = new QVBoxLayout(scrollContent);
-    scrollLayout->setContentsMargins(20, 20, 20, 20);
-    scrollLayout->setSpacing(15);
+    pageStack_->addWidget(createOverviewPage());
+    pageStack_->addWidget(createSettingsPage());
+    pageStack_->addWidget(createPlaceholderPage("Mod 管理功能开发中..."));
+    pageStack_->addWidget(createPlaceholderPage("导出功能开发中..."));
 
-    // 1. 文件夹列表标题
-    auto *labelFolderList = new QLabel("文件夹列表", scrollContent);
-    labelFolderList->setObjectName("sectionTitle");
-    scrollLayout->addWidget(labelFolderList);
+    contentLayout->addWidget(navContainer);
+    contentLayout->addWidget(pageStack_, 1);
 
-    // 获取真实实例和路径
-    auto realInstances = NewFogL::InstanceManager::loadAll();
-    QStringList instanceNames;
-    for (const auto &inst : realInstances) {
-        if (inst.instanceName.find("__smoke") != std::string::npos) continue;
-        instanceNames << QString::fromStdString(inst.instanceName);
-    }
-    if (instanceNames.isEmpty()) {
-        instanceNames << "__smoke_test__";
-    }
+    mainLayout->addLayout(contentLayout, 1);
 
-    // 获取真实的 .minecraft 路径
-    QString realPath = QString::fromStdString(NewFogL::PathResolver::getMcDir());
-    
-    // 添加真实的文件夹组
-    scrollLayout->addWidget(createFolderGroup("当前文件夹", realPath, instanceNames));
-
-    // 2. 添加或导入标题
-    auto *labelAddImport = new QLabel("添加或导入", scrollContent);
-    labelAddImport->setObjectName("sectionTitle");
-    scrollLayout->addWidget(labelAddImport);
-
-    auto *btnAddFolder = new QPushButton("⊕ 添加已有文件夹", scrollContent);
-    auto *btnImport = new QPushButton("↻ 导入整合包", scrollContent);
-    btnAddFolder->setObjectName("btnAction");
-    btnImport->setObjectName("btnAction");
-
-    scrollLayout->addWidget(btnAddFolder);
-    scrollLayout->addWidget(btnImport);
-    scrollLayout->addStretch();
-
-    scrollArea_->setWidget(scrollContent);
-    layout->addWidget(scrollArea_, 1);
+    connect(navList_, &QListWidget::currentRowChanged, pageStack_, &QStackedWidget::setCurrentIndex);
 }
 
-QWidget* InstanceSelectPage::createFolderGroup(const QString& folderName, 
-                                               const QString& folderPath, 
-                                               const QStringList& instances) {
-    auto *group = new QWidget();
-    group->setObjectName("folderGroup");
-    auto *layout = new QVBoxLayout(group);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
-
-    auto *header = new QWidget(group);
-    header->setObjectName("folderHeader");
-    auto *headerLayout = new QHBoxLayout(header);
-    headerLayout->setContentsMargins(15, 10, 15, 10);
-
-    auto *nameLabel = new QLabel(folderName, header);
-    nameLabel->setObjectName("folderName");
-    auto *pathLabel = new QLabel(folderPath, header);
-    pathLabel->setObjectName("folderPath");
+QWidget* InstanceSettingsPage::createOverviewPage() {
+    auto *scrollArea = new QScrollArea();
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setObjectName("scrollArea");
     
-    headerLayout->addWidget(nameLabel);
-    headerLayout->addWidget(pathLabel);
-    headerLayout->addStretch();
+    auto *content = new QWidget();
+    content->setObjectName("scrollContent");
+    auto *layout = new QVBoxLayout(content);
+    layout->setContentsMargins(20, 20, 20, 20);
+    layout->setSpacing(15);
 
-    auto *btnSettings = new QPushButton("⚙", header);
-    btnSettings->setObjectName("btnSettings");
-    btnSettings->setFixedSize(24, 24);
-    headerLayout->addWidget(btnSettings);
+    // 顶部概览卡片
+    auto *card1 = new QWidget();
+    card1->setObjectName("settingCard");
+    auto *c1Layout = new QVBoxLayout(card1);
+    nameLabel_ = new QLabel(currentInstanceName_);
+    nameLabel_->setObjectName("boldText");
+    c1Layout->addWidget(nameLabel_);
+    layout->addWidget(card1);
 
-    layout->addWidget(header);
-
-    auto *listWidget = new QListWidget(group);
-    listWidget->setObjectName("instancesList");
-    listWidget->setSelectionMode(QAbstractItemView::SingleSelection);
-    
-    int maxVersions = qMin(instances.size(), 1000);
-    for (int i = 0; i < maxVersions; ++i) {
-        listWidget->addItem(instances[i]);
-    }
-
-    int h = listWidget->sizeHintForRow(0) * qMin(listWidget->count(), 8) + 10;
-    if (listWidget->count() == 0) h = 50;
-    listWidget->setFixedHeight(h);
-
-    layout->addWidget(listWidget);
-    return group;
+    layout->addStretch();
+    scrollArea->setWidget(content);
+    return scrollArea;
 }
 
-void InstanceSelectPage::setupStyle() {
+// ================== 设置页面 ==================
+QWidget* InstanceSettingsPage::createSettingsPage() {
+    auto *scrollArea = new QScrollArea();
+    scrollArea->setWidgetResizable(true);
+    
+    auto *content = new QWidget();
+    content->setObjectName("scrollContent");
+    auto *layout = new QVBoxLayout(content);
+    layout->setContentsMargins(20, 20, 20, 20);
+    layout->setSpacing(15);
+
+    // 【此处添加了巨大的红字测试】
+    auto *testLabel = new QLabel("如果你看到这段红字，说明你跑的绝对是新编译的程序！", this);
+    testLabel->setStyleSheet("color: red; font-size: 18px; font-weight: bold; background: yellow; padding: 10px;");
+    layout->addWidget(testLabel);
+
+    // 仅保留 Java 选项，其余全部干掉
+    auto *card1 = new QWidget(); card1->setObjectName("settingCard");
+    auto *c1 = new QVBoxLayout(card1);
+    c1->addWidget(new QLabel("启动选项"));
+    auto *form1 = new QGridLayout();
+    
+    form1->addWidget(new QLabel("Java"), 0, 0);
+    auto *comboJava = new QComboBox(); comboJava->addItem("自动选择");
+    form1->addWidget(comboJava, 0, 1);
+    
+    c1->addLayout(form1);
+    layout->addWidget(card1);
+
+    layout->addStretch();
+    scrollArea->setWidget(content);
+    return scrollArea;
+}
+
+QWidget* InstanceSettingsPage::createPlaceholderPage(const QString& title) {
+    auto *w = new QWidget();
+    auto *l = new QVBoxLayout(w);
+    auto *label = new QLabel(title);
+    label->setAlignment(Qt::AlignCenter);
+    label->setStyleSheet("font-size: 18px; color: #999;");
+    l->addWidget(label);
+    return w;
+}
+
+void InstanceSettingsPage::setupStyle() {
     this->setStyleSheet(R"(
-        InstanceSelectPage { 
-            background-color: #F8F9FA; 
-            border-bottom-left-radius: 8px; 
-            border-bottom-right-radius: 8px; 
+        InstanceSettingsPage { background-color: #F3F4F6; }
+        #topBar { background-color: #FFFFFF; border-bottom: 1px solid #EAEAEA; }
+        QLabel#titleLabel { color: #333333; font-size: 16px; font-weight: bold; }
+        
+        #navContainer { background-color: #FFFFFF; border-right: 1px solid #EAEAEA; }
+        QListWidget#navList {
+            background: transparent; border: none; outline: none; font-size: 14px;
         }
-        #titleBar { 
-            background-color: #2C74F1; 
-            border-top-left-radius: 8px; 
-            border-top-right-radius: 8px; 
+        QListWidget#navList::item {
+            padding: 12px 15px; border-radius: 6px; margin-bottom: 5px; color: #333;
         }
-        QPushButton#btnBack { 
-            background: transparent; color: #FFFFFF; border: none; font-size: 18px; 
-        }
-        QPushButton#btnBack:hover { 
-            background: rgba(255,255,255,0.2); border-radius: 4px;
-        }
-        QLabel#titleLabel { 
-            color: #FFFFFF; font-size: 16px; font-weight: bold; margin-left: 10px;
+        QListWidget#navList::item:selected {
+            background-color: #EBF2FF; color: #2C74F1; font-weight: bold;
         }
         
-        QScrollArea#scrollArea { border: none; background-color: #F8F9FA; }
-        QWidget#scrollContent { background-color: #F8F9FA; }
+        #pageStack { background: transparent; }
+        QScrollArea { border: none; background: transparent; }
         
-        QLabel#sectionTitle {
-            color: #666666; font-size: 13px; font-weight: bold; margin-top: 10px;
-        }
-        
-        QWidget#folderGroup {
-            background-color: #FFFFFF; border: 1px solid #EAEAEA; border-radius: 6px;
-        }
-        QWidget#folderHeader { border-bottom: 1px solid #EAEAEA; }
-        QLabel#folderName { color: #2C74F1; font-size: 14px; font-weight: bold; }
-        QLabel#folderPath { color: #999999; font-size: 12px; margin-left: 10px; }
-        QPushButton#btnSettings {
-            background: transparent; color: #999999; border: none; font-size: 16px;
-        }
-        QPushButton#btnSettings:hover { color: #2C74F1; }
-        
-        QListWidget#instancesList {
-            background: transparent; border: none; font-size: 14px; color: #333333; outline: none;
-        }
-        QListWidget#instancesList::item {
-            padding: 10px 15px; border-bottom: 1px solid #F5F5F5;
-        }
-        QListWidget#instancesList::item:hover { background-color: #F5F5F5; }
-        QListWidget#instancesList::item:selected {
-            background-color: #E8F0FE; color: #2C74F1; border-left: 3px solid #2C74F1;
+        QWidget#settingCard {
+            background-color: #FFFFFF;
+            border: 1px solid #EAEAEA;
+            border-radius: 8px;
+            padding: 15px;
         }
         
-        QPushButton#btnAction {
-            background-color: #FFFFFF; color: #333333; border: 1px solid #EAEAEA;
-            border-radius: 6px; padding: 12px; font-size: 14px; text-align: left;
+        QLabel { font-size: 13px; color: #333; }
+        QLabel#boldText { font-size: 15px; font-weight: bold; }
+        
+        QComboBox, QLineEdit, QTextEdit {
+            background-color: #F8F9FA; border: 1px solid #D0D0D0;
+            border-radius: 4px; padding: 6px; font-size: 13px;
         }
-        QPushButton#btnAction:hover { background-color: #F5F5F5; }
     )");
 }

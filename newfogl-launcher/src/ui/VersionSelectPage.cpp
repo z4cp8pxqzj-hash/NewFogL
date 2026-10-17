@@ -2,15 +2,23 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QFileDialog>
+#include <QDir>
+#include <QFile>
+#include <QDesktopServices>
+#include <QUrl>
+#include <QSettings>
+#include <QTimer>
 
 #include "core/PathResolver.h"
 #include "instance/InstanceManager.h"
+#include "fs/FileUtil.h"
 #include "NFButton.h"
 #include "NFListWidget.h"
 #include "NFDialog.h"
 
 /**
- * VersionSelectPage.cpp - 版本选择双栏布局实现（全自绘版）
+ * VersionSelectPage.cpp - 版本选择双栏布局实现
  *
  * @author NewFogL
  * @since 1.0.0
@@ -18,6 +26,12 @@
 VersionSelectPage::VersionSelectPage(QWidget *parent) : QWidget(parent) {
     setupUi();
     setupStyle();
+}
+
+void VersionSelectPage::reload() {
+    if (!currentFolderPath_.isEmpty()) {
+        loadInstancesFromFolder(currentFolderPath_);
+    }
 }
 
 void VersionSelectPage::setupUi() {
@@ -33,6 +47,7 @@ void VersionSelectPage::setupUi() {
     topLayout->setContentsMargins(15, 0, 15, 0);
 
     auto *btnBack = new NFButton("← 返回", topBar);
+    btnBack->setStyleType(NFButton::StyleType::Normal);
     btnBack->setFixedSize(80, 32);
     connect(btnBack, &NFButton::clicked, this, &VersionSelectPage::goBack);
 
@@ -50,7 +65,7 @@ void VersionSelectPage::setupUi() {
     splitter_->setObjectName("mainSplitter");
     splitter_->setChildrenCollapsible(false); 
 
-    // --- 左侧 ---
+    // --- 左侧：文件夹列表 ---
     auto *leftPanel = new QWidget(splitter_);
     auto *leftLayout = new QVBoxLayout(leftPanel);
     leftLayout->setContentsMargins(15, 15, 10, 15);
@@ -63,13 +78,14 @@ void VersionSelectPage::setupUi() {
     folderList_ = new NFListWidget(leftPanel);
     folderList_->setWordWrap(true); 
     
-    std::string realMcDir = NewFogL::PathResolver::getMcDir();
-    QString mcPath = QString::fromStdString(realMcDir);
-    if (mcPath.isEmpty()) mcPath = "未找到 .minecraft";
-    folderList_->addItem("当前文件夹\n(" + mcPath + ")");
+    QString mcPath = QString::fromStdString(NewFogL::PathResolver::getMcDir());
+    auto *defaultItem = new QListWidgetItem("当前文件夹\n(" + mcPath + ")");
+    defaultItem->setData(Qt::UserRole, mcPath);
+    folderList_->addItem(defaultItem);
+    
     leftLayout->addWidget(folderList_);
 
-    // --- 右侧 ---
+    // --- 右侧：实例列表 ---
     auto *rightPanel = new QWidget(splitter_);
     auto *rightLayout = new QVBoxLayout(rightPanel);
     rightLayout->setContentsMargins(10, 15, 15, 15);
@@ -79,49 +95,41 @@ void VersionSelectPage::setupUi() {
     auto *instanceHeader = new QLabel("实例列表", rightPanel);
     instanceHeader->setObjectName("sectionTitle");
     
+    btnOpenFolder_ = new NFButton("打开目录", rightPanel);
+    btnOpenFolder_->setStyleType(NFButton::StyleType::Primary);
+    btnOpenFolder_->setFixedSize(80, 26);
+    btnOpenFolder_->setFontSize(12);
+
     btnNewInstance_ = new NFButton("+ 新建实例", rightPanel);
+    btnNewInstance_->setStyleType(NFButton::StyleType::Outline);
     btnNewInstance_->setFixedSize(80, 26);
     btnNewInstance_->setFontSize(12);
 
     btnDeleteInstance_ = new NFButton("- 删除实例", rightPanel);
+    btnDeleteInstance_->setStyleType(NFButton::StyleType::Danger);
     btnDeleteInstance_->setFixedSize(80, 26);
     btnDeleteInstance_->setFontSize(12);
     
     instanceHeaderLayout->addWidget(instanceHeader);
     instanceHeaderLayout->addStretch();
+    instanceHeaderLayout->addWidget(btnOpenFolder_);
+    instanceHeaderLayout->addSpacing(10);
     instanceHeaderLayout->addWidget(btnNewInstance_);
     instanceHeaderLayout->addWidget(btnDeleteInstance_);
     rightLayout->addLayout(instanceHeaderLayout);
 
     instanceList_ = new NFListWidget(rightPanel);
-    
-    auto instances = NewFogL::InstanceManager::loadAll();
-    for (const auto& inst : instances) {
-        if (inst.instanceName.find("__smoke") != std::string::npos) continue;
-        instanceList_->addItem(QString::fromStdString(inst.instanceName));
-    }
-
-    if (instanceList_->count() == 0) {
-        auto *emptyItem = new QListWidgetItem("暂无实例，请导入或新建");
-        emptyItem->setFlags(emptyItem->flags() & ~Qt::ItemIsSelectable);
-        emptyItem->setForeground(QColor("#999999"));
-        instanceList_->addItem(emptyItem);
-    } else {
-        // 默认选中第一个，并通知外部
-        instanceList_->setCurrentRow(0);
-        emit instanceSelected(instanceList_->item(0)->text());
-    }
-    
     rightLayout->addWidget(instanceList_);
 
     auto *actionLayout = new QHBoxLayout();
     actionLayout->setSpacing(10);
     
     btnImport_ = new NFButton("+ 导入整合包", rightPanel);
-    btnImport_->setPrimary(true);
+    btnImport_->setStyleType(NFButton::StyleType::Primary);
     btnImport_->setFixedHeight(36);
     
     btnAddFolder_ = new NFButton("+ 选择文件夹", rightPanel);
+    btnAddFolder_->setStyleType(NFButton::StyleType::Outline);
     btnAddFolder_->setFixedHeight(36);
     
     actionLayout->addWidget(btnImport_);
@@ -130,48 +138,101 @@ void VersionSelectPage::setupUi() {
 
     splitter_->addWidget(leftPanel);
     splitter_->addWidget(rightPanel);
-    splitter_->setSizes({280, 620}); 
+    splitter_->setSizes({200, 800}); 
     mainLayout->addWidget(splitter_, 1);
 
-    // ===== 事件绑定 =====
-    
-    // 【核心新增】点击列表项时，发射选中信号
+    // ===== 事件与初始化 =====
+    folderList_->setCurrentRow(0);
+    loadInstancesFromFolder(mcPath);
+
+    connect(folderList_, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        if (item) {
+            QString path = item->data(Qt::UserRole).toString();
+            if (!path.isEmpty()) {
+                loadInstancesFromFolder(path);
+            }
+        }
+    });
+
     connect(instanceList_, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
         if (item && (item->flags() & Qt::ItemIsSelectable)) {
             emit instanceSelected(item->text());
         }
     });
 
-    connect(btnImport_, &NFButton::clicked, this, [this]() {
-        NFDialog dlg("提示", "导入整合包功能正在开发中...", false, this);
-        dlg.exec();
+    connect(btnOpenFolder_, &NFButton::clicked, this, [this]() {
+        if (!currentFolderPath_.isEmpty() && QDir(currentFolderPath_).exists()) {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(currentFolderPath_));
+        } else {
+            NFDialog dlg("提示", "当前文件夹不存在或路径为空。", false, this);
+            dlg.exec();
+        }
     });
 
     connect(btnAddFolder_, &NFButton::clicked, this, [this]() {
-        NFDialog dlg("提示", "即将打开系统文件夹选择器（自绘目录树过于庞大，此处暂用系统组件）。", false, this);
-        if (dlg.exec() == QDialog::Accepted) {}
+        QString dir = QFileDialog::getExistingDirectory(this, "选择 Minecraft 文件夹", "", QFileDialog::ShowDirsOnly);
+        if (!dir.isEmpty()) {
+            bool exists = false;
+            for (int i = 0; i < folderList_->count(); ++i) {
+                if (folderList_->item(i)->data(Qt::UserRole).toString() == dir) {
+                    exists = true; 
+                    folderList_->setCurrentRow(i);
+                    loadInstancesFromFolder(dir);
+                    break;
+                }
+            }
+            if (!exists) {
+                auto *newItem = new QListWidgetItem("外部文件夹\n(" + dir + ")");
+                newItem->setData(Qt::UserRole, dir);
+                folderList_->addItem(newItem);
+                folderList_->setCurrentRow(folderList_->count() - 1);
+                loadInstancesFromFolder(dir);
+            }
+        }
     });
     
+    // 新建实例逻辑
     connect(btnNewInstance_, &NFButton::clicked, this, [this]() {
         NFDialog dlg("新建实例", "请输入新实例的名称：", true, this);
         if (dlg.exec() == QDialog::Accepted) {
             QString name = dlg.getInputText().trimmed();
             if (name.isEmpty()) return;
 
+            QString targetDir = QDir(currentFolderPath_).absoluteFilePath("versions/" + name);
+            if (QDir(targetDir).exists()) {
+                NFDialog errDlg("错误", "该实例名已存在！", false, this);
+                errDlg.exec();
+                return;
+            }
+
             try {
-                NewFogL::InstanceConfig cfg;
-                cfg.instanceName = name.toStdString();
-                NewFogL::InstanceManager::createInstanceDirectories(cfg.instanceName);
-                NewFogL::InstanceManager::save(cfg);
+                QDir().mkpath(targetDir);
                 
-                if (instanceList_->count() > 0 && !(instanceList_->item(0)->flags() & Qt::ItemIsSelectable)) {
-                    delete instanceList_->takeItem(0);
+                QString jsonPath = targetDir + "/instance.json";
+                QFile file(jsonPath);
+                if (file.open(QIODevice::WriteOnly)) {
+                    QByteArray jsonStr = "{\n  \"instanceName\": \"" + name.toUtf8() + "\",\n  \"gameVersion\": \"1.20.1\",\n  \"loader\": \"fabric\"\n}";
+                    file.write(jsonStr);
+                    file.close();
                 }
-                instanceList_->addItem(name);
-                instanceList_->setCurrentItem(instanceList_->item(instanceList_->count() - 1));
+
+                QString globalInstDir = QString::fromStdString(NewFogL::PathResolver::getInstancesDir());
+                QDir().mkpath(globalInstDir);
+                QString globalJsonPath = globalInstDir + "/" + name + ".json";
+                QFile::copy(jsonPath, globalJsonPath);
+
+                if (currentFolderPath_ == QString::fromStdString(NewFogL::PathResolver::getMcDir())) {
+                    QDir().mkpath(QString::fromStdString(NewFogL::PathResolver::getCacheDir()) + "/" + name);
+                    QDir().mkpath(QString::fromStdString(NewFogL::PathResolver::getModsDir()) + "/" + name + "/mods");
+                    QDir().mkpath(QString::fromStdString(NewFogL::PathResolver::getLogsDir()) + "/" + name);
+                }
                 
-                // 【核心新增】新建成功后自动选中并通知
-                emit instanceSelected(name);
+                // 【核心修复】强制把新建的实例名写入 QSettings，确保刷新时必定选中它
+                QSettings settings("NewFogL", "Launcher");
+                settings.setValue("lastInstance", name);
+
+                // 刷新列表（内部会读取 QSettings 并自动选中新实例）
+                loadInstancesFromFolder(currentFolderPath_);
                 
             } catch (...) {
                 NFDialog errDlg("错误", "创建实例时发生错误。", false, this);
@@ -180,10 +241,11 @@ void VersionSelectPage::setupUi() {
         }
     });
 
+    // 删除实例逻辑
     connect(btnDeleteInstance_, &NFButton::clicked, this, [this]() {
         QListWidgetItem *item = instanceList_->currentItem();
         if (!item || !(item->flags() & Qt::ItemIsSelectable)) {
-            NFDialog warnDlg("提示", "请先选择一个实例。", false, this);
+            NFDialog warnDlg("提示", "请先选择一个有效的实例。", false, this);
             warnDlg.exec();
             return;
         }
@@ -193,26 +255,86 @@ void VersionSelectPage::setupUi() {
         
         if (dlg.exec() == QDialog::Accepted) {
             try {
-                NewFogL::InstanceManager::remove(targetName.toStdString());
+                QString dir = QDir(currentFolderPath_).absoluteFilePath("versions/" + targetName);
+                QDir(dir).removeRecursively();
+
+                QString globalJsonPath = QString::fromStdString(NewFogL::PathResolver::getInstancesDir()) + "/" + targetName + ".json";
+                QFile::remove(globalJsonPath);
+                
+                QString cacheDir = QString::fromStdString(NewFogL::PathResolver::getCacheDir()) + "/" + targetName;
+                QDir(cacheDir).removeRecursively();
+
             } catch (...) {}
 
-            for (int i = instanceList_->count() - 1; i >= 0; --i) {
-                if (instanceList_->item(i)->text() == targetName) {
-                    delete instanceList_->takeItem(i);
-                    break;
-                }
-            }
-            if (instanceList_->count() == 0) {
-                auto *emptyItem = new QListWidgetItem("暂无实例，请导入或新建");
-                emptyItem->setFlags(emptyItem->flags() & ~Qt::ItemIsSelectable);
-                instanceList_->addItem(emptyItem);
-                emit instanceSelected(""); // 列表空了通知外部
-            } else {
-                instanceList_->setCurrentRow(0);
-                emit instanceSelected(instanceList_->item(0)->text());
-            }
+            loadInstancesFromFolder(currentFolderPath_);
         }
     });
+
+    connect(btnImport_, &NFButton::clicked, this, [this]() {
+        NFDialog dlg("提示", "导入整合包功能正在开发中...", false, this);
+        dlg.exec();
+    });
+}
+
+void VersionSelectPage::loadInstancesFromFolder(const QString& folderPath) {
+    currentFolderPath_ = folderPath;
+    instanceList_->clear();
+
+    QString versionsPath = QDir(folderPath).absoluteFilePath("versions");
+    QDir versionsDir(versionsPath);
+
+    if (!versionsDir.exists()) {
+        auto *emptyItem = new QListWidgetItem("未找到 versions 文件夹");
+        emptyItem->setFlags(emptyItem->flags() & ~Qt::ItemIsSelectable);
+        instanceList_->addItem(emptyItem);
+        emit instanceSelected("");
+        return;
+    }
+
+    auto dirs = versionsDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    int count = 0;
+    for (const auto& dirInfo : dirs) {
+        QString vName = dirInfo.fileName();
+        bool hasInstanceJson = QFile::exists(dirInfo.absoluteFilePath() + "/instance.json");
+        bool hasVanillaJson = QFile::exists(dirInfo.absoluteFilePath() + "/" + vName + ".json");
+        
+        if (hasInstanceJson || hasVanillaJson) {
+            instanceList_->addItem(vName);
+            count++;
+        }
+    }
+
+    if (count == 0) {
+        auto *emptyItem = new QListWidgetItem("暂无版本，请导入或新建");
+        emptyItem->setFlags(emptyItem->flags() & ~Qt::ItemIsSelectable);
+        instanceList_->addItem(emptyItem);
+        emit instanceSelected("");
+    } else {
+        // 此时读取 QSettings，因为新建时已经写入了，所以必定会命中新实例
+        QSettings settings("NewFogL", "Launcher");
+        QString lastInst = settings.value("lastInstance").toString();
+        
+        int targetRow = -1;
+        for (int i = 0; i < instanceList_->count(); ++i) {
+            if (instanceList_->item(i)->text() == lastInst) {
+                targetRow = i;
+                break;
+            }
+        }
+        
+        if (targetRow != -1) {
+            instanceList_->setCurrentRow(targetRow);
+            QTimer::singleShot(0, this, [this, lastInst]() {
+                emit instanceSelected(lastInst);
+            });
+        } else {
+            instanceList_->setCurrentRow(0);
+            QString firstInst = instanceList_->item(0)->text();
+            QTimer::singleShot(0, this, [this, firstInst]() {
+                emit instanceSelected(firstInst);
+            });
+        }
+    }
 }
 
 void VersionSelectPage::setupStyle() {
