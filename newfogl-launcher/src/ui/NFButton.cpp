@@ -1,7 +1,17 @@
 #include "NFButton.h"
+#include "NFTheme.h"
 
 /**
  * NFButton.cpp - 纯自绘按钮实现
+ *
+ * 职责：
+ *   · paintEvent 按样式枚举选出一组配色（底色 / 边框 / 文字）后绘制
+ *   · 统一风格：浅灰底 + 1px 细边 + 小圆角 + 深色文字
+ *   · 悬停加深底色，按下再深一档
+ *
+ * 说明：
+ *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
+ *   · 禁用态整体降饱和，避免"看着可用实际点不动"
  *
  * @author NewFogL
  * @since 1.0.0
@@ -40,36 +50,51 @@ void NFButton::paintEvent(QPaintEvent *event) {
 
     QRect rect = this->rect();
     
-    QColor bgColor = Qt::white;
-    QColor textColor = QColor("#333333");
-    QColor borderColor = QColor("#CCCCCC");
+    QColor bgColor     = QColor(NFTheme::kBgControl);
+    QColor textColor   = QColor(NFTheme::kTextStrong);
+    QColor borderColor = QColor(NFTheme::kBorderOutline);
 
     if (!isEnabled()) {
-        bgColor = QColor("#F0F0F0");
-        textColor = QColor("#A0A0A0");
-        borderColor = QColor("#E0E0E0");
+        // 禁用态：底色更浅、边框更淡、文字发灰
+        bgColor     = QColor(NFTheme::kBgDisabled);
+        textColor   = QColor(NFTheme::kTextDisabled);
+        borderColor = QColor(NFTheme::kBorderDisabled);
     } else {
         switch (styleType_) {
             case StyleType::Primary:
-                bgColor = isPressed_ ? QColor("#1D5EC4") : (isHovered_ ? QColor("#3B82F6") : QColor("#2C74F1"));
-                textColor = QColor("#FFFFFF");
+                // 主色三态：按下最深、悬停居中、常态最亮
+                bgColor = isPressed_ ? QColor(NFTheme::kAccentPress)
+                                     : (isHovered_ ? QColor(NFTheme::kAccentHover)
+                                                   : QColor(NFTheme::kAccent));
+                textColor   = QColor(NFTheme::kTextOnAccent);
                 borderColor = bgColor;
                 break;
             case StyleType::Outline:
-                bgColor = isPressed_ ? QColor("#F0F0F0") : (isHovered_ ? QColor("#F8F9FA") : QColor("#FFFFFF"));
-                textColor = QColor("#333333");
-                borderColor = QColor("#333333"); // 黑框
+                // 描边样式：边框较深
+                bgColor = isPressed_ ? QColor(NFTheme::kBgControlPress)
+                                     : (isHovered_ ? QColor(NFTheme::kBgControlHover)
+                                                   : QColor(NFTheme::kBgControl));
+                textColor   = QColor(NFTheme::kTextStrong);
+                borderColor = isHovered_ ? QColor(NFTheme::kBorderOutlineHover)
+                                         : QColor(NFTheme::kBorderOutline);
                 break;
             case StyleType::Danger:
-                bgColor = isPressed_ ? QColor("#FFEBEB") : (isHovered_ ? QColor("#FFF5F5") : QColor("#FFFFFF"));
-                textColor = QColor("#E81123");
-                borderColor = QColor("#E81123"); // 红框
+                // 危险：底色同款，边框与文字用压抑的红
+                bgColor = isPressed_ ? QColor(NFTheme::kBgDangerPress)
+                                     : (isHovered_ ? QColor(NFTheme::kBgDangerHover)
+                                                   : QColor(NFTheme::kBgControl));
+                textColor   = QColor(NFTheme::kDanger);
+                borderColor = QColor(NFTheme::kDanger);
                 break;
             case StyleType::Normal:
             default:
-                bgColor = isPressed_ ? QColor("#E5E5E5") : (isHovered_ ? QColor("#F5F5F5") : QColor("#FFFFFF"));
-                textColor = QColor("#333333");
-                borderColor = isHovered_ ? QColor("#2C74F1") : QColor("#D0D0D0");
+                // 普通样式：同款底色，边框略浅
+                bgColor = isPressed_ ? QColor(NFTheme::kBgControlPress)
+                                     : (isHovered_ ? QColor(NFTheme::kBgControlHover)
+                                                   : QColor(NFTheme::kBgControl));
+                textColor   = QColor(NFTheme::kTextStrong);
+                borderColor = isHovered_ ? QColor(NFTheme::kBorderControlHover)
+                                         : QColor(NFTheme::kBorderControl);
                 break;
         }
     }

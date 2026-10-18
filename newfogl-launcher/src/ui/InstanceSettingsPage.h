@@ -9,6 +9,8 @@
 #include <QRadioButton>
 
 class NFButton;
+class ModManagePage;
+class ExportPage;
 
 /**
  * InstanceSettingsPage.h - 实例设置页面
@@ -17,14 +19,16 @@ class NFButton;
  *   · 左侧 220px 导航栏 + 右侧 QStackedWidget 四个子页面
  *   · 概览页：版本名修改、快捷方式、高级管理
  *   · 设置页：Java 选择、内存分配（含自动/全局/自定义）、服务器、JVM 参数
+ *   · Mod 管理页与导出页各自独立成类，由本页挂进子页面栈
  *   · 通过 QSettings 按实例名持久化用户配置
  *
  * 不负责：
- *   · Mod 管理页面具体实现（当前为占位）
- *   · 导出整合包流程（当前为占位）
+ *   · Mod 管理页面的具体实现（由 ModManagePage 负责）
+ *   · 导出页的界面与打包流程（界面由 ExportPage 负责，打包尚未实现）
  *
  * 依赖：
  *   · NFButton / NFDialog - 纯自绘按钮与弹窗
+ *   · ModManagePage / ExportPage - 子页面
  *   · InstanceManager - 重命名/删除实例
  *   · PathResolver - 路径推导
  *   · QSettings - 配置持久化
@@ -65,7 +69,6 @@ private:
 
     QWidget* createOverviewPage();
     QWidget* createSettingsPage();
-    QWidget* createPlaceholderPage(const QString& title);
 
     /**
      * 从 QSettings 恢复当前实例的上次配置
@@ -82,9 +85,11 @@ private:
      */
     void refreshBars();
 
-    QListWidget *navList_;
+    QListWidget    *navList_;
     QStackedWidget *pageStack_;
-    
+    ModManagePage  *modPage_    = nullptr;
+    ExportPage     *exportPage_ = nullptr;
+
     QString currentInstanceName_ = "未选择实例";
     QLabel *nameLabel_;
 

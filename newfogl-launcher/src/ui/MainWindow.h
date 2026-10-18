@@ -66,15 +66,16 @@ private:
      */
     void handleLaunch(const QString& instanceName);
 
-    /**
+       /**
      * 带动画效果的页面切换
-     *
-     * 先淡出当前页（150ms），切换 QStackedWidget，再淡入目标页（150ms）
+     *好多版都不自然 pcl还是太强了 致敬pcl
+     * 参数对齐 PCL 的 MyPageRight 进入/退出动画：因为懒得想动画逻辑 借用pcl的
+     * 旧页子控件逐个淡出并上移（70ms，错落 15ms），切换页面后
+     * 新页子控件逐个浮起（淡入 100ms，位置两段 250ms + 350ms 带回弹，错落 25ms）
      *
      * @param targetWidget 要切换到的目标页面指针
      */
     void animatePageSwitch(QWidget* targetWidget);
-
     QWidget *mainContainer_;
     QWidget *titleBar_;
     QWidget *contentArea_;

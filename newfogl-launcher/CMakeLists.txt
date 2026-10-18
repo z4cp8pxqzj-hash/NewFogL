@@ -65,6 +65,8 @@ set(SOURCES
     src/resource/VersionChecker.cpp
     src/resource/ResourceExtractor.h
     src/resource/ResourceExtractor.cpp
+        src/resource/ModJarReader.h
+    src/resource/ModJarReader.cpp
     
     src/instance/InstanceConfig.h
     src/instance/InstanceConfig.cpp
@@ -84,6 +86,8 @@ set(SOURCES
     src/app/LaunchFlow.h
     src/app/LaunchFlow.cpp
     
+        src/ui/NFTheme.h
+    src/ui/NFTheme.cpp
     src/ui/FramelessWindow.h
     src/ui/FramelessWindow.cpp
     src/ui/MainWindow.h
@@ -104,6 +108,11 @@ set(SOURCES
     src/ui/NFSwitch.cpp
     src/ui/NFDialog.h
     src/ui/NFDialog.cpp
+        src/ui/ModManagePage.h
+    src/ui/ModManagePage.cpp
+        src/ui/ExportPage.h
+    src/ui/ExportPage.cpp
+
 )
 
 add_executable(NewFogL ${SOURCES})
@@ -111,6 +120,7 @@ add_executable(NewFogL ${SOURCES})
 target_include_directories(NewFogL PRIVATE
     src
     third_party/nlohmann-json/include
+    "${CMAKE_PREFIX_PATH}/include/QtCore/${Qt6Core_VERSION}"
 )
 
 target_link_libraries(NewFogL PRIVATE

@@ -1,9 +1,13 @@
 #include "NFSwitch.h"
+#include "NFTheme.h"
 #include <QPainter>
 #include <QMouseEvent>
 
 /**
  * NFSwitch.cpp - 纯自绘滑动开关实现
+ *
+ * 说明：
+ *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
  *
  * @author NewFogL
  * @since 1.0.0
@@ -54,7 +58,8 @@ void NFSwitch::paintEvent(QPaintEvent *event) {
 
     // 1. 绘制胶囊背景
     QRectF bgRect(0, 0, width(), height());
-    QColor bgColor = isOn_ ? QColor("#2C74F1") : QColor("#D0D0D0");
+    QColor bgColor = isOn_ ? QColor(NFTheme::kAccent)
+                           : QColor(NFTheme::kBorderSwitchOff);
     
     // 如果鼠标悬停在上面，稍微提亮一点
     if (underMouse()) {
@@ -73,7 +78,7 @@ void NFSwitch::paintEvent(QPaintEvent *event) {
     qreal maxX = width() - margin - knobRadius;
     qreal currentX = minX + (maxX - minX) * position_;
 
-    painter.setBrush(QColor("#FFFFFF"));
+    painter.setBrush(QColor(NFTheme::kBgPanel));
     painter.drawEllipse(QPointF(currentX, height() / 2.0), knobRadius, knobRadius);
 }
 

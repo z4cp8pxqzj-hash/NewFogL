@@ -5,6 +5,7 @@
 #include <QFileDialog>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QDesktopServices>
 #include <QUrl>
 #include <QSettings>
@@ -16,9 +17,32 @@
 #include "NFButton.h"
 #include "NFListWidget.h"
 #include "NFDialog.h"
+#include "NFTheme.h"
+
+namespace {
+
+/**
+ * 取目录的显示名（只看末段目录名）
+ *
+ * 完整路径作为列表项的第二行小字显示，见 NFListWidget::kRoleSubText
+ *
+ * @param path 目录完整路径
+ * @return 末段目录名；路径为根目录等取不到末段时，回退为完整路径
+ */
+QString folderDisplayName(const QString& path) {
+    const QString name = QFileInfo(path).fileName();
+    return name.isEmpty() ? path : name;
+}
+
+} // namespace
 
 /**
  * VersionSelectPage.cpp - 版本选择双栏布局实现
+ *
+ * 说明：
+ *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
+ *   · 左栏为游戏目录，右栏为该目录下的实例
+ *   · 左栏列表项为两行：目录名在上，完整路径作灰色小字在下
  *
  * @author NewFogL
  * @since 1.0.0
@@ -51,7 +75,7 @@ void VersionSelectPage::setupUi() {
     btnBack->setFixedSize(80, 32);
     connect(btnBack, &NFButton::clicked, this, &VersionSelectPage::goBack);
 
-    auto *titleLabel = new QLabel("版本选择", topBar);
+    auto *titleLabel = new QLabel("实例选择", topBar);
     titleLabel->setObjectName("titleLabel");
 
     topLayout->addWidget(btnBack);
@@ -65,22 +89,22 @@ void VersionSelectPage::setupUi() {
     splitter_->setObjectName("mainSplitter");
     splitter_->setChildrenCollapsible(false); 
 
-    // --- 左侧：文件夹列表 ---
+    // --- 左侧：游戏目录 ---
     auto *leftPanel = new QWidget(splitter_);
     auto *leftLayout = new QVBoxLayout(leftPanel);
     leftLayout->setContentsMargins(15, 15, 10, 15);
     leftLayout->setSpacing(10);
 
-    auto *folderHeader = new QLabel("文件夹列表", leftPanel);
+    auto *folderHeader = new QLabel("游戏目录", leftPanel);
     folderHeader->setObjectName("sectionTitle");
     leftLayout->addWidget(folderHeader);
 
     folderList_ = new NFListWidget(leftPanel);
-    folderList_->setWordWrap(true); 
     
     QString mcPath = QString::fromStdString(NewFogL::PathResolver::getMcDir());
-    auto *defaultItem = new QListWidgetItem("当前文件夹\n(" + mcPath + ")");
+    auto *defaultItem = new QListWidgetItem(folderDisplayName(mcPath));
     defaultItem->setData(Qt::UserRole, mcPath);
+    defaultItem->setData(NFListWidget::kRoleSubText, mcPath);
     folderList_->addItem(defaultItem);
     
     leftLayout->addWidget(folderList_);
@@ -138,7 +162,7 @@ void VersionSelectPage::setupUi() {
 
     splitter_->addWidget(leftPanel);
     splitter_->addWidget(rightPanel);
-    splitter_->setSizes({200, 800}); 
+    splitter_->setSizes({240, 760}); 
     mainLayout->addWidget(splitter_, 1);
 
     // ===== 事件与初始化 =====
@@ -182,8 +206,9 @@ void VersionSelectPage::setupUi() {
                 }
             }
             if (!exists) {
-                auto *newItem = new QListWidgetItem("外部文件夹\n(" + dir + ")");
+                auto *newItem = new QListWidgetItem(folderDisplayName(dir));
                 newItem->setData(Qt::UserRole, dir);
+                newItem->setData(NFListWidget::kRoleSubText, dir);
                 folderList_->addItem(newItem);
                 folderList_->setCurrentRow(folderList_->count() - 1);
                 loadInstancesFromFolder(dir);
@@ -338,11 +363,11 @@ void VersionSelectPage::loadInstancesFromFolder(const QString& folderPath) {
 }
 
 void VersionSelectPage::setupStyle() {
-    this->setStyleSheet(R"(
-        VersionSelectPage { background-color: #F3F4F6; }
-        #topBar { background-color: #FFFFFF; border-bottom: 1px solid #EAEAEA; }
-        QLabel#titleLabel { color: #333333; font-size: 16px; font-weight: bold; }
-        QSplitter#mainSplitter::handle { background-color: #E0E0E0; width: 1px; }
-        QLabel#sectionTitle { color: #666666; font-size: 13px; font-weight: bold; }
-    )");
+    this->setStyleSheet(NFTheme::styleSheet(R"(
+        VersionSelectPage { background-color: @bgPage; }
+        #topBar { background-color: @bgPanel; border-bottom: 1px solid @borderSoft; }
+        QLabel#titleLabel { color: @textPrimary; font-size: 16px; font-weight: bold; }
+        QSplitter#mainSplitter::handle { background-color: @borderSoft; width: 1px; }
+        QLabel#sectionTitle { color: @textSecondary; font-size: 13px; font-weight: bold; }
+    )"));
 }

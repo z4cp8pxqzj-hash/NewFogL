@@ -12,6 +12,7 @@
  *
  * 职责：
  *   · 抛弃系统 QSS，完全通过 QPainter 绘制背景、边框与文字
+ *   · 统一为"浅灰底 + 1px 深灰细边"的朴素风格
  *   · 支持普通、主色、危险、描边等样式
  *
  * @author NewFogL
@@ -26,9 +27,9 @@ public:
      */
     enum class StyleType {
         Primary,  // 主色（蓝底白字）
-        Normal,   // 普通（透明背景）
-        Outline,  // 描边（白底黑框黑字）
-        Danger    // 危险（白底红框红字）
+        Normal,   // 普通（浅灰底，边框略浅）
+        Outline,  // 描边（浅灰底，深灰细边）
+        Danger    // 危险（浅灰底，红框红字）
     };
 
     explicit NFButton(const QString& text, QWidget *parent = nullptr);

@@ -3,22 +3,72 @@
 #include "LogPanel.h"
 #include "VersionSelectPage.h"
 #include "InstanceSettingsPage.h"
+#include "NFDialog.h"
+#include "NFTheme.h"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QThread>
 #include <QTimer>
 #include <QMetaObject>
 #include <QApplication>
+#include <QVariantAnimation>
+#include <cmath>
 #include "app/LaunchFlow.h"
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// 页面切换动画参数（全部取自 PCL 的 MyPageRight 进入/退出动画）
+//
+// PCL 的 ±16px 位移是加在页面内元素上的，其元素自带留白因而不会被裁剪；
+// 本项目的页面子控件顶满整宽整高，同理位移会被父控件裁掉一条，
+// 因此位移改由幕布承担：幕布是自由控件，不受布局裁剪
+// ---------------------------------------------------------------------------
+constexpr int kVeilRiseMs   = 70;   // 对应 PCL 退出动画时长（线性）
+constexpr int kVeilUnveilMs = 350;  // 对应 PCL 进入动画总时长
+constexpr int kVeilSlideMs  = 250;  // 对应 PCL 进入动画纵向第一段时长
+constexpr int kVeilShiftY   = 16;   // 对应 PCL 纵向总位移：5 + 11
+constexpr int kVeilShiftX   = 10;   // 对应 PCL 滚动条横向位移：10
+constexpr double kPi = 3.14159265358979323846;
+
+/**
+ * 平滑结束缓动（对应 PCL 的 AniEaseOutFluent）
+ *
+ * 公式：1 - (1-t)^power，power=2 即 Qt 的 OutQuad，power=3 即 OutCubic
+ *
+ * @param t     时间百分比（0~1）
+ * @param power 幂次（PCL 中 Weak=2、Middle=3）
+ * @return 缓动后的百分比
+ */
+double easeOutFluent(double t, int power) {
+    t = qBound(0.0, t, 1.0);
+    return 1.0 - std::pow(1.0 - t, power);
+}
+
+/**
+ * 回弹结束缓动（对应 PCL 的 AniEaseOutBack(Middle)）
+ *
+ * 公式：1 - (1-t)^1.5 * cos(1.5*pi*t)，末尾会略微越过终点再收回
+ *
+ * @param t 时间百分比（0~1）
+ * @return 缓动后的百分比
+ */
+double easeOutBack(double t) {
+    t = qBound(0.0, t, 1.0);
+    return 1.0 - std::pow(1.0 - t, 1.5) * std::cos(1.5 * kPi * t);
+}
+
+} // namespace
 
 /**
  * MainWindow.cpp - 启动器主窗口构造、调度与动画逻辑
  *
  * 职责：
  *   · 构建顶部渐变标题栏（启动器名 + 导航按钮 + 窗口按钮）与左右分栏布局
+ *   · 标题栏「启动」「设置」是启动界面与设置界面的二选一开关
  *   · 绑定标题栏按钮与侧边栏导航信号，调度页面切换
  *   · handleLaunch：后台 QThread 调用 LaunchFlow::run，实时回调写入 LogPanel
- *   · animatePageSwitch：页面切换 300ms 交叉淡入淡出动画
+ *   · animatePageSwitch：幕布合上→背后切页→幕布按 PCL 参数斜向掀开
  *
  * 不负责：
  *   · 具体的启动流程实现（由 app/LaunchFlow 负责）
@@ -27,6 +77,8 @@
  * 依赖：
  *   · app/LaunchFlow - 核心启动流程
  *   · Sidebar / LogPanel / VersionSelectPage / InstanceSettingsPage
+ *   · NFDialog - 未选实例时的提示弹窗
+ *   · NFTheme - 全局配色
  *   · FramelessWindow - 无边框窗口基类
  *
  * 被依赖：
@@ -65,10 +117,20 @@ void MainWindow::setupUi() {
     launcherNameLabel_ = new QLabel("NewFogL", titleBar_);
     launcherNameLabel_->setObjectName("launcherName");
 
+    // 「启动」「设置」是启动界面与设置界面的二选一开关，用选中态表示当前在哪一边
     auto *btnHome = new QPushButton("启动", titleBar_);
     auto *btnSettings = new QPushButton("设置", titleBar_);
     btnHome->setObjectName("btnNav");
     btnSettings->setObjectName("btnNav");
+    btnHome->setCheckable(true);
+    btnSettings->setCheckable(true);
+    btnHome->setChecked(true);
+
+    // 切换两个导航按钮的选中态，供各处切页时同步
+    auto selectNav = [btnHome, btnSettings](bool home) {
+        btnHome->setChecked(home);
+        btnSettings->setChecked(!home);
+    };
 
     titleLayout->addWidget(launcherNameLabel_);
     titleLayout->addSpacing(24);
@@ -126,39 +188,66 @@ void MainWindow::setupUi() {
         if (isMaximized()) showNormal(); else showMaximized();
     });
 
+    // 顶部导航：启动界面
+    connect(btnHome, &QPushButton::clicked, this, [this, selectNav]() {
+        sidebar_->show();
+        contentArea_->layout()->invalidate();
+        contentArea_->layout()->activate();
+        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        animatePageSwitch(logPanel_);
+        selectNav(true);
+    });
+
+    // 顶部导航：设置界面尚未开发，先给个开发中提示
+    connect(btnSettings, &QPushButton::clicked, this, [this, selectNav]() {
+        // 设置这支还没做，先把高亮拨回启动，免得弹窗挂着时按钮还亮着
+        selectNav(true);
+        NFDialog dlg("提示", "设置功能正在开发中...", false, this);
+        dlg.exec();
+    });
+
     // 启动请求
     connect(sidebar_, &Sidebar::launchRequested, this, &MainWindow::handleLaunch);
 
-    // 实例选择 —— 隐藏侧边栏后刷新布局再切页
-    connect(sidebar_, &Sidebar::openInstanceSelect, this, [this]() {
+    // 实例选择 —— 属于启动这一支，导航高亮不动
+    connect(sidebar_, &Sidebar::openInstanceSelect, this, [this, selectNav]() {
         sidebar_->hide();
-        // 强制把 sidebar 释放的宽度同步写进 rightStack_ 的真实像素尺寸
         contentArea_->layout()->invalidate();
         contentArea_->layout()->activate();
         QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         animatePageSwitch(versionSelectPage_);
+        selectNav(true);
     });
 
-    // 实例设置 —— 隐藏侧边栏后刷新布局再切页
-    connect(sidebar_, &Sidebar::openInstanceSettings, this, [this](const QString& name) {
+    // 实例设置 —— 等同于顶部的「设置」
+    connect(sidebar_, &Sidebar::openInstanceSettings, this, [this, selectNav](const QString& name) {
         sidebar_->hide();
         instanceSettingsPage_->setInstanceName(name);
         contentArea_->layout()->invalidate();
         contentArea_->layout()->activate();
         QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         animatePageSwitch(instanceSettingsPage_);
+        selectNav(false);
     });
 
     // 从实例选择返回
-    connect(versionSelectPage_, &VersionSelectPage::goBack, this, [this]() {
+    connect(versionSelectPage_, &VersionSelectPage::goBack, this, [this, selectNav]() {
         sidebar_->show();
+        contentArea_->layout()->invalidate();
+        contentArea_->layout()->activate();
+        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         animatePageSwitch(logPanel_);
+        selectNav(true);
     });
 
     // 从实例设置返回
-    connect(instanceSettingsPage_, &InstanceSettingsPage::goBack, this, [this]() {
+    connect(instanceSettingsPage_, &InstanceSettingsPage::goBack, this, [this, selectNav]() {
         sidebar_->show();
+        contentArea_->layout()->invalidate();
+        contentArea_->layout()->activate();
+        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         animatePageSwitch(logPanel_);
+        selectNav(true);
     });
 
     // 同步实例选中状态
@@ -200,67 +289,83 @@ void MainWindow::animatePageSwitch(QWidget* targetWidget) {
     // 同一页面不切换
     if (currentWidget == targetWidget) return;
 
-    // 创建白色遮罩，覆盖整个 rightStack_ 区域。
-    // 从此刻起所有切页操作都在遮罩底下进行，用户只看到遮罩的变化。
-    auto* overlay = new QWidget(rightStack_);
-    overlay->setStyleSheet("background-color: #F3F4F6;");
-    overlay->setGeometry(rightStack_->rect());
-    overlay->raise();
-    overlay->show();
+    // 幕布：手动定位的子控件，不属于任何布局，因此可以自由移动与淡出
+    auto* veil = new QWidget(rightStack_);
+    veil->setStyleSheet(NFTheme::styleSheet("background-color: @bgPage;"));
+    const QRect veilRect = rightStack_->rect();
+    veil->setGeometry(veilRect);
+    veil->raise();
+    veil->show();
 
-    // 遮罩下面：旧页淡出（150ms）
-    auto* currentEffect = new QGraphicsOpacityEffect(currentWidget);
-    currentWidget->setGraphicsEffect(currentEffect);
-    currentEffect->setOpacity(1.0);
+    auto* veilEffect = new QGraphicsOpacityEffect(veil);
+    veil->setGraphicsEffect(veilEffect);
+    veilEffect->setOpacity(0.0);
 
-    auto* fadeOut = new QPropertyAnimation(currentEffect, "opacity", this);
-    fadeOut->setDuration(150);
-    fadeOut->setStartValue(1.0);
-    fadeOut->setEndValue(0.0);
-    fadeOut->setEasingCurve(QEasingCurve::InOutQuad);
+    // ---- 第一拍：幕布合上，70ms 线性（对应 PCL 退出动画的参数）----
+    auto* rise = new QPropertyAnimation(veilEffect, "opacity", this);
+    rise->setDuration(kVeilRiseMs);
+    rise->setStartValue(0.0);
+    rise->setEndValue(1.0);
+    rise->setEasingCurve(QEasingCurve::Linear);
 
-    connect(fadeOut, &QPropertyAnimation::finished, this, [=]() {
-        // 清理旧特效，在遮罩底下悄悄切到目标页
-        currentWidget->setGraphicsEffect(nullptr);
+    connect(rise, &QPropertyAnimation::finished, this, [=]() {
+        // ---- 第二拍：幕布已完全遮住内容区，在背后切页 ----
+        // 旧页被彻底挡住后才换上新页，用户看不到任何中间态
         rightStack_->setCurrentWidget(targetWidget);
 
-        // 遮罩淡出（150ms），露出新页面
-        auto* overlayEffect = new QGraphicsOpacityEffect(overlay);
-        overlay->setGraphicsEffect(overlayEffect);
-        overlayEffect->setOpacity(1.0);
-
-        auto* unveil = new QPropertyAnimation(overlayEffect, "opacity", this);
-        unveil->setDuration(150);
+        // ---- 第三拍：幕布按 PCL 的进入参数掀开 ----
+        // 纵向 16px（前段 5px / 250ms OutFluent，后段 11px / 350ms OutBack）
+        // 横向 10px（对应 PCL 滚动条的横向位移，350ms OutFluent）
+        // 透明度 350ms OutQuad（对应 PCL 的 AniEaseOutFluent Weak）
+        auto* unveil = new QPropertyAnimation(veilEffect, "opacity", this);
+        unveil->setDuration(kVeilUnveilMs);
         unveil->setStartValue(1.0);
         unveil->setEndValue(0.0);
-        unveil->setEasingCurve(QEasingCurve::InOutQuad);
+        unveil->setEasingCurve(QEasingCurve::OutQuad);
 
-        connect(unveil, &QPropertyAnimation::finished, overlay, &QWidget::deleteLater);
+        auto* drift = new QVariantAnimation(this);
+        drift->setDuration(kVeilUnveilMs);
+        drift->setStartValue(0.0);
+        drift->setEndValue(1.0);
+        drift->setEasingCurve(QEasingCurve::Linear); // 曲线由下面自行计算
+        connect(drift, &QVariantAnimation::valueChanged, veil,
+            [veil, veilRect](const QVariant& value) {
+                const double t  = value.toDouble();
+                const double t1 = qMin(t * kVeilUnveilMs / kVeilSlideMs, 1.0);// 纵向第一段进度
+
+                const int shiftY = qRound(5.0 * easeOutFluent(t1, 3)
+                                          + 11.0 * easeOutBack(t));
+                const int shiftX = qRound(kVeilShiftX * easeOutFluent(t, 3));
+
+                veil->setGeometry(veilRect.translated(-shiftX, -shiftY));
+            });
+
+        connect(unveil, &QPropertyAnimation::finished, veil, &QWidget::deleteLater);
         unveil->start(QAbstractAnimation::DeleteWhenStopped);
+        drift->start(QAbstractAnimation::DeleteWhenStopped);
     });
 
-    fadeOut->start(QAbstractAnimation::DeleteWhenStopped);
+    rise->start(QAbstractAnimation::DeleteWhenStopped);
 }
 
 void MainWindow::setupStyle() {
-    this->setStyleSheet(R"(
+    this->setStyleSheet(NFTheme::styleSheet(R"(
         #mainContainer {
-            background-color: #FFFFFF;
+            background-color: @bgPanel;
             border-radius: 8px;
-            border: 1px solid #D0D0D0;
+            border: 1px solid @borderInput;
         }
-
         #titleBar {
             background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                stop:0 #E87D0D,
-                stop:0.5 #F16436,
-                stop:1 #DBCDA0);
+                stop:0 @titleFrom,
+                stop:0.5 @titleMid,
+                stop:1 @titleTo);
             border-top-left-radius: 8px;
             border-top-right-radius: 8px;
         }
 
         QLabel#launcherName {
-            color: #FFFFFF;
+            color: @textOnAccent;
             font-size: 16px;
             font-weight: bold;
             letter-spacing: 1px;
@@ -269,39 +374,45 @@ void MainWindow::setupStyle() {
 
         QPushButton#btnNav {
             background: transparent;
-            color: #FFFFFF;
+            color: @textOnAccent;
             border: none;
             font-size: 14px;
             padding: 0 12px;
         }
         QPushButton#btnNav:hover {
-            background: rgba(255, 255, 255, 0.2);
+            background: @overlayWhite;
             border-radius: 4px;
+        }
+        /* 当前所在的那一边：底色加高亮，并用加粗与悬停态区分开 */
+        QPushButton#btnNav:checked {
+            background: @overlayWhite;
+            border-radius: 4px;
+            font-weight: bold;
         }
 
         QPushButton#btnSys {
             background: transparent;
-            color: #FFFFFF;
+            color: @textOnAccent;
             border: none;
             font-size: 14px;
         }
         QPushButton#btnSys:hover {
-            background: rgba(255, 255, 255, 0.2);
+            background: @overlayWhite;
         }
 
         QPushButton#btnClose {
             background: transparent;
-            color: #FFFFFF;
+            color: @textOnAccent;
             border: none;
             font-size: 14px;
         }
         QPushButton#btnClose:hover {
-            background: #E81123;
+            background: @closeHover;
             border-top-right-radius: 8px;
         }
 
         #contentArea {
-            background-color: #F3F4F6;
+            background-color: @bgPage;
             border-bottom-left-radius: 8px;
             border-bottom-right-radius: 8px;
         }
@@ -309,5 +420,5 @@ void MainWindow::setupStyle() {
         #rightStack {
             background-color: transparent;
         }
-    )");
+    )"));
 }

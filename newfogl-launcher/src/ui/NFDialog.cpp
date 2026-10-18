@@ -5,9 +5,13 @@
 #include <QMouseEvent>
 #include <QGraphicsDropShadowEffect>
 #include "NFButton.h"
+#include "NFTheme.h"
 
 /**
  * NFDialog.cpp - 纯自绘通用弹窗实现
+ *
+ * 说明：
+ *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
  *
  * @author NewFogL
  * @since 1.0.0
@@ -50,13 +54,13 @@ NFDialog::NFDialog(const QString& title, const QString& message, bool isInput, Q
     
     // 取消按钮
     auto *btnCancel = new NFButton("取消", this);
-    btnCancel->setStyleType(NFButton::StyleType::Outline); // 使用描边样式
+    btnCancel->setStyleType(NFButton::StyleType::Outline);
     btnCancel->setFixedSize(75, 32);
     connect(btnCancel, &NFButton::clicked, this, &QDialog::reject);
 
     // 确定按钮（主色调）
     auto *btnOk = new NFButton("确定", this);
-    btnOk->setStyleType(NFButton::StyleType::Primary); // 使用主色样式
+    btnOk->setStyleType(NFButton::StyleType::Primary);
     btnOk->setFixedSize(75, 32);
     connect(btnOk, &NFButton::clicked, this, &QDialog::accept);
 
@@ -66,25 +70,25 @@ NFDialog::NFDialog(const QString& title, const QString& message, bool isInput, Q
     layout->addLayout(btnLayout);
 
     // 简单的 QSS 处理输入框和文本
-    setStyleSheet(R"(
+    setStyleSheet(NFTheme::styleSheet(R"(
         QLabel#dialogMessage { 
-            color: #555555; 
+            color: @textSecondary; 
             font-size: 14px; 
             line-height: 1.5;
         }
         QLineEdit#dialogInput {
-            background-color: #F8F9FA;
-            border: 1px solid #D0D0D0;
+            background-color: @bgInput;
+            border: 1px solid @borderInput;
             border-radius: 6px;
             padding-left: 10px;
-            color: #333333;
+            color: @textPrimary;
             font-size: 14px;
         }
         QLineEdit#dialogInput:focus {
-            border: 1px solid #2C74F1;
-            background-color: #FFFFFF;
+            border: 1px solid @accent;
+            background-color: @bgPanel;
         }
-    )");
+    )"));
 }
 
 void NFDialog::paintEvent(QPaintEvent *event) {
@@ -94,12 +98,12 @@ void NFDialog::paintEvent(QPaintEvent *event) {
 
     // 绘制白色圆角背景
     QRect rect = this->rect().adjusted(5, 5, -5, -5); 
-    painter.setPen(QPen(QColor("#E0E0E0"), 1));
-    painter.setBrush(QColor("#FFFFFF"));
+    painter.setPen(QPen(QColor(NFTheme::kBorderSoft), 1));
+    painter.setBrush(QColor(NFTheme::kBgPanel));
     painter.drawRoundedRect(rect, 8, 8);
 
     // 绘制顶部标题
-    painter.setPen(QColor("#1A1A1A"));
+    painter.setPen(QColor(NFTheme::kTextStrong));
     QFont font = painter.font();
     font.setPixelSize(16);
     font.setBold(true);

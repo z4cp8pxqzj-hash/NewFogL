@@ -2,6 +2,7 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QScrollBar>
+#include "NFTheme.h"
 
 /**
  * LogPanel.cpp - 右侧日志输出面板实现
@@ -9,6 +10,9 @@
  * 职责：
  *   · 构建白底日志控制台
  *   · 增加顶部操作栏和清除按钮
+ *
+ * 说明：
+ *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
  *
  * @author NewFogL
  * @since 1.0.0
@@ -57,15 +61,15 @@ void LogPanel::appendLog(const QString& text) {
 }
 
 void LogPanel::setupStyle() {
-    this->setStyleSheet(R"(
+    this->setStyleSheet(NFTheme::styleSheet(R"(
         LogPanel {
-            background-color: #FFFFFF;
+            background-color: @bgPanel;
             border-bottom-right-radius: 8px;
         }
         
         /* 标题样式 */
         QLabel#logTitle {
-            color: #333333;
+            color: @textPrimary;
             font-size: 14px;
             font-weight: bold;
         }
@@ -73,31 +77,31 @@ void LogPanel::setupStyle() {
         /* 清除按钮：极简扁平风 */
         QPushButton#btnClear {
             background-color: transparent;
-            color: #999999;
-            border: 1px solid #EAEAEA;
+            color: @textMuted;
+            border: 1px solid @borderSoft;
             border-radius: 4px;
             font-size: 12px;
         }
         QPushButton#btnClear:hover {
-            background-color: #F5F5F5;
-            color: #E81123; /* 悬停时文字变红，提示有清空破坏性 */
-            border: 1px solid #FFC0C0;
+            background-color: @bgControl;
+            color: @closeHover;           /* 悬停时文字变闷红，提示有清空破坏性 */
+            border: 1px solid @borderDangerSoft;
         }
         QPushButton#btnClear:pressed {
-            background-color: #FFEBEB;
+            background-color: @bgDangerSoftPress;
         }
         
         /* 文本框 */
         QPlainTextEdit {
-            background-color: #F8F9FA; 
-            color: #333333;
-            border: 1px solid #EAEAEA;
+            background-color: @bgInput; 
+            color: @textPrimary;
+            border: 1px solid @borderSoft;
             border-radius: 6px;
             font-family: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace;
             font-size: 13px;
             padding: 12px;
-            selection-background-color: #2C74F1;
-            selection-color: #FFFFFF;
+            selection-background-color: @accent;
+            selection-color: @textOnAccent;
         }
-    )");
+    )"));
 }

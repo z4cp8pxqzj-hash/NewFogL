@@ -19,16 +19,118 @@
 #include <QSettings>
 #include <QMouseEvent>
 #include <QStyleOptionSlider>
+#include <QVariantAnimation>
+#include <QtMath>
 #include <filesystem>
 #include <windows.h>
 
 #include "NFButton.h"
 #include "NFDialog.h"
+#include "ModManagePage.h"
+#include "ExportPage.h"
+#include "NFTheme.h"
 #include "core/PathResolver.h"
 #include "core/Logger.h"
 #include "instance/InstanceManager.h"
 #include "resource/ResourceExtractor.h"
 #include "fs/FileUtil.h"
+
+// ---------------------------------------------------------------------------
+// NavListWidget - 左侧导航列表（选中底片会滑动）
+//
+// 职责：
+//   · 在基类绘制文字之前，先画好"选中底片"
+//   · 底片位置由 pillRow_ 决定，允许小数以表示正在两行之间滑动
+//
+// 不负责：
+//   · 页面切换（由 InstanceSettingsPage 负责）
+//   · 无有效行时的表现（行号越界则不画底片）
+//
+// 依赖：
+//   · QListWidget::visualItemRect - 取得每一行的实际位置
+//   · NFTheme - 底片配色
+//
+// 被依赖：
+//   · InstanceSettingsPage::setupUi
+// ---------------------------------------------------------------------------
+
+// 与 QSS 中 ::item 的 margin-bottom 保持一致，底片要扣掉这段间距
+constexpr int kItemGap = 5;
+
+// 底片滑动时长（毫秒）
+constexpr int kNavSlideMs = 180;
+
+class NavListWidget : public QListWidget {
+public:
+    explicit NavListWidget(QWidget* parent = nullptr) : QListWidget(parent) {}
+
+    /**
+     * 设置底片所在的行号，允许小数表示正在两行之间滑动
+     *
+     * @param row 行号（可为小数）
+     */
+    void setPillRow(qreal row) {
+        pillRow_ = row;
+        viewport()->update();
+    }
+
+    /**
+     * 读取底片当前所在行号
+     *
+     * @return 行号（可为小数）
+     */
+    qreal pillRow() const { return pillRow_; }
+
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        // 先画底片，再交给基类把文字叠上去，避免底片盖住文字
+        const QRect pill = pillRect();
+        if (pill.isValid()) {
+            QPainter painter(viewport());
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(NFTheme::kNavSelBg));
+            painter.drawRoundedRect(pill, 6, 6);
+        }
+        QListWidget::paintEvent(event);
+    }
+
+private:
+    /**
+     * 取得某一行的矩形
+     *
+     * @param row 行号
+     * @return 该行矩形；行号越界返回空矩形
+     */
+    QRect rowRect(int row) const {
+        if (row < 0 || row >= count()) return QRect();
+        return visualItemRect(item(row));
+    }
+
+    /**
+     * 计算底片当前应落在的矩形
+     *
+     * 行号取整得到相邻两行，再按小数部分在两者的 top 之间插值
+     *
+     * @return 底片矩形；相邻两行都无效时返回空矩形
+     */
+    QRect pillRect() const {
+        const int lower = qFloor(pillRow_);
+        const QRect lowerRect = rowRect(lower);
+        const QRect upperRect = rowRect(lower + 1);
+
+        if (!lowerRect.isValid() && !upperRect.isValid()) return QRect();
+        if (!lowerRect.isValid()) return upperRect.adjusted(0, 0, 0, -kItemGap);
+        if (!upperRect.isValid()) return lowerRect.adjusted(0, 0, 0, -kItemGap);
+
+        const qreal t = pillRow_ - lower;
+        QRect pill = lowerRect;
+        pill.moveTop(lowerRect.top() + qRound((upperRect.top() - lowerRect.top()) * t));
+        return pill.adjusted(0, 0, 0, -kItemGap);
+    }
+
+    qreal pillRow_ = 0.0;
+};
 
 // ---------------------------------------------------------------------------
 // GBSlider - 支持"点哪跳哪"的横向滑块
@@ -118,7 +220,7 @@ protected:
 };
 
 // ---------------------------------------------------------------------------
-// SystemBar - 系统已用内存条（蓝色，右→左填充）
+// SystemBar - 系统已用内存条（主色，右→左填充）
 // ---------------------------------------------------------------------------
 class SystemBar : public QWidget {
 public:
@@ -145,11 +247,11 @@ protected:
         int blueW = qBound(0, (int)(usedMB_ * scale), w);
 
         p.setPen(Qt::NoPen);
-        p.setBrush(QColor("#2C74F1"));
+        p.setBrush(QColor(NFTheme::kAccent));
         if (blueW > 0)
             p.drawRoundedRect(QRect(w - blueW, 0, blueW, h), 4, 4);
 
-        p.setPen(QColor("#333333"));
+        p.setPen(QColor(NFTheme::kTextPrimary));
         QFont f = p.font();
         f.setPixelSize(10);
         p.setFont(f);
@@ -214,11 +316,11 @@ protected:
         int orangeW = qBound(0, (int)(allocMB_ * scale), w);
 
         p.setPen(Qt::NoPen);
-        p.setBrush(QColor("#E87D0D"));
+        p.setBrush(QColor(NFTheme::kIndustry));
         if (orangeW > 0)
             p.drawRoundedRect(QRect(0, 0, orangeW, h), 4, 4);
 
-        p.setPen(QColor("#333333"));
+        p.setPen(QColor(NFTheme::kTextPrimary));
         QFont f = p.font();
         f.setPixelSize(11);
         p.setFont(f);
@@ -237,11 +339,17 @@ private:
  * InstanceSettingsPage.cpp - 实例设置页四大板块的实现
  *
  * 职责：
- *   · setupUi：顶部返回栏 + 左侧导航 + 右侧 QStackedWidget 四个子页面
+ *   · setupUi：顶部返回栏 + 左侧导航（选中底片可滑动）+ 右侧 QStackedWidget 四个子页面
  *   · createOverviewPage：版本名卡片 → 修改版本名 → 快捷方式 → 高级管理
  *   · createSettingsPage：Java 选择 + 内存分配 + 自动进服 + JVM 参数
  *   · loadSettings / saveSettings：按实例名持久化上次配置到 QSettings
  *   · refreshBars：刷新系统已用内存、滑块可分配范围与分配条刻度
+ *
+ * 说明：
+ *   · 导航选中高亮由 NavListWidget 自绘，样式表不再负责画选中背景
+ *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
+ *   · Mod 管理页与导出页均为独立类，本文件只负责挂接与实例名同步
+ *   · 本文件的样式表同时服务于子页面（卡片 / 输入框 / 复选框），改一处全页生效
  *
  * @author NewFogL
  * @since 1.0.0
@@ -256,6 +364,12 @@ void InstanceSettingsPage::setInstanceName(const QString& instanceName) {
     currentInstanceName_ = instanceName;
     if (nameLabel_) {
         nameLabel_->setText(instanceName);
+    }
+    if (modPage_) {
+        modPage_->setInstanceName(instanceName);
+    }
+    if (exportPage_) {
+        exportPage_->setInstanceName(instanceName);
     }
     loadSettings();
 }
@@ -377,13 +491,16 @@ void InstanceSettingsPage::setupUi() {
     auto *navLayout = new QVBoxLayout(navContainer);
     navLayout->setContentsMargins(15, 20, 15, 20);
 
-    navList_ = new QListWidget(navContainer);
+    // 用自绘列表，选中高亮才能滑动
+    auto *navList = new NavListWidget(navContainer);
+    navList_ = navList;
     navList_->setObjectName("navList");
     navList_->addItem("概览");
     navList_->addItem("设置");
     navList_->addItem("Mod 管理");
     navList_->addItem("导出");
     navList_->setCurrentRow(0);
+    navList->setPillRow(0); // 初始就位，不播动画
     navLayout->addWidget(navList_);
 
     pageStack_ = new QStackedWidget(this);
@@ -392,8 +509,10 @@ void InstanceSettingsPage::setupUi() {
 
     pageStack_->addWidget(createOverviewPage());
     pageStack_->addWidget(createSettingsPage());
-    pageStack_->addWidget(createPlaceholderPage("Mod 管理功能开发中..."));
-    pageStack_->addWidget(createPlaceholderPage("导出功能开发中..."));
+    modPage_ = new ModManagePage(pageStack_);
+    pageStack_->addWidget(modPage_);
+    exportPage_ = new ExportPage(pageStack_);
+    pageStack_->addWidget(exportPage_);
 
     contentLayout->addWidget(navContainer);
     contentLayout->addWidget(pageStack_, 1);
@@ -401,6 +520,24 @@ void InstanceSettingsPage::setupUi() {
     mainLayout->addLayout(contentLayout, 1);
 
     connect(navList_, &QListWidget::currentRowChanged, pageStack_, &QStackedWidget::setCurrentIndex);
+
+    // 选中行变化时让底片滑过去
+    connect(navList_, &QListWidget::currentRowChanged, this, [this, navList](int row) {
+        if (row < 0) return;
+
+        // 停掉还在跑的旧动画，避免两个动画抢同一块底片
+        const auto running = navList_->findChildren<QVariantAnimation*>();
+        for (auto* animation : running) animation->stop();
+
+        auto* slide = new QVariantAnimation(navList_);
+        slide->setDuration(kNavSlideMs);
+        slide->setStartValue(navList->pillRow());
+        slide->setEndValue(double(row));
+        slide->setEasingCurve(QEasingCurve::OutCubic);
+        connect(slide, &QVariantAnimation::valueChanged, navList,
+            [navList](const QVariant& value) { navList->setPillRow(value.toDouble()); });
+        slide->start(QAbstractAnimation::DeleteWhenStopped);
+    });
 }
 
 QWidget* InstanceSettingsPage::createOverviewPage() {
@@ -608,13 +745,13 @@ QWidget* InstanceSettingsPage::createSettingsPage() {
         "如启动后崩溃，通常是部分 Mod 的 jar 要求 Java 17，\n"
         "与加载器本身无关。");
     warn21->setWordWrap(true);
-    warn21->setStyleSheet(
-        "color: #E87D0D;"
+    warn21->setStyleSheet(NFTheme::styleSheet(
+        "color: @industry;"
         "font-size: 12px;"
-        "background-color: #FFF8F0;"
-        "border: 1px solid #F0D0A0;"
+        "background-color: @tipBg;"
+        "border: 1px solid @tipBorder;"
         "border-radius: 4px;"
-        "padding: 8px;");
+        "padding: 8px;"));
     warn21->hide();
     c1->addWidget(warn21);
 
@@ -789,39 +926,30 @@ QWidget* InstanceSettingsPage::createSettingsPage() {
     return scrollArea;
 }
 
-QWidget* InstanceSettingsPage::createPlaceholderPage(const QString& title) {
-    auto *w = new QWidget();
-    auto *l = new QVBoxLayout(w);
-    auto *label = new QLabel(title);
-    label->setAlignment(Qt::AlignCenter);
-    label->setStyleSheet("font-size: 18px; color: #999;");
-    l->addWidget(label);
-    return w;
-}
-
 void InstanceSettingsPage::setupStyle() {
-    this->setStyleSheet(R"(
-        InstanceSettingsPage { background-color: #F3F4F6; }
-        #topBar { background-color: #FFFFFF; border-bottom: 1px solid #EAEAEA; }
-        QLabel#titleLabel { color: #333333; font-size: 16px; font-weight: bold; }
+    this->setStyleSheet(NFTheme::styleSheet(R"(
+        InstanceSettingsPage { background-color: @bgPage; }
+        #topBar { background-color: @bgPanel; border-bottom: 1px solid @borderSoft; }
+        QLabel#titleLabel { color: @textPrimary; font-size: 16px; font-weight: bold; }
 
-        #navContainer { background-color: #FFFFFF; border-right: 1px solid #EAEAEA; }
+        #navContainer { background-color: @bgPanel; border-right: 1px solid @borderSoft; }
         QListWidget#navList {
             background: transparent; border: none; outline: none; font-size: 14px;
         }
         QListWidget#navList::item {
-            padding: 12px 15px; border-radius: 6px; margin-bottom: 5px; color: #333;
+            padding: 12px 15px; border-radius: 6px; margin-bottom: 5px; color: @textPrimary;
         }
+        /* 选中背景由 NavListWidget 自绘（样式表画不了动画，只能瞬间跳变） */
         QListWidget#navList::item:selected {
-            background-color: #EBF2FF; color: #2C74F1; font-weight: bold;
+            color: @accent; font-weight: bold;
         }
 
         #pageStack { background: transparent; }
         QScrollArea { border: none; background: transparent; }
 
         QWidget#settingCard {
-            background-color: #FFFFFF;
-            border: 1px solid #EAEAEA;
+            background-color: @bgPanel;
+            border: 1px solid @borderSoft;
             border-radius: 8px;
             padding: 15px;
         }
@@ -829,24 +957,24 @@ void InstanceSettingsPage::setupStyle() {
         QLabel#cardTitle {
             font-size: 14px;
             font-weight: bold;
-            color: #333333;
+            color: @textPrimary;
         }
-        QLabel { font-size: 13px; color: #333; }
+        QLabel { font-size: 13px; color: @textPrimary; }
         QLabel#boldText { font-size: 15px; font-weight: bold; }
 
         QComboBox, QLineEdit, QTextEdit {
-            background-color: #F8F9FA;
-            border: 1px solid #D0D0D0;
+            background-color: @bgInput;
+            border: 1px solid @borderInput;
             border-radius: 4px;
             padding: 6px;
             font-size: 13px;
         }
         QComboBox:focus, QLineEdit:focus, QTextEdit:focus {
-            border: 1px solid #2C74F1;
-            background-color: #FFFFFF;
+            border: 1px solid @accent;
+            background-color: @bgPanel;
         }
         QComboBox { padding-right: 20px; }
 
-        QCheckBox, QRadioButton { font-size: 13px; color: #333; spacing: 8px; }
-    )");
+        QCheckBox, QRadioButton { font-size: 13px; color: @textPrimary; spacing: 8px; }
+    )"));
 }

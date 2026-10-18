@@ -1,12 +1,25 @@
 #include "Sidebar.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QComboBox>
 #include "instance/InstanceManager.h"
 #include "NFSwitch.h"
-#include <QSettings> // 新增：用于保存 UI 状态
+#include "NFTheme.h"
+#include <QSettings>
 
 /**
  * Sidebar.cpp - 启动器左侧边栏实现
+ *
+ * 职责：
+ *   · 登录方式切换（正版 / 离线）
+ *   · 展示当前玩家名
+ *   · 底部提供启动、实例选择、实例设置三个入口
+ *
+ * 说明：
+ *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
+ *   · Sidebar.h 仅前置声明控件类型，故此处需包含其完整定义
  *
  * @author NewFogL
  * @since 1.0.0
@@ -37,7 +50,7 @@ void Sidebar::setCurrentInstance(const QString& instanceName) {
             comboInstances_->setCurrentIndex(comboInstances_->count() - 1);
         }
         
-        // 【核心新增】使用 QSettings 记录当前选中的实例
+        // 使用 QSettings 记录当前选中的实例
         QSettings settings("NewFogL", "Launcher");
         settings.setValue("lastInstance", instanceName);
         
@@ -91,12 +104,16 @@ void Sidebar::setupUi() {
 
     auto updateLoginStyle = [this](bool isOnline) {
         if (isOnline) {
-            labelOnline_->setStyleSheet("background-color: #2C74F1; color: #FFFFFF; border-radius: 13px; font-size: 13px; font-weight: bold;");
-            labelOffline_->setStyleSheet("background-color: #F0F0F0; color: #999999; border-radius: 13px; font-size: 13px;");
+            labelOnline_->setStyleSheet(NFTheme::styleSheet(
+                "background-color: @accent; color: @textOnAccent; border-radius: 13px; font-size: 13px; font-weight: bold;"));
+            labelOffline_->setStyleSheet(NFTheme::styleSheet(
+                "background-color: @bgPillIdle; color: @textMuted; border-radius: 13px; font-size: 13px;"));
             userNameLabel_->setText("正版玩家");
         } else {
-            labelOnline_->setStyleSheet("background-color: #F0F0F0; color: #999999; border-radius: 13px; font-size: 13px;");
-            labelOffline_->setStyleSheet("background-color: #2C74F1; color: #FFFFFF; border-radius: 13px; font-size: 13px; font-weight: bold;");
+            labelOnline_->setStyleSheet(NFTheme::styleSheet(
+                "background-color: @bgPillIdle; color: @textMuted; border-radius: 13px; font-size: 13px;"));
+            labelOffline_->setStyleSheet(NFTheme::styleSheet(
+                "background-color: @accent; color: @textOnAccent; border-radius: 13px; font-size: 13px; font-weight: bold;"));
             userNameLabel_->setText("离线玩家");
         }
     };
@@ -161,21 +178,21 @@ void Sidebar::setupUi() {
 }
 
 void Sidebar::setupStyle() {
-    this->setStyleSheet(R"(
+    this->setStyleSheet(NFTheme::styleSheet(R"(
         Sidebar {
-            background-color: #FFFFFF;
-            border-right: 1px solid #EAEAEA;
+            background-color: @bgPanel;
+            border-right: 1px solid @borderSoft;
             border-bottom-left-radius: 8px;
         }
         QLabel#userName {
-            color: #333333;
+            color: @textPrimary;
             font-size: 16px;
             font-weight: bold;
         }
         
         QPushButton#btnLaunch {
-            background-color: #2C74F1;
-            color: #FFFFFF;
+            background-color: @accent;
+            color: @textOnAccent;
             border: none;
             border-radius: 8px;
             font-size: 14px;
@@ -183,32 +200,37 @@ void Sidebar::setupStyle() {
             text-align: center; 
         }
         QPushButton#btnLaunch:hover {
-            background-color: #3B82F6;
+            background-color: @accentHover;
         }
         QPushButton#btnLaunch:pressed {
-            background-color: #1D5EC4;
+            background-color: @accentPress;
         }
         QPushButton#btnLaunch:disabled {
-            background-color: #F0F0F0;
-            color: #A0A0A0;
-            border: 1px solid #E0E0E0;
+            background-color: @bgControl;
+            color: @textDisabled;
+            border: 1px solid @borderDisabled;
         }
         
+        /* 次按钮：浅灰底 + 1px 中灰细边，圆角沿用原来的 8px */
         QPushButton#btnSub {
-            background-color: #FFFFFF;
-            color: #333333;
-            border: 1px solid #D0D0D0;
+            background-color: @bgControl;
+            color: @textStrong;
+            border: 1px solid @borderControl;
             border-radius: 8px;
             font-size: 13px;
             text-align: center; 
         }
         QPushButton#btnSub:hover {
-            background-color: #F5F5F5;
+            background-color: @bgControlHover;
+            border: 1px solid @borderControlHover;
+        }
+        QPushButton#btnSub:pressed {
+            background-color: @bgControlPress;
         }
         QPushButton#btnSub:disabled {
-            background-color: #F9F9F9;
-            color: #C0C0C0;
-            border: 1px solid #E5E5E5;
+            background-color: @bgDisabled;
+            color: @textDisabled;
+            border: 1px solid @borderDisabled;
         }
-    )");
+    )"));
 }
