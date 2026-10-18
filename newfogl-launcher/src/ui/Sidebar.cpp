@@ -13,13 +13,13 @@
  * Sidebar.cpp - 启动器左侧边栏实现
  *
  * 职责：
- *   · 登录方式切换（正版 / 离线）
+ *   · 登录方式切换（正版 / 离线），并把选择持久化到 QSettings
  *   · 展示当前玩家名
  *   · 底部提供启动、实例选择、实例设置三个入口
  *
  * 说明：
  *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
- *   · Sidebar.h 仅前置声明控件类型，故此处需包含其完整定义
+ *   · Sidebar.h 只做前置声明，故此处需包含控件的完整定义
  *
  * @author NewFogL
  * @since 1.0.0
@@ -79,6 +79,10 @@ void Sidebar::setupUi() {
     layout->setContentsMargins(20, 20, 20, 20);
     layout->setSpacing(20);
 
+    // 读取上次选择的登录方式（默认正版），避免每次进来都重置
+    QSettings settings("NewFogL", "Launcher");
+    const bool isOnlineSaved = settings.value("login/isOnline", true).toBool();
+
     // 1. 登录切换区
     auto *loginLayout = new QHBoxLayout();
     loginLayout->addStretch(); 
@@ -88,7 +92,7 @@ void Sidebar::setupUi() {
     labelOnline_->setFixedSize(54, 26);
     
     switchLogin_ = new NFSwitch(this);
-    switchLogin_->setOn(true); 
+    switchLogin_->setOn(isOnlineSaved, false);   // 不播动画，直接落到上次的位置
     
     labelOffline_ = new QLabel("离线", this);
     labelOffline_->setAlignment(Qt::AlignCenter);
@@ -120,6 +124,10 @@ void Sidebar::setupUi() {
 
     connect(switchLogin_, &NFSwitch::toggled, this, [updateLoginStyle](bool on) {
         updateLoginStyle(on);
+
+        // 记下这次的选择，下次进来沿用它
+        QSettings settings("NewFogL", "Launcher");
+        settings.setValue("login/isOnline", on);
     });
 
     // 2. 玩家信息区
@@ -133,7 +141,7 @@ void Sidebar::setupUi() {
     nameLayout->addStretch();
     layout->addLayout(nameLayout, 1);
 
-    updateLoginStyle(true);
+    updateLoginStyle(isOnlineSaved);
 
     // 3. 底部按钮区
     auto *bottomLayout = new QVBoxLayout();
