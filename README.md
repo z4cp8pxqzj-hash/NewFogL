@@ -95,3 +95,7 @@ NewFogL 想让这件事简单一点：**一个实例，三种 mod 都能装。**
 ## 反馈
 
 项目处于早期开发阶段。有建议可以发邮件到 xysxys1001@qq.com。
+
+## 第三方组件与许可
+
+本项目使用的第三方组件（主要是 Qt）及其许可条款，详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。

@@ -6,8 +6,10 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# 静态编译的 Qt 6.12.0 装在仓库内的 Qt/6.12.0-static/
+# 换成静态 Qt 后不再需要 windeployqt：所有 Qt 代码都会链进 exe，旁边没有任何 Qt DLL 可拷
 if(NOT DEFINED CMAKE_PREFIX_PATH)
-    set(CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/../Qt/6.12.0/msvc2022_64")
+    set(CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/../Qt/6.12.0-static")
 endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
@@ -18,6 +20,11 @@ set(CMAKE_AUTOUIC ON)
 
 if(MSVC)
     add_compile_options(/utf-8)
+
+    # Release 体积优化：/GL 全程序优化 + /LTCG 链接期优化，
+    # 让链接器能折叠重复代码、丢掉没被调用的函数
+    add_compile_options($<$<CONFIG:Release>:/GL>)
+    add_link_options($<$<CONFIG:Release>:/LTCG>)
 endif()
 
 set(SOURCES
@@ -65,7 +72,7 @@ set(SOURCES
     src/resource/VersionChecker.cpp
     src/resource/ResourceExtractor.h
     src/resource/ResourceExtractor.cpp
-        src/resource/ModJarReader.h
+    src/resource/ModJarReader.h
     src/resource/ModJarReader.cpp
     
     src/instance/InstanceConfig.h
@@ -86,7 +93,7 @@ set(SOURCES
     src/app/LaunchFlow.h
     src/app/LaunchFlow.cpp
     
-        src/ui/NFTheme.h
+    src/ui/NFTheme.h
     src/ui/NFTheme.cpp
     src/ui/FramelessWindow.h
     src/ui/FramelessWindow.cpp
@@ -108,9 +115,9 @@ set(SOURCES
     src/ui/NFSwitch.cpp
     src/ui/NFDialog.h
     src/ui/NFDialog.cpp
-        src/ui/ModManagePage.h
+    src/ui/ModManagePage.h
     src/ui/ModManagePage.cpp
-        src/ui/ExportPage.h
+    src/ui/ExportPage.h
     src/ui/ExportPage.cpp
 
 )
@@ -127,24 +134,13 @@ target_link_libraries(NewFogL PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    # 静态 Qt 不会自动挂插件，这两条必须显式链上：
+    # 前者是 Windows 平台插件（少了它一启动就闪退），
+    # 后者是原生 Windows 外观（少了它会退回 Fusion 风格）
+    Qt6::QWindowsIntegrationPlugin
+    Qt6::QModernWindowsStylePlugin
     shell32
     user32
     gdi32
     advapi32
 )
-
-if(WIN32)
-    get_filename_component(QT_BIN_DIR "${CMAKE_PREFIX_PATH}/bin" ABSOLUTE)
-    find_program(WINDEPLOYQT_EXE windeployqt HINTS "${QT_BIN_DIR}")
-
-    if(WINDEPLOYQT_EXE)
-        add_custom_command(TARGET NewFogL POST_BUILD
-            COMMAND "${WINDEPLOYQT_EXE}"
-                --no-translations
-                --no-system-d3d-compiler
-                --no-opengl-sw
-                "$<TARGET_FILE:NewFogL>"
-            COMMENT "正在自动复制 Qt 依赖库 (windeployqt)..."
-        )
-    endif()
-endif()

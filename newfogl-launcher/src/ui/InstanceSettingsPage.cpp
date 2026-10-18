@@ -377,6 +377,10 @@ void InstanceSettingsPage::setInstanceName(const QString& instanceName) {
 void InstanceSettingsPage::loadSettings() {
     if (currentInstanceName_.isEmpty() || currentInstanceName_ == "未选择实例") return;
 
+    // 恢复期间禁止回写：下面恢复单选钮时会触发 toggled → saveSettings，
+    // 那会把刚从存档读到的值覆盖成滑块此刻的旧值
+    loading_ = true;
+
     QSettings settings("NewFogL", "Launcher");
     QString key = "instance/" + currentInstanceName_;
 
@@ -404,9 +408,13 @@ void InstanceSettingsPage::loadSettings() {
     }
 
     refreshBars();
-}
 
+    loading_ = false;
+}
 void InstanceSettingsPage::saveSettings() {
+    // 恢复配置的过程中不要回写，否则会把刚读出来的值覆盖掉
+    if (loading_) return;
+
     if (currentInstanceName_.isEmpty() || currentInstanceName_ == "未选择实例") return;
 
     QSettings settings("NewFogL", "Launcher");

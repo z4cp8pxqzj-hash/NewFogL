@@ -103,4 +103,6 @@ private:
     // 内存条
     class SystemBar *sysBar_   = nullptr;
     class AllocBar   *allocBar_ = nullptr;
+
+    bool loading_ = false;   // 正在恢复配置，此期间禁止回写
 };
