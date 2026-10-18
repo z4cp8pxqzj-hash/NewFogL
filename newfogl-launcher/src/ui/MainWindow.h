@@ -16,8 +16,6 @@ class InstanceSettingsPage;
 /**
  * MainWindow.h - 启动器主窗口
  *
- * 文档依据：UI设计文档 一 2
- *
  * 职责：
  *   · 组装自绘标题栏（启动器名 + 导航按钮 + 窗口按钮）与左右分栏布局
  *   · 通过 QStackedWidget 管理右侧内容区的页面切换
@@ -79,6 +77,7 @@ private:
 
     QWidget *mainContainer_;
     QWidget *titleBar_;
+    QWidget *contentArea_;
 
     // 标题栏左侧的启动器名
     QLabel *launcherNameLabel_;

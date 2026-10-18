@@ -236,8 +236,6 @@ private:
 /**
  * InstanceSettingsPage.cpp - 实例设置页四大板块的实现
  *
- * 文档依据：UI设计文档 三 页面3
- *
  * 职责：
  *   · setupUi：顶部返回栏 + 左侧导航 + 右侧 QStackedWidget 四个子页面
  *   · createOverviewPage：版本名卡片 → 修改版本名 → 快捷方式 → 高级管理

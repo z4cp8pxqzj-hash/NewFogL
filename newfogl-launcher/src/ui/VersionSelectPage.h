@@ -11,7 +11,7 @@ class NFListWidget;
 /**
  * VersionSelectPage.h - 版本选择页面
  *
- * 文档依据：PCL2 版本选择页面布局、UI 高度自定义规范
+ * 文档依据：借鉴 PCL 现有布局
  *
  * 职责：
  *   · 左侧展示真实的 .minecraft 目录列表

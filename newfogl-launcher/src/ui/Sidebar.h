@@ -11,8 +11,6 @@ class NFSwitch;
 /**
  * Sidebar.h - 启动器左侧边栏
  *
- * 文档依据：11 UI设计文档 四、左栏
- *
  * @author NewFogL
  * @since 1.0.0
  */

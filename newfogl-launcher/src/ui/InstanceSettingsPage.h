@@ -13,8 +13,6 @@ class NFButton;
 /**
  * InstanceSettingsPage.h - 实例设置页面
  *
- * 文档依据：UI设计文档 三 页面3
- *
  * 职责：
  *   · 左侧 220px 导航栏 + 右侧 QStackedWidget 四个子页面
  *   · 概览页：版本名修改、快捷方式、高级管理
