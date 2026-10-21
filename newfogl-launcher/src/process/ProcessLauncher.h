@@ -26,7 +26,7 @@
  *   · Logger
  *
  * 被依赖：
- *   · main 流程 - 阶段 4~10 调用加载器
+ *   · app/LaunchFlow - 启动流程拉起加载器
  *
  * 说明：
  *   · exitCode 用 unsigned long 而不是 DWORD，避免 .h 暴露 <windows.h>
@@ -77,15 +77,18 @@ namespace NewFogL {
          *
          * 文档依据：04 号文档 7.1 节、02 号接口文档 2.1 节
          *
-         * @param jre21Path      jre-21 的 java.exe 路径
-         * @param loaderJarPath  newfog-loader.jar 路径
-         * @param instanceName   实例名
-         * @param modsDir        mod 源目录
-         * @param cacheDir       缓存目录
-         * @param versionsDir    versions 目录
-         * @param configPath     instance.json 路径
-         * @param logFilePath    日志文件路径
-         * @param onOutput       每行输出回调，可为空
+         * @param jre21Path          jre-21 的 java.exe 路径
+         * @param loaderJarPath      newfog-loader.jar 路径
+         * @param instanceName       实例名
+         * @param modsDir            mod 源目录
+         * @param cacheDir           缓存目录
+         * @param versionsDir        versions 目录
+         * @param configPath         instance.json 路径
+         * @param logFilePath        日志文件路径
+         * @param onOutput           每行输出回调，可为空
+         * @param playerName         玩家名；为空则不追加该参数
+         * @param playerUuid         玩家 UUID；为空则不追加该参数
+         * @param disableMultiplayer 是否要求加载器禁用游戏内多人
          * @return 执行结果
          *
          * 注意事项：
@@ -102,7 +105,10 @@ namespace NewFogL {
             const std::string& versionsDir,
             const std::string& configPath,
             const std::string& logFilePath,
-            std::function<void(const std::string&)> onOutput);
+            std::function<void(const std::string&)> onOutput,
+            const std::string& playerName = "",
+            const std::string& playerUuid = "",
+            bool disableMultiplayer = false);
     };
 
 }

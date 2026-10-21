@@ -26,6 +26,7 @@
  *   · 控件集参照 PCL 的 PageInstanceExport.xaml，已删去与本项目无关的项与高级选项卡片
  *   · 层级缩进沿用 PCL 的 0 / 26 像素
  *   · 卡片、输入框、复选框不做自绘样式，交由父页样式表统一处理
+ *   · 游戏本体与协议（Licence 文件）固定勾选且不可取消
  *
  * @author NewFogL
  * @since 1.0.0
@@ -260,8 +261,8 @@ void ExportPage::setupUi() {
 
     bindSubOptions(rowSaves, { panSaves });
 
-    optionsLayout->addWidget(createOption(QString(), "协议", "Licence 文件", true, 0));
-    optionsLayout->addWidget(createOption(QString(), "多人游戏服务器列表", QString(), false, 0));
+    // 协议：默认勾选且禁用，等同于必须携带 Licence 文件
+    optionsLayout->addWidget(createOption(QString(), "协议", "Licence 文件", true, 0, false));
     optionsLayout->addWidget(createOption("checkOptionsJava", "版本文件夹中的 Java", QString(), true, 0));
 
     layout->addWidget(cardOptions);

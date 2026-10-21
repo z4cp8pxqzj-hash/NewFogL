@@ -78,6 +78,12 @@ namespace NewFogL {
             }
         }
 
+        if (j.contains("offline") && j["offline"].is_object()) {
+            const auto& jo = j["offline"];
+            cfg.offline.username = getString(jo, "username", cfg.offline.username);
+            cfg.offline.uuid     = getString(jo, "uuid", cfg.offline.uuid);
+        }
+
         if (j.contains("java") && j["java"].is_object()) {
             const auto& jv = j["java"];
             cfg.java.jre17Path      = getString(jv, "jre17Path", "");
@@ -111,8 +117,68 @@ namespace NewFogL {
             }
         }
 
+        if (j.contains("launch") && j["launch"].is_object()) {
+            const auto& jlv = j["launch"];
+            cfg.launch.launcherVisibility =
+                getString(jlv, "launcherVisibility", cfg.launch.launcherVisibility);
+            cfg.launch.processPriority =
+                getString(jlv, "processPriority", cfg.launch.processPriority);
+            cfg.launch.windowSize =
+                getString(jlv, "windowSize", cfg.launch.windowSize);
+        }
+
+        if (j.contains("memory") && j["memory"].is_object()) {
+            const auto& jm = j["memory"];
+            cfg.memory.autoMode =
+                getBool(jm, "autoMode", cfg.memory.autoMode);
+            cfg.memory.allocMB =
+                getInt(jm, "allocMB", cfg.memory.allocMB);
+            cfg.memory.optimizeBeforeLaunch =
+                getBool(jm, "optimizeBeforeLaunch", cfg.memory.optimizeBeforeLaunch);
+        }
+
+        if (j.contains("advanced") && j["advanced"].is_object()) {
+            const auto& ja = j["advanced"];
+            cfg.advanced.gcMode =
+                getString(ja, "gcMode", cfg.advanced.gcMode);
+            cfg.advanced.disableLaunchWrapper =
+                getBool(ja, "disableLaunchWrapper", cfg.advanced.disableLaunchWrapper);
+            cfg.advanced.disableUnsafeAgent =
+                getBool(ja, "disableUnsafeAgent", cfg.advanced.disableUnsafeAgent);
+            cfg.advanced.highPerformanceGpu =
+                getBool(ja, "highPerformanceGpu", cfg.advanced.highPerformanceGpu);
+            cfg.advanced.experimentalFeatures =
+                getBool(ja, "experimentalFeatures", cfg.advanced.experimentalFeatures);
+        }
+
+        if (j.contains("background") && j["background"].is_object()) {
+            const auto& jb = j["background"];
+            cfg.background.fitMode =
+                getString(jb, "fitMode", cfg.background.fitMode);
+            cfg.background.opacity =
+                getInt(jb, "opacity", cfg.background.opacity);
+            cfg.background.blur =
+                getInt(jb, "blur", cfg.background.blur);
+            cfg.background.colorOverlay =
+                getBool(jb, "colorOverlay", cfg.background.colorOverlay);
+        }
+
+        if (j.contains("accessibility") && j["accessibility"].is_object()) {
+            cfg.accessibility.autoChinese =
+                getBool(j["accessibility"], "autoChinese", cfg.accessibility.autoChinese);
+        }
+
         Logger::instance().info(kLogModule, "配置加载成功: " + path);
         return cfg;
+    }
+
+    bool Config::hasLoggedInAccount(const GlobalConfig& config) {
+        for (const auto& acc : config.accounts) {
+            if (acc.type == "microsoft" && !acc.username.empty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     void Config::saveGlobal(const std::string& path, const GlobalConfig& config) {
@@ -133,6 +199,11 @@ namespace NewFogL {
             ja["isDefault"]    = a.isDefault;
             j["accounts"].push_back(ja);
         }
+
+        j["offline"] = {
+            {"username", config.offline.username},
+            {"uuid",     config.offline.uuid}
+        };
 
         j["java"] = {
             {"jre17Path",      config.java.jre17Path},
@@ -155,6 +226,37 @@ namespace NewFogL {
         j["logging"] = {
             {"debugEnabled",  config.logging.debugEnabled},
             {"consoleFilter", config.logging.consoleFilter}
+        };
+
+        j["launch"] = {
+            {"launcherVisibility", config.launch.launcherVisibility},
+            {"processPriority",    config.launch.processPriority},
+            {"windowSize",         config.launch.windowSize}
+        };
+
+        j["memory"] = {
+            {"autoMode",             config.memory.autoMode},
+            {"allocMB",              config.memory.allocMB},
+            {"optimizeBeforeLaunch", config.memory.optimizeBeforeLaunch}
+        };
+
+        j["advanced"] = {
+            {"gcMode",               config.advanced.gcMode},
+            {"disableLaunchWrapper", config.advanced.disableLaunchWrapper},
+            {"disableUnsafeAgent",   config.advanced.disableUnsafeAgent},
+            {"highPerformanceGpu",   config.advanced.highPerformanceGpu},
+            {"experimentalFeatures", config.advanced.experimentalFeatures}
+        };
+
+        j["background"] = {
+            {"fitMode",      config.background.fitMode},
+            {"opacity",      config.background.opacity},
+            {"blur",         config.background.blur},
+            {"colorOverlay", config.background.colorOverlay}
+        };
+
+        j["accessibility"] = {
+            {"autoChinese", config.accessibility.autoChinese}
         };
 
         std::ofstream file(path, std::ios::binary | std::ios::out | std::ios::trunc);

@@ -159,7 +159,7 @@ namespace NewFogL {
         return result;
     }
 
-    ProcessResult ProcessLauncher::launchLoader(
+       ProcessResult ProcessLauncher::launchLoader(
         const std::string& jre21Path,
         const std::string& loaderJarPath,
         const std::string& instanceName,
@@ -168,7 +168,10 @@ namespace NewFogL {
         const std::string& versionsDir,
         const std::string& configPath,
         const std::string& logFilePath,
-        std::function<void(const std::string&)> onOutput) {
+        std::function<void(const std::string&)> onOutput,
+        const std::string& playerName,
+        const std::string& playerUuid,
+        bool disableMultiplayer) {
 
         // 按 02 号接口文档 2.1 节拼接命令行
         std::string cmd = "\"" + jre21Path + "\""
@@ -179,6 +182,19 @@ namespace NewFogL {
                         + " --versions-dir \"" + versionsDir + "\""
                         + " --config \"" + configPath + "\""
                         + " --log-file \"" + logFilePath + "\"";
+
+        // 玩家身份：正版账号或离线身份，由启动流程决定
+        if (!playerName.empty()) {
+            cmd += " --player-name \"" + playerName + "\"";
+        }
+        if (!playerUuid.empty()) {
+            cmd += " --uuid \"" + playerUuid + "\"";
+        }
+
+        // 多人游戏在启动器层面直接关闭，具体拦截由加载器/Mod 实现
+        if (disableMultiplayer) {
+            cmd += " --disable-multiplayer";
+        }
 
         Logger::instance().info(kLogModule,
             "拉起加载器: " + instanceName);

@@ -3,20 +3,22 @@
 #include <QWidget>
 #include <QListWidget>
 #include <QSplitter>
-#include <QPropertyAnimation>
 
 class NFButton;
 class NFListWidget;
 
 /**
- * VersionSelectPage.h - 版本选择页面
- *
- * 文档依据：借鉴 PCL 现有布局
+ * VersionSelectPage.h - 实例选择页（双栏布局）
  *
  * 职责：
- *   · 左侧展示真实的 .minecraft 目录列表
- *   · 右侧自动扫描并展示选中目录下 versions 文件夹内的真实游戏版本
- *   · 支持直接打开当前选中的文件夹目录
+ *   · 左栏展示游戏目录，右栏展示该目录下的实例
+ *   · 新建实例前检查登录态，未登录时引导登录
+ *
+ * 依赖：
+ *   · NFButton / NFListWidget / NFDialog / LoginDialog
+ *
+ * 被依赖：
+ *   · MainWindow
  *
  * @author NewFogL
  * @since 1.0.0
@@ -26,26 +28,41 @@ class VersionSelectPage : public QWidget {
 
 public:
     explicit VersionSelectPage(QWidget *parent = nullptr);
+
+    /**
+     * 刷新当前目录的实例列表
+     */
     void reload();
 
 signals:
-    void goBack();
     void instanceSelected(const QString& instanceName);
+    void goBack();
+
+    /**
+     * 登录成功或登录态变化时发射，供主窗口刷新侧边栏
+     */
+    void loginStateChanged();
 
 private:
     void setupUi();
     void setupStyle();
+
+    /**
+     * 从指定目录加载实例列表
+     *
+     * @param folderPath versions 所在目录
+     */
     void loadInstancesFromFolder(const QString& folderPath);
 
-    QSplitter *splitter_;
     NFListWidget *folderList_;
     NFListWidget *instanceList_;
-    
-    NFButton *btnAddFolder_;
-    NFButton *btnImport_;
-    NFButton *btnOpenFolder_; // 新增：打开文件夹按钮
+    QSplitter    *splitter_;
+
+    NFButton *btnOpenFolder_;
     NFButton *btnNewInstance_;
-    NFButton *btnDeleteInstance_; 
-    
-    QString currentFolderPath_; // 记录当前正在查看的文件夹路径
+    NFButton *btnDeleteInstance_;
+    NFButton *btnImport_;
+    NFButton *btnAddFolder_;
+
+    QString currentFolderPath_;
 };

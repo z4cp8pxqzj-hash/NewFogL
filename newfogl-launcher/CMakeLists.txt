@@ -6,8 +6,6 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# 静态编译的 Qt 6.12.0 装在仓库内的 Qt/6.12.0-static/
-# 换成静态 Qt 后不再需要 windeployqt：所有 Qt 代码都会链进 exe，旁边没有任何 Qt DLL 可拷
 if(NOT DEFINED CMAKE_PREFIX_PATH)
     set(CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/../Qt/6.12.0-static")
 endif()
@@ -20,16 +18,13 @@ set(CMAKE_AUTOUIC ON)
 
 if(MSVC)
     add_compile_options(/utf-8)
-
-    # Release 体积优化：/GL 全程序优化 + /LTCG 链接期优化，
-    # 让链接器能折叠重复代码、丢掉没被调用的函数
     add_compile_options($<$<CONFIG:Release>:/GL>)
     add_link_options($<$<CONFIG:Release>:/LTCG>)
 endif()
 
 set(SOURCES
     src/main.cpp
-    
+
     src/core/Constants.h
     src/core/Logger.h
     src/core/Logger.cpp
@@ -37,7 +32,21 @@ set(SOURCES
     src/core/PathResolver.cpp
     src/core/Config.h
     src/core/Config.cpp
-    
+    src/core/Sha1.h
+    src/core/Sha1.cpp
+
+    src/auth/TokenCrypto.h
+    src/auth/TokenCrypto.cpp
+    src/auth/AuthService.h
+    src/auth/AuthService.cpp
+    src/auth/MicrosoftAuth.h
+    src/auth/MicrosoftAuth.cpp
+
+    src/net/HttpClient.h
+    src/net/HttpClient.cpp
+    src/net/FileDownloader.h
+    src/net/FileDownloader.cpp
+
     src/fs/FileUtil.h
     src/fs/FileUtil.cpp
     src/fs/HardLink.h
@@ -46,7 +55,7 @@ set(SOURCES
     src/fs/FileLock.cpp
     src/fs/Junction.h
     src/fs/Junction.cpp
-    
+
     src/process/ProcessKiller.h
     src/process/ProcessKiller.cpp
     src/process/ProcessMonitor.h
@@ -55,33 +64,33 @@ set(SOURCES
     src/process/ProcessLauncher.cpp
     src/process/ProcessScanner.h
     src/process/ProcessScanner.cpp
-    
+
     src/guardian/CrashDetector.h
     src/guardian/CrashDetector.cpp
     src/guardian/CrashAnalyzer.h
     src/guardian/CrashAnalyzer.cpp
-    
+
     src/ipc/StateParser.h
     src/ipc/StateParser.cpp
     src/ipc/LogForwarder.h
     src/ipc/LogForwarder.cpp
     src/ipc/RulesParser.h
     src/ipc/RulesParser.cpp
-    
+
     src/resource/VersionChecker.h
     src/resource/VersionChecker.cpp
     src/resource/ResourceExtractor.h
     src/resource/ResourceExtractor.cpp
     src/resource/ModJarReader.h
     src/resource/ModJarReader.cpp
-    
+
     src/instance/InstanceConfig.h
     src/instance/InstanceConfig.cpp
     src/instance/InstanceManager.h
     src/instance/InstanceManager.cpp
     src/instance/JunctionSync.h
     src/instance/JunctionSync.cpp
-    
+
     src/pack/PackManifest.h
     src/pack/ManifestValidator.h
     src/pack/ManifestValidator.cpp
@@ -89,10 +98,10 @@ set(SOURCES
     src/pack/PackExporter.cpp
     src/pack/PackImporter.h
     src/pack/PackImporter.cpp
-    
+
     src/app/LaunchFlow.h
     src/app/LaunchFlow.cpp
-    
+
     src/ui/NFTheme.h
     src/ui/NFTheme.cpp
     src/ui/FramelessWindow.h
@@ -119,6 +128,14 @@ set(SOURCES
     src/ui/ModManagePage.cpp
     src/ui/ExportPage.h
     src/ui/ExportPage.cpp
+    src/ui/SettingsPage.h
+    src/ui/SettingsPage.cpp
+    src/ui/DisclaimerDialog.h
+    src/ui/DisclaimerDialog.cpp
+    src/ui/DisclaimerPanel.h
+    src/ui/DisclaimerPanel.cpp
+    src/ui/LoginDialog.h
+    src/ui/LoginDialog.cpp
 
 )
 
@@ -134,13 +151,12 @@ target_link_libraries(NewFogL PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
-    # 静态 Qt 不会自动挂插件，这两条必须显式链上：
-    # 前者是 Windows 平台插件（少了它一启动就闪退），
-    # 后者是原生 Windows 外观（少了它会退回 Fusion 风格）
     Qt6::QWindowsIntegrationPlugin
     Qt6::QModernWindowsStylePlugin
     shell32
     user32
     gdi32
     advapi32
+    winhttp
+    crypt32
 )

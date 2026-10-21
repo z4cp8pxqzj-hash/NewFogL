@@ -48,13 +48,80 @@ namespace NewFogL {
         bool        isDefault = false;
     };
 
+    /**
+     * 离线身份
+     *
+     * 未登录时启动现有实例使用；uuid 首次生成后写回配置并固定，
+     * 避免每次启动 UUID 变化导致存档把玩家认成另一个人
+     */
+    struct OfflineConfig {
+        std::string username = "newfogl";
+        std::string uuid;
+    };
+
+    /**
+     * 全局启动选项
+     *
+     * 字段存的是下拉框选项原文，读取时按文本回填，避免再做一层枚举映射
+     */
+    struct LaunchConfig {
+        std::string launcherVisibility = "游戏启动后隐藏，游戏退出后重新打开";
+        std::string processPriority    = "高（优先保证游戏运行，游戏性能更佳，但可能造成其他程序卡顿）";
+        std::string windowSize         = "全屏";
+    };
+
+    /**
+     * 全局内存分配
+     *
+     * autoMode 为 true 时 allocMB 仅作参考值；为 false 时 allocMB 生效
+     */
+    struct MemoryConfig {
+        bool autoMode             = true;
+        int  allocMB              = 4096;
+        bool optimizeBeforeLaunch = false;
+    };
+
+    /**
+     * 全局高级选项
+     */
+    struct AdvancedConfig {
+        std::string gcMode        = "尽量使用分代 ZGC";
+        bool disableLaunchWrapper = true;
+        bool disableUnsafeAgent   = true;
+        bool highPerformanceGpu   = true;
+        bool experimentalFeatures = false;   // 实验性功能条款是否已同意
+    };
+
+    /**
+     * 全局背景图片
+     */
+    struct BackgroundConfig {
+        std::string fitMode      = "自动";
+        int         opacity      = 100;
+        int         blur         = 0;
+        bool        colorOverlay = false;
+    };
+
+    /**
+     * 全局辅助功能
+     */
+    struct AccessibilityConfig {
+        bool autoChinese = true;
+    };
+
     struct GlobalConfig {
         std::string              version = "1.0.0";
         std::vector<Account>     accounts;
+        OfflineConfig            offline;
         JavaConfig               java;
         UiConfig                 ui;
         DownloadConfig           download;
         LoggingConfig            logging;
+        LaunchConfig             launch;
+        MemoryConfig             memory;
+        AdvancedConfig           advanced;
+        BackgroundConfig         background;
+        AccessibilityConfig      accessibility;
     };
 
     class Config {
@@ -62,6 +129,17 @@ namespace NewFogL {
         static GlobalConfig loadGlobal(const std::string& path);
         static void saveGlobal(const std::string& path,
                                const GlobalConfig& config);
+
+        /**
+         * 判断配置中是否存在可用的正版账号（即已登录）
+         *
+         * 规则：accounts 中存在 type == "microsoft" 且 username 非空的账号。
+         * 这里只判断"登录态是否存在"，令牌是否过期由账号模块负责。
+         *
+         * @param config 已加载的全局配置
+         * @return 已登录返回 true，否则 false
+         */
+        static bool hasLoggedInAccount(const GlobalConfig& config);
     };
 
 }

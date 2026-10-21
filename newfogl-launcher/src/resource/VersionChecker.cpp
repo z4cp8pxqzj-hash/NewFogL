@@ -11,102 +11,89 @@
 /**
  * VersionChecker.cpp - 内嵌资源版本比对实现
  *
+ * 说明：
+ *   · 版本文件固定位于 %TEMP%\NewFogL\.version
+ *   · 临时目录用 GetTempPathA 获取，不读环境变量
+ *   · 文件缺失、解析失败、版本不一致，一律按"需要解压"处理
+ *
  * 文档依据：04 号文档（启动器开发文档）11.2 节
- *
- * 职责：
- *   · 用 GetTempPathA 拼路径
- *   · 用 nlohmann-json 读写 .version
- *
- * 依赖：
- *   · VersionChecker.h
- *   · FileUtil / Logger / Constants
- *   · <windows.h> / nlohmann-json
+ *          08 补充文档 8 部分
  *
  * @author NewFogL
  * @since 1.0.0
  */
-
 namespace NewFogL {
 
     namespace {
 
-        constexpr const char* kLogModule = "Launcher";
+        constexpr const char* kLogModule       = "VersionChecker";
+        constexpr const char* kResourceDirName = "NewFogL";
+        constexpr const char* kVersionFileName = ".version";
 
-        // .version 里用到的 JSON 字段名
-        // 文档依据：08 补充文档 8.3 节
-        constexpr const char* kFieldExeVersion      = "exeVersion";
-        constexpr const char* kFieldExtractedAt     = "extractedAt";
-        constexpr const char* kFieldResourceVersion = "resourceVersion";
+        /**
+         * 取上级目录
+         *
+         * @param path 文件路径
+         * @return 目录路径；没有分隔符时返回空串
+         */
+        std::string parentDirOf(const std::string& path) {
+            const std::string::size_type pos = path.find_last_of("\\/");
+            if (pos == std::string::npos) return "";
+            return path.substr(0, pos);
+        }
 
     }
 
     std::string VersionChecker::getVersionFilePath() {
-        // GetTempPathA 返回的路径末尾带反斜杠
-        char tempDir[MAX_PATH] = {};
-        DWORD len = GetTempPathA(MAX_PATH, tempDir);
-        if (len == 0 || len >= MAX_PATH) {
-            Logger::instance().error(kLogModule,
-                "VersionChecker 获取临时目录失败 (代码 "
-                + std::to_string(GetLastError()) + ")");
-            return "";
+        char tempPath[MAX_PATH] = {0};
+        const DWORD length = GetTempPathA(MAX_PATH, tempPath);
+        if (length == 0) return "";
+
+        std::string base(tempPath);
+        if (!base.empty() && base.back() != '\\') {
+            base += '\\';
         }
 
-        std::string path(tempDir);
-        if (!path.empty() && path.back() != '\\') {
-            path += '\\';
-        }
-        path += "NewFogL\\.version";
-        return path;
+        return base + kResourceDirName + "\\" + kVersionFileName;
     }
 
     bool VersionChecker::needsReExtract() {
-        std::string path = getVersionFilePath();
+        const std::string path = getVersionFilePath();
         if (path.empty()) {
+            Logger::instance().warn(kLogModule, "无法取得临时目录，按需要解压处理");
             return true;
         }
 
-        // ---- 文件不存在 → 需要解压 ----
         if (!FileUtil::exists(path)) {
-            Logger::instance().debug(kLogModule,
-                ".version 不存在，需要解压: " + path);
+            Logger::instance().info(kLogModule, "版本文件不存在，需要解压: " + path);
             return true;
         }
 
-        // ---- 读取内容 ----
-        std::string content = FileUtil::readFile(path);
+        const std::string content = FileUtil::readFile(path);
         if (content.empty()) {
-            Logger::instance().warn(kLogModule,
-                ".version 为空，需要解压: " + path);
+            Logger::instance().warn(kLogModule, "版本文件为空，需要重新解压: " + path);
             return true;
         }
 
-        // ---- 解析 JSON ----
         try {
-            nlohmann::json j = nlohmann::json::parse(content);
+            const nlohmann::json j = nlohmann::json::parse(content);
 
-            if (!j.contains(kFieldResourceVersion)
-                || !j[kFieldResourceVersion].is_string()) {
-                Logger::instance().warn(kLogModule,
-                    ".version 缺少 resourceVersion 字段，需要解压");
-                return true;
+            std::string resourceVersion;
+            if (j.contains("resourceVersion") && j["resourceVersion"].is_string()) {
+                resourceVersion = j["resourceVersion"].get<std::string>();
             }
 
-            std::string cached = j[kFieldResourceVersion].get<std::string>();
-            if (cached != RESOURCE_VERSION) {
+            if (resourceVersion != RESOURCE_VERSION) {
                 Logger::instance().info(kLogModule,
-                    ".version 版本不一致（缓存 " + cached
-                    + "，当前 " + std::string(RESOURCE_VERSION)
-                    + "），需要解压");
+                    "资源版本不一致（文件: " + resourceVersion
+                    + "，当前: " + RESOURCE_VERSION + "），需要重新解压");
                 return true;
             }
 
-            Logger::instance().debug(kLogModule,
-                ".version 版本一致，跳过解压");
             return false;
 
-        } catch (const std::exception& e) {
-            Logger::instance().warn(kLogModule,
-                std::string(".version 解析失败，需要解压: ") + e.what());
+        } catch (const std::exception&) {
+            Logger::instance().warn(kLogModule, "版本文件解析失败，按需要解压处理");
             return true;
         }
     }
@@ -114,32 +101,29 @@ namespace NewFogL {
     bool VersionChecker::writeVersionFile(const std::string& exeVersion,
                                           const std::string& extractedAt,
                                           const std::string& resourceVersion) {
-        std::string path = getVersionFilePath();
+        const std::string path = getVersionFilePath();
         if (path.empty()) {
+            Logger::instance().error(kLogModule, "无法取得临时目录，写入版本文件失败");
             return false;
         }
 
-        // 确保 %TEMP%\NewFogL\ 存在
-        std::string dir = path.substr(0, path.find_last_of('\\'));
-        if (!FileUtil::createDirectories(dir)) {
-            Logger::instance().error(kLogModule,
-                "VersionChecker 创建目录失败: " + dir);
-            return false;
+        const std::string dir = parentDirOf(path);
+        if (!dir.empty()) {
+            FileUtil::createDirectories(dir);
         }
 
         nlohmann::json j;
-        j[kFieldExeVersion]      = exeVersion;
-        j[kFieldExtractedAt]     = extractedAt;
-        j[kFieldResourceVersion] = resourceVersion;
+        j["exeVersion"]      = exeVersion;
+        j["extractedAt"]     = extractedAt;
+        j["resourceVersion"] = resourceVersion;
 
-        if (!FileUtil::writeFile(path, j.dump(4, ' ', false))) {
-            Logger::instance().error(kLogModule,
-                "VersionChecker 写入失败: " + path);
+        const std::string content = j.dump(4, ' ', false);
+        if (!FileUtil::writeFile(path, content)) {
+            Logger::instance().error(kLogModule, "写入版本文件失败: " + path);
             return false;
         }
 
-        Logger::instance().debug(kLogModule,
-            "VersionChecker 已写入: " + path);
+        Logger::instance().info(kLogModule, "版本文件已写入: " + path);
         return true;
     }
 

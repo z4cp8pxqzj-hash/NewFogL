@@ -12,26 +12,41 @@
 #include <QTimer>
 
 #include "core/PathResolver.h"
+#include "core/Config.h"
 #include "instance/InstanceManager.h"
 #include "fs/FileUtil.h"
 #include "NFButton.h"
 #include "NFListWidget.h"
 #include "NFDialog.h"
 #include "NFTheme.h"
+#include "LoginDialog.h"
 
 namespace {
 
 /**
  * 取目录的显示名（只看末段目录名）
  *
- * 完整路径作为列表项的第二行小字显示，见 NFListWidget::kRoleSubText
+ * 完整路径作为列表项的第二行小字显示
  *
  * @param path 目录完整路径
- * @return 末段目录名；路径为根目录等取不到末段时，回退为完整路径
+ * @return 末段目录名；取不到时回退为完整路径
  */
 QString folderDisplayName(const QString& path) {
     const QString name = QFileInfo(path).fileName();
     return name.isEmpty() ? path : name;
+}
+
+/**
+ * 判断当前是否已登录正版账号
+ *
+ * 只做本地配置判断，真正的在线校验在登录流程里完成
+ *
+ * @return 已登录返回 true
+ */
+bool hasLoggedIn() {
+    NewFogL::GlobalConfig cfg =
+        NewFogL::Config::loadGlobal(NewFogL::PathResolver::getConfigPath());
+    return NewFogL::Config::hasLoggedInAccount(cfg);
 }
 
 } // namespace
@@ -40,9 +55,8 @@ QString folderDisplayName(const QString& path) {
  * VersionSelectPage.cpp - 版本选择双栏布局实现
  *
  * 说明：
- *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
- *   · 左栏为游戏目录，右栏为该目录下的实例
- *   · 左栏列表项为两行：目录名在上，完整路径作灰色小字在下
+ *   · 新建实例前检查登录态；未登录时弹「未登录」并引导登录
+ *   · 全部颜色取自 NFTheme
  *
  * @author NewFogL
  * @since 1.0.0
@@ -87,7 +101,7 @@ void VersionSelectPage::setupUi() {
     // ===== 核心分栏 =====
     splitter_ = new QSplitter(Qt::Horizontal, this);
     splitter_->setObjectName("mainSplitter");
-    splitter_->setChildrenCollapsible(false); 
+    splitter_->setChildrenCollapsible(false);
 
     // --- 左侧：游戏目录 ---
     auto *leftPanel = new QWidget(splitter_);
@@ -100,13 +114,13 @@ void VersionSelectPage::setupUi() {
     leftLayout->addWidget(folderHeader);
 
     folderList_ = new NFListWidget(leftPanel);
-    
+
     QString mcPath = QString::fromStdString(NewFogL::PathResolver::getMcDir());
     auto *defaultItem = new QListWidgetItem(folderDisplayName(mcPath));
     defaultItem->setData(Qt::UserRole, mcPath);
     defaultItem->setData(NFListWidget::kRoleSubText, mcPath);
     folderList_->addItem(defaultItem);
-    
+
     leftLayout->addWidget(folderList_);
 
     // --- 右侧：实例列表 ---
@@ -118,7 +132,7 @@ void VersionSelectPage::setupUi() {
     auto *instanceHeaderLayout = new QHBoxLayout();
     auto *instanceHeader = new QLabel("实例列表", rightPanel);
     instanceHeader->setObjectName("sectionTitle");
-    
+
     btnOpenFolder_ = new NFButton("打开目录", rightPanel);
     btnOpenFolder_->setStyleType(NFButton::StyleType::Primary);
     btnOpenFolder_->setFixedSize(80, 26);
@@ -133,7 +147,7 @@ void VersionSelectPage::setupUi() {
     btnDeleteInstance_->setStyleType(NFButton::StyleType::Danger);
     btnDeleteInstance_->setFixedSize(80, 26);
     btnDeleteInstance_->setFontSize(12);
-    
+
     instanceHeaderLayout->addWidget(instanceHeader);
     instanceHeaderLayout->addStretch();
     instanceHeaderLayout->addWidget(btnOpenFolder_);
@@ -147,22 +161,22 @@ void VersionSelectPage::setupUi() {
 
     auto *actionLayout = new QHBoxLayout();
     actionLayout->setSpacing(10);
-    
+
     btnImport_ = new NFButton("+ 导入整合包", rightPanel);
     btnImport_->setStyleType(NFButton::StyleType::Primary);
     btnImport_->setFixedHeight(36);
-    
+
     btnAddFolder_ = new NFButton("+ 选择文件夹", rightPanel);
     btnAddFolder_->setStyleType(NFButton::StyleType::Outline);
     btnAddFolder_->setFixedHeight(36);
-    
+
     actionLayout->addWidget(btnImport_);
     actionLayout->addWidget(btnAddFolder_);
     rightLayout->addLayout(actionLayout);
 
     splitter_->addWidget(leftPanel);
     splitter_->addWidget(rightPanel);
-    splitter_->setSizes({240, 760}); 
+    splitter_->setSizes({240, 760});
     mainLayout->addWidget(splitter_, 1);
 
     // ===== 事件与初始化 =====
@@ -199,7 +213,7 @@ void VersionSelectPage::setupUi() {
             bool exists = false;
             for (int i = 0; i < folderList_->count(); ++i) {
                 if (folderList_->item(i)->data(Qt::UserRole).toString() == dir) {
-                    exists = true; 
+                    exists = true;
                     folderList_->setCurrentRow(i);
                     loadInstancesFromFolder(dir);
                     break;
@@ -215,9 +229,18 @@ void VersionSelectPage::setupUi() {
             }
         }
     });
-    
-    // 新建实例逻辑
+
+    // 新建实例：未登录先引导登录
     connect(btnNewInstance_, &NFButton::clicked, this, [this]() {
+        if (!hasLoggedIn()) {
+            NFDialog prompt("未登录", "请登录正版账号。", false, this, "登录", "取消");
+            if (prompt.exec() != QDialog::Accepted) return;
+
+            LoginDialog login(this);
+            if (login.exec() != QDialog::Accepted) return;
+            emit loginStateChanged();
+        }
+
         NFDialog dlg("新建实例", "请输入新实例的名称：", true, this);
         if (dlg.exec() == QDialog::Accepted) {
             QString name = dlg.getInputText().trimmed();
@@ -232,7 +255,7 @@ void VersionSelectPage::setupUi() {
 
             try {
                 QDir().mkpath(targetDir);
-                
+
                 QString jsonPath = targetDir + "/instance.json";
                 QFile file(jsonPath);
                 if (file.open(QIODevice::WriteOnly)) {
@@ -251,14 +274,12 @@ void VersionSelectPage::setupUi() {
                     QDir().mkpath(QString::fromStdString(NewFogL::PathResolver::getModsDir()) + "/" + name + "/mods");
                     QDir().mkpath(QString::fromStdString(NewFogL::PathResolver::getLogsDir()) + "/" + name);
                 }
-                
-                // 【核心修复】强制把新建的实例名写入 QSettings，确保刷新时必定选中它
+
                 QSettings settings("NewFogL", "Launcher");
                 settings.setValue("lastInstance", name);
 
-                // 刷新列表（内部会读取 QSettings 并自动选中新实例）
                 loadInstancesFromFolder(currentFolderPath_);
-                
+
             } catch (...) {
                 NFDialog errDlg("错误", "创建实例时发生错误。", false, this);
                 errDlg.exec();
@@ -277,7 +298,7 @@ void VersionSelectPage::setupUi() {
 
         QString targetName = item->text();
         NFDialog dlg("确认删除", "确定要删除实例 [" + targetName + "] 吗？\n该操作不可恢复。", false, this);
-        
+
         if (dlg.exec() == QDialog::Accepted) {
             try {
                 QString dir = QDir(currentFolderPath_).absoluteFilePath("versions/" + targetName);
@@ -285,7 +306,7 @@ void VersionSelectPage::setupUi() {
 
                 QString globalJsonPath = QString::fromStdString(NewFogL::PathResolver::getInstancesDir()) + "/" + targetName + ".json";
                 QFile::remove(globalJsonPath);
-                
+
                 QString cacheDir = QString::fromStdString(NewFogL::PathResolver::getCacheDir()) + "/" + targetName;
                 QDir(cacheDir).removeRecursively();
 
@@ -294,8 +315,21 @@ void VersionSelectPage::setupUi() {
             loadInstancesFromFolder(currentFolderPath_);
         }
     });
-
+    // 导入整合包：先选文件，再校验登录
     connect(btnImport_, &NFButton::clicked, this, [this]() {
+        QString file = QFileDialog::getOpenFileName(
+            this, "选择整合包", "", "NewFogL 整合包 (*.nfp);;所有文件 (*.*)");
+        if (file.isEmpty()) return;
+
+        if (!hasLoggedIn()) {
+            NFDialog prompt("未登录", "请登录正版账号。", false, this, "登录", "取消");
+            if (prompt.exec() != QDialog::Accepted) return;
+
+            LoginDialog login(this);
+            if (login.exec() != QDialog::Accepted) return;
+            emit loginStateChanged();
+        }
+
         NFDialog dlg("提示", "导入整合包功能正在开发中...", false, this);
         dlg.exec();
     });
@@ -322,7 +356,7 @@ void VersionSelectPage::loadInstancesFromFolder(const QString& folderPath) {
         QString vName = dirInfo.fileName();
         bool hasInstanceJson = QFile::exists(dirInfo.absoluteFilePath() + "/instance.json");
         bool hasVanillaJson = QFile::exists(dirInfo.absoluteFilePath() + "/" + vName + ".json");
-        
+
         if (hasInstanceJson || hasVanillaJson) {
             instanceList_->addItem(vName);
             count++;
@@ -335,10 +369,9 @@ void VersionSelectPage::loadInstancesFromFolder(const QString& folderPath) {
         instanceList_->addItem(emptyItem);
         emit instanceSelected("");
     } else {
-        // 此时读取 QSettings，因为新建时已经写入了，所以必定会命中新实例
         QSettings settings("NewFogL", "Launcher");
         QString lastInst = settings.value("lastInstance").toString();
-        
+
         int targetRow = -1;
         for (int i = 0; i < instanceList_->count(); ++i) {
             if (instanceList_->item(i)->text() == lastInst) {
@@ -346,7 +379,7 @@ void VersionSelectPage::loadInstancesFromFolder(const QString& folderPath) {
                 break;
             }
         }
-        
+
         if (targetRow != -1) {
             instanceList_->setCurrentRow(targetRow);
             QTimer::singleShot(0, this, [this, lastInst]() {

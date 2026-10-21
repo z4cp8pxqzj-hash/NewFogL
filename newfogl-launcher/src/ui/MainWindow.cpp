@@ -3,6 +3,9 @@
 #include "LogPanel.h"
 #include "VersionSelectPage.h"
 #include "InstanceSettingsPage.h"
+#include "SettingsPage.h"
+#include "DisclaimerPanel.h"
+#include "LoginDialog.h"
 #include "NFDialog.h"
 #include "NFTheme.h"
 #include <QHBoxLayout>
@@ -14,6 +17,8 @@
 #include <QVariantAnimation>
 #include <cmath>
 #include "app/LaunchFlow.h"
+#include "core/Config.h"
+#include "core/PathResolver.h"
 
 namespace {
 
@@ -64,25 +69,23 @@ double easeOutBack(double t) {
  * MainWindow.cpp - 启动器主窗口构造、调度与动画逻辑
  *
  * 职责：
- *   · 构建顶部渐变标题栏（启动器名 + 导航按钮 + 窗口按钮）与左右分栏布局
- *   · 标题栏「启动」「设置」是启动界面与设置界面的二选一开关
+ *   · 构建顶部渐变标题栏与左右分栏布局
  *   · 绑定标题栏按钮与侧边栏导航信号，调度页面切换
- *   · handleLaunch：后台 QThread 调用 LaunchFlow::run，实时回调写入 LogPanel
- *   · animatePageSwitch：幕布合上→背后切页→幕布按 PCL 参数斜向掀开
+ *   · handleLaunch：未登录先引导登录，后台线程调用 LaunchFlow::run
+ *   · animatePageSwitch：幕布合上→背后切页→按 PCL 参数斜向掀开
  *
  * 不负责：
- *   · 具体的启动流程实现（由 app/LaunchFlow 负责）
- *   · 各子页面的内部布局（由各自 Page 负责）
+ *   · 具体启动流程（由 app/LaunchFlow 负责）
+ *   · 登录协议（由 auth/MicrosoftAuth 负责）
  *
  * 依赖：
  *   · app/LaunchFlow - 核心启动流程
  *   · Sidebar / LogPanel / VersionSelectPage / InstanceSettingsPage
- *   · NFDialog - 未选实例时的提示弹窗
+ *   · SettingsPage / DisclaimerPanel / LoginDialog
  *   · NFTheme - 全局配色
- *   · FramelessWindow - 无边框窗口基类
  *
  * 被依赖：
- *   · main.cpp - 程序入口
+ *   · main.cpp
  *
  * @author NewFogL
  * @since 1.0.0
@@ -162,6 +165,7 @@ void MainWindow::setupUi() {
 
     sidebar_ = new Sidebar(contentArea_);
     sidebar_->setFixedWidth(260);
+    sidebar_->setLaunchEnabled(false);   // 未同意条款前不允许启动
 
     rightStack_ = new QStackedWidget(contentArea_);
     rightStack_->setObjectName("rightStack");
@@ -170,12 +174,17 @@ void MainWindow::setupUi() {
     logPanel_ = new LogPanel(rightStack_);
     versionSelectPage_ = new VersionSelectPage(rightStack_);
     instanceSettingsPage_ = new InstanceSettingsPage(rightStack_);
+    settingsPage_ = new SettingsPage(rightStack_);
+    disclaimerPanel_ = new DisclaimerPanel(rightStack_);
 
     rightStack_->addWidget(logPanel_);
     rightStack_->addWidget(versionSelectPage_);
     rightStack_->addWidget(instanceSettingsPage_);
+    rightStack_->addWidget(settingsPage_);
+    rightStack_->addWidget(disclaimerPanel_);
 
-    rightStack_->setCurrentWidget(logPanel_);
+    // 每次进入都先停在条款页
+    rightStack_->setCurrentWidget(disclaimerPanel_);
 
     contentLayout->addWidget(sidebar_);
     contentLayout->addWidget(rightStack_, 1);
@@ -188,26 +197,35 @@ void MainWindow::setupUi() {
         if (isMaximized()) showNormal(); else showMaximized();
     });
 
-    // 顶部导航：启动界面
+    // 顶部导航：启动界面（未同意条款时回到条款页）
     connect(btnHome, &QPushButton::clicked, this, [this, selectNav]() {
         sidebar_->show();
         contentArea_->layout()->invalidate();
         contentArea_->layout()->activate();
         QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-        animatePageSwitch(logPanel_);
+        animatePageSwitch(homePage());
         selectNav(true);
     });
 
-    // 顶部导航：设置界面尚未开发，先给个开发中提示
+    // 顶部导航：全局设置界面
     connect(btnSettings, &QPushButton::clicked, this, [this, selectNav]() {
-        // 设置这支还没做，先把高亮拨回启动，免得弹窗挂着时按钮还亮着
-        selectNav(true);
-        NFDialog dlg("提示", "设置功能正在开发中...", false, this);
-        dlg.exec();
+        sidebar_->hide();
+        contentArea_->layout()->invalidate();
+        contentArea_->layout()->activate();
+        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        animatePageSwitch(settingsPage_);
+        selectNav(false);
     });
 
     // 启动请求
     connect(sidebar_, &Sidebar::launchRequested, this, &MainWindow::handleLaunch);
+
+    // 侧边栏登录入口：无论成功失败，关闭后刷新一次登录态
+    connect(sidebar_, &Sidebar::loginRequested, this, [this]() {
+        LoginDialog dlg(this);
+        dlg.exec();
+        sidebar_->refreshLoginState();
+    });
 
     // 实例选择 —— 属于启动这一支，导航高亮不动
     connect(sidebar_, &Sidebar::openInstanceSelect, this, [this, selectNav]() {
@@ -236,7 +254,7 @@ void MainWindow::setupUi() {
         contentArea_->layout()->invalidate();
         contentArea_->layout()->activate();
         QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-        animatePageSwitch(logPanel_);
+        animatePageSwitch(homePage());
         selectNav(true);
     });
 
@@ -246,15 +264,58 @@ void MainWindow::setupUi() {
         contentArea_->layout()->invalidate();
         contentArea_->layout()->activate();
         QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-        animatePageSwitch(logPanel_);
+        animatePageSwitch(homePage());
         selectNav(true);
     });
 
+    // 从全局设置返回
+    connect(settingsPage_, &SettingsPage::goBack, this, [this, selectNav]() {
+        sidebar_->show();
+        contentArea_->layout()->invalidate();
+        contentArea_->layout()->activate();
+        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        animatePageSwitch(homePage());
+        selectNav(true);
+    });
+
+    // 条款页：同意后切回日志并解锁启动
+    connect(disclaimerPanel_, &DisclaimerPanel::agreed, this, [this, selectNav]() {
+        disclaimerAgreed_ = true;
+        sidebar_->setLaunchEnabled(true);
+        sidebar_->show();
+        contentArea_->layout()->invalidate();
+        contentArea_->layout()->activate();
+        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        animatePageSwitch(logPanel_);
+        selectNav(true);
+    });
+    // 登录成功后刷新侧边栏登录态
+    connect(versionSelectPage_, &VersionSelectPage::loginStateChanged,
+            sidebar_, &Sidebar::refreshLoginState);
+
     // 同步实例选中状态
-    connect(versionSelectPage_, &VersionSelectPage::instanceSelected, sidebar_, &Sidebar::setCurrentInstance);
+    connect(versionSelectPage_, &VersionSelectPage::instanceSelected,
+            sidebar_, &Sidebar::setCurrentInstance);
+}
+
+QWidget* MainWindow::homePage() const {
+    return disclaimerAgreed_ ? static_cast<QWidget*>(logPanel_)
+                             : static_cast<QWidget*>(disclaimerPanel_);
 }
 
 void MainWindow::handleLaunch(const QString& instanceName) {
+    // 未同意启动条款时不允许启动
+    if (!disclaimerAgreed_) return;
+
+    // 未登录先引导登录：取消则中止本次启动
+    NewFogL::GlobalConfig cfg =
+        NewFogL::Config::loadGlobal(NewFogL::PathResolver::getConfigPath());
+    if (!NewFogL::Config::hasLoggedInAccount(cfg)) {
+        LoginDialog login(this);
+        if (login.exec() != QDialog::Accepted) return;
+        sidebar_->refreshLoginState();
+    }
+
     // 切到日志页
     animatePageSwitch(logPanel_);
 
@@ -310,7 +371,6 @@ void MainWindow::animatePageSwitch(QWidget* targetWidget) {
 
     connect(rise, &QPropertyAnimation::finished, this, [=]() {
         // ---- 第二拍：幕布已完全遮住内容区，在背后切页 ----
-        // 旧页被彻底挡住后才换上新页，用户看不到任何中间态
         rightStack_->setCurrentWidget(targetWidget);
 
         // ---- 第三拍：幕布按 PCL 的进入参数掀开 ----
@@ -331,7 +391,7 @@ void MainWindow::animatePageSwitch(QWidget* targetWidget) {
         connect(drift, &QVariantAnimation::valueChanged, veil,
             [veil, veilRect](const QVariant& value) {
                 const double t  = value.toDouble();
-                const double t1 = qMin(t * kVeilUnveilMs / kVeilSlideMs, 1.0);// 纵向第一段进度
+                const double t1 = qMin(t * kVeilUnveilMs / kVeilSlideMs, 1.0);
 
                 const int shiftY = qRound(5.0 * easeOutFluent(t1, 3)
                                           + 11.0 * easeOutBack(t));
@@ -396,9 +456,7 @@ void MainWindow::setupStyle() {
             border: none;
             font-size: 14px;
         }
-        QPushButton#btnSys:hover {
-            background: @overlayWhite;
-        }
+        QPushButton#btnSys:hover { background: @overlayWhite; }
 
         QPushButton#btnClose {
             background: transparent;
@@ -417,8 +475,6 @@ void MainWindow::setupStyle() {
             border-bottom-right-radius: 8px;
         }
 
-        #rightStack {
-            background-color: transparent;
-        }
+        #rightStack { background-color: transparent; }
     )"));
 }

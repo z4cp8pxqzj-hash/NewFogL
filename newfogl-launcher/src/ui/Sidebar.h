@@ -6,19 +6,22 @@
 class QLabel;
 class QPushButton;
 class QComboBox;
-class NFSwitch;
+class NFButton;
 
 /**
  * Sidebar.h - 启动器左侧边栏
  *
  * 职责：
- *   · 声明左侧边栏的控件、对外信号与实例选中接口
+ *   · 正版登录入口（未登录显示“未登录”，点击打开登录窗口）
+ *   · 展示当前玩家名
+ *   · 底部提供启动、实例选择、实例设置三个入口
+ *   · 提供启动按钮的锁定接口，供启动条款页控制
  *
  * 不负责：
- *   · 任何界面构建与样式绘制（全部在 Sidebar.cpp 中实现）
+ *   · 登录流程本身（由 ui/LoginDialog 负责）
  *
  * 依赖：
- *   · QtWidgets - QWidget 基类
+ *   · QtWidgets / NFButton
  *
  * 被依赖：
  *   · MainWindow - 作为主窗口的左侧栏
@@ -42,16 +45,31 @@ public:
     /**
      * 读取当前选中的实例名
      *
-     * 供标题栏「设置」按钮判断该进哪个实例的设置页
-     *
      * @return 实例名；未选择时为空
      */
     QString currentInstance() const { return currentInstanceName_; }
+
+    /**
+     * 解锁或锁定启动按钮
+     *
+     * 未同意启动条款时锁定，按钮会提示需要先阅读声明
+     *
+     * @param enabled true 表示允许启动
+     */
+    void setLaunchEnabled(bool enabled);
+
+    /**
+     * 重新读取全局配置，刷新登录徽标与玩家名
+     *
+     * 登录成功后由 MainWindow 调用
+     */
+    void refreshLoginState();
 
 signals:
     void launchRequested(const QString& instanceName);      // 请求启动某个实例
     void openInstanceSelect();                              // 请求打开发起实例选择页
     void openInstanceSettings(const QString& instanceName); // 请求打开实例设置页
+    void loginRequested();                                  // 请求打开登录窗口
 
 private:
     void setupUi();
@@ -59,11 +77,9 @@ private:
     void updateButtonTexts();
 
     QString currentInstanceName_;   // 当前选中实例名
+    bool    launchAllowed_ = true;  // 是否允许启动（条款未同意时锁定）
 
-    QLabel*      labelOnline_    = nullptr;  // "正版"标签
-    QLabel*      labelOffline_   = nullptr;  // "离线"标签
-    NFSwitch*    switchLogin_    = nullptr;  // 登录方式开关
-
+    NFButton*    btnLogin_       = nullptr;  // "正版登录"/"未登录" 入口
     QLabel*      userNameLabel_  = nullptr;  // 玩家名显示
     QComboBox*   comboInstances_ = nullptr;  // 实例下拉框（当前隐藏）
     QPushButton* btnLaunch_      = nullptr;  // 启动按钮

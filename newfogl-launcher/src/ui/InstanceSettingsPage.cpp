@@ -9,6 +9,7 @@
 #include <QCheckBox>
 #include <QRadioButton>
 #include <QSlider>
+#include <QSignalBlocker>
 #include <QGridLayout>
 #include <QDesktopServices>
 #include <QUrl>
@@ -30,29 +31,11 @@
 #include "ExportPage.h"
 #include "NFTheme.h"
 #include "core/PathResolver.h"
+#include "core/Config.h"
 #include "core/Logger.h"
 #include "instance/InstanceManager.h"
 #include "resource/ResourceExtractor.h"
 #include "fs/FileUtil.h"
-
-// ---------------------------------------------------------------------------
-// NavListWidget - 左侧导航列表（选中底片会滑动）
-//
-// 职责：
-//   · 在基类绘制文字之前，先画好"选中底片"
-//   · 底片位置由 pillRow_ 决定，允许小数以表示正在两行之间滑动
-//
-// 不负责：
-//   · 页面切换（由 InstanceSettingsPage 负责）
-//   · 无有效行时的表现（行号越界则不画底片）
-//
-// 依赖：
-//   · QListWidget::visualItemRect - 取得每一行的实际位置
-//   · NFTheme - 底片配色
-//
-// 被依赖：
-//   · InstanceSettingsPage::setupUi
-// ---------------------------------------------------------------------------
 
 // 与 QSS 中 ::item 的 margin-bottom 保持一致，底片要扣掉这段间距
 constexpr int kItemGap = 5;
@@ -64,26 +47,15 @@ class NavListWidget : public QListWidget {
 public:
     explicit NavListWidget(QWidget* parent = nullptr) : QListWidget(parent) {}
 
-    /**
-     * 设置底片所在的行号，允许小数表示正在两行之间滑动
-     *
-     * @param row 行号（可为小数）
-     */
     void setPillRow(qreal row) {
         pillRow_ = row;
         viewport()->update();
     }
 
-    /**
-     * 读取底片当前所在行号
-     *
-     * @return 行号（可为小数）
-     */
     qreal pillRow() const { return pillRow_; }
 
 protected:
     void paintEvent(QPaintEvent* event) override {
-        // 先画底片，再交给基类把文字叠上去，避免底片盖住文字
         const QRect pill = pillRect();
         if (pill.isValid()) {
             QPainter painter(viewport());
@@ -96,24 +68,11 @@ protected:
     }
 
 private:
-    /**
-     * 取得某一行的矩形
-     *
-     * @param row 行号
-     * @return 该行矩形；行号越界返回空矩形
-     */
     QRect rowRect(int row) const {
         if (row < 0 || row >= count()) return QRect();
         return visualItemRect(item(row));
     }
 
-    /**
-     * 计算底片当前应落在的矩形
-     *
-     * 行号取整得到相邻两行，再按小数部分在两者的 top 之间插值
-     *
-     * @return 底片矩形；相邻两行都无效时返回空矩形
-     */
     QRect pillRect() const {
         const int lower = qFloor(pillRow_);
         const QRect lowerRect = rowRect(lower);
@@ -132,23 +91,6 @@ private:
     qreal pillRow_ = 0.0;
 };
 
-// ---------------------------------------------------------------------------
-// GBSlider - 支持"点哪跳哪"的横向滑块
-//
-// 职责：
-//   · 按下槽上任意位置时，手柄立即定位到指针处
-//   · 拖动过程中手柄全程跟随指针（绝对定位）
-//   · 松手时通过 sliderReleased 通知外部做整数 GB 吸附
-//
-// 不负责：
-//   · 数值的 GB 吸附与保存（由页面在 sliderReleased 时处理）
-//
-// 依赖：
-//   · QStyle::sliderValueFromPosition - 与样式保持一致的像素换算
-//
-// 被依赖：
-//   · InstanceSettingsPage::createSettingsPage
-// ---------------------------------------------------------------------------
 class GBSlider : public QSlider {
 public:
     explicit GBSlider(QWidget* parent = nullptr)
@@ -156,13 +98,11 @@ public:
 
 protected:
     void mousePressEvent(QMouseEvent* ev) override {
-        // 只接管左键；其余交回基类，保留默认行为
         if (ev->button() != Qt::LeftButton || !isEnabled()) {
             QSlider::mousePressEvent(ev);
             return;
         }
 
-        // 点哪跳哪：手柄直接落到指针位置，并进入拖动状态
         setValue(pixelPosToValue(ev->pos()));
         setSliderDown(true);
         ev->accept();
@@ -174,7 +114,6 @@ protected:
             return;
         }
 
-        // 拖动中持续跟随指针
         setValue(pixelPosToValue(ev->pos()));
         ev->accept();
     }
@@ -185,20 +124,11 @@ protected:
             return;
         }
 
-        // 落点定值后退出拖动状态，触发 sliderReleased 交给页面吸附
         setValue(pixelPosToValue(ev->pos()));
         setSliderDown(false);
         ev->accept();
     }
 
-    /**
-     * 把鼠标像素横坐标换算成滑块值
-     *
-     * 与 QStyle 内部换算方式保持一致，手柄才能正好停在指针下方
-     *
-     * @param pos 鼠标位置
-     * @return 对应的滑块值
-     */
     int pixelPosToValue(const QPoint& pos) const {
         QStyleOptionSlider opt;
         initStyleOption(&opt);
@@ -208,7 +138,6 @@ protected:
         QRect handle = style()->subControlRect(
             QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, this);
 
-        // 手柄中心可到达的左右边界
         int left  = groove.x();
         int right = groove.right() - handle.width() + 1;
         int span  = right - left;
@@ -219,9 +148,6 @@ protected:
     }
 };
 
-// ---------------------------------------------------------------------------
-// SystemBar - 系统已用内存条（主色，右→左填充）
-// ---------------------------------------------------------------------------
 class SystemBar : public QWidget {
 public:
     explicit SystemBar(QWidget* parent = nullptr) : QWidget(parent) {
@@ -266,19 +192,6 @@ private:
     long long totalMB_ = 0;
 };
 
-// ---------------------------------------------------------------------------
-// AllocBar - MC 分配内存条（工业橙，左→右填充）
-//
-// 职责：
-//   · 按分配值 / 可分配上限的比值绘制橙色填充
-//   · 缓存可分配上限，拖动时只更新分配值即可重画
-//
-// 不负责：
-//   · 内存数据的采集（由页面读取系统信息后传入）
-//
-// 被依赖：
-//   · InstanceSettingsPage::createSettingsPage
-// ---------------------------------------------------------------------------
 class AllocBar : public QWidget {
 public:
     explicit AllocBar(QWidget* parent = nullptr) : QWidget(parent) {
@@ -291,13 +204,6 @@ public:
         update();
     }
 
-    /**
-     * 只更新当前分配值，沿用上一次的可分配上限
-     *
-     * 供滑块拖动过程中高频调用，避免反复重算上限造成卡顿
-     *
-     * @param allocMB 当前分配内存（MB）
-     */
     void setAlloc(long long allocMB) {
         allocMB_ = allocMB;
         update();
@@ -336,6 +242,36 @@ private:
 };
 
 /**
+ * 读取全局设置里的内存分配值
+ *
+ * 全局为自动配置时，与全局设置页保持同一套算法：
+ * 取可分配内存的一半，限制在 1~12 GB
+ *
+ * @return 分配内存（MB）
+ */
+static long long globalAllocMB() {
+    NewFogL::GlobalConfig cfg =
+        NewFogL::Config::loadGlobal(NewFogL::PathResolver::getConfigPath());
+
+    if (!cfg.memory.autoMode) {
+        return cfg.memory.allocMB;
+    }
+
+    MEMORYSTATUSEX status;
+    status.dwLength = sizeof(status);
+    if (!GlobalMemoryStatusEx(&status)) return 4096;
+
+    long long totalMB = status.ullTotalPhys / (1024 * 1024);
+    long long usedMB  = (status.ullTotalPhys - status.ullAvailPhys) / (1024 * 1024);
+    long long freeMB  = totalMB - usedMB;
+
+    long long autoMB = (freeMB / 2 / 1024) * 1024;
+    if (autoMB < 1024)  autoMB = 1024;
+    if (autoMB > 12288) autoMB = 12288;
+    return autoMB;
+}
+
+/**
  * InstanceSettingsPage.cpp - 实例设置页四大板块的实现
  *
  * 职责：
@@ -348,6 +284,7 @@ private:
  * 说明：
  *   · 导航选中高亮由 NavListWidget 自绘，样式表不再负责画选中背景
  *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
+ *   · "跟随全局设置" 的内存值从全局配置读取，不再显示空条
  *   · Mod 管理页与导出页均为独立类，本文件只负责挂接与实例名同步
  *   · 本文件的样式表同时服务于子页面（卡片 / 输入框 / 复选框），改一处全页生效
  *
@@ -377,14 +314,11 @@ void InstanceSettingsPage::setInstanceName(const QString& instanceName) {
 void InstanceSettingsPage::loadSettings() {
     if (currentInstanceName_.isEmpty() || currentInstanceName_ == "未选择实例") return;
 
-    // 恢复期间禁止回写：下面恢复单选钮时会触发 toggled → saveSettings，
-    // 那会把刚从存档读到的值覆盖成滑块此刻的旧值
     loading_ = true;
 
     QSettings settings("NewFogL", "Launcher");
     QString key = "instance/" + currentInstanceName_;
 
-    // 恢复 Java 版本
     int javaVer = settings.value(key + "/javaVersion", 17).toInt();
     if (javaCombo_) {
         javaCombo_->blockSignals(true);
@@ -392,7 +326,6 @@ void InstanceSettingsPage::loadSettings() {
         javaCombo_->blockSignals(false);
     }
 
-    // 恢复分配模式（0=全局, 1=自动, 2=自定义）
     int allocMode = settings.value(key + "/allocMode", 1).toInt();
     if (rbGlobal_ && rbAuto_ && rbCustom_) {
         if      (allocMode == 0) rbGlobal_->setChecked(true);
@@ -400,7 +333,6 @@ void InstanceSettingsPage::loadSettings() {
         else                     rbAuto_->setChecked(true);
     }
 
-    // 恢复分配值，先吸附到整数 GB 再写入滑块
     int allocMB = settings.value(key + "/allocMB", 4096).toInt();
     if (allocSlider_) {
         int snapped = ((allocMB + 512) / 1024) * 1024;
@@ -411,8 +343,8 @@ void InstanceSettingsPage::loadSettings() {
 
     loading_ = false;
 }
+
 void InstanceSettingsPage::saveSettings() {
-    // 恢复配置的过程中不要回写，否则会把刚读出来的值覆盖掉
     if (loading_) return;
 
     if (currentInstanceName_.isEmpty() || currentInstanceName_ == "未选择实例") return;
@@ -449,7 +381,6 @@ void InstanceSettingsPage::refreshBars() {
     long long limitMB = totalMB - usedMB;
     if (limitMB < 1024) limitMB = 1024;
 
-    // 蓝条：系统已用
     sysBar_->setValues(usedMB, totalMB);
 
     // 正在拖动时不改动范围，避免打断拖动造成卡顿
@@ -459,8 +390,24 @@ void InstanceSettingsPage::refreshBars() {
         allocSlider_->setRange(1024, maxGB * 1024);
     }
 
-    // 橙条：跟随当前分配值与可分配上限
-    long long allocMB = allocSlider_->value();
+    // 橙条：跟随全局设置或当前实例的自定义值
+    long long allocMB = 0;
+    if (rbGlobal_ && rbGlobal_->isChecked()) {
+        allocMB = globalAllocMB();
+
+        // 把全局值回显到滑块上，切到自定义时有个合理起点
+        if (!allocSlider_->isSliderDown()) {
+            int shown = static_cast<int>(
+                qMin<long long>(allocMB, allocSlider_->maximum()));
+            if (allocSlider_->value() != shown) {
+                QSignalBlocker blocker(allocSlider_);
+                allocSlider_->setValue(shown);
+            }
+        }
+    } else {
+        allocMB = allocSlider_->value();
+    }
+
     allocBar_->setValues(allocMB, limitMB);
 }
 
@@ -869,8 +816,7 @@ QWidget* InstanceSettingsPage::createSettingsPage() {
         [this](bool checked) {
             if (checked) {
                 allocSlider_->setEnabled(false);
-                sysBar_->setValues(0, 1);
-                allocBar_->setValues(0, 1);
+                refreshBars();   // 读取全局配置的内存分配并刷新两条内存条
                 saveSettings();
             }
         });
@@ -900,18 +846,7 @@ QWidget* InstanceSettingsPage::createSettingsPage() {
 
     layout->addWidget(card2);
 
-    // ---- 服务器 ----
-    auto *card3 = new QWidget();
-    card3->setObjectName("settingCard");
-    auto *c3 = new QVBoxLayout(card3);
-    c3->addWidget(new QLabel("服务器"));
-    auto *form3 = new QGridLayout();
-
-    form3->addWidget(new QLabel("自动进入服务器"), 0, 0);
-    form3->addWidget(new QLineEdit(), 0, 1);
-
-    c3->addLayout(form3);
-    layout->addWidget(card3);
+   
 
     // ---- 高级选项 ----
     auto *card4 = new QWidget();
