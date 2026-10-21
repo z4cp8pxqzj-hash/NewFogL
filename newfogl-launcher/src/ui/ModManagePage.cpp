@@ -341,7 +341,7 @@ void ModManagePage::setupUi() {
     connect(modList_, &QListWidget::itemSelectionChanged, this,
         [this]() { refreshDetail(); });
 
-    // 启用开关：对全部目标项统一改名，实现启用与禁用
+    // 启用开关：逐项按当前状态决定是否改名，混杂选中也不能误伤
     connect(enableSwitch_, &NFSwitch::toggled, this, [this](bool on) {
         if (loading_) return; // 回填详情时触发的信号，不动磁盘
 
@@ -349,14 +349,31 @@ void ModManagePage::setupUi() {
         if (items.isEmpty()) return;
 
         int failed = 0;
+        int changed = 0;
         for (QListWidgetItem* item : items) {
             const QString oldPath = item->data(kRoleFilePath).toString();
-            const QString newPath = on
-                ? QString(oldPath).chopped(kDisabledSuffix.size())   // 去掉 .disabled
-                : oldPath + kDisabledSuffix;                         // 加上 .disabled
+            const bool isDisabled = oldPath.endsWith(kDisabledSuffix, Qt::CaseInsensitive);
 
-            if (oldPath == newPath) continue; // 本来就是目标状态，不用动
-            if (!QFile::rename(oldPath, newPath)) ++failed;
+            // 已经是目标状态就跳过。
+            // 不能无条件改名：对正常 jar 取掉 .disabled 的长度会截断文件名，
+            // 对已禁用项再加后缀会变成 .jar.disabled.disabled
+            if (on == !isDisabled) continue;
+
+            const QString newPath = on
+                ? oldPath.left(oldPath.size() - kDisabledSuffix.size())
+                : oldPath + kDisabledSuffix;
+
+            if (QFile::rename(oldPath, newPath)) {
+                ++changed;
+            } else {
+                ++failed;
+            }
+        }
+
+        // 一项都不需要改：只把开关状态刷回与磁盘一致
+        if (changed == 0 && failed == 0) {
+            reloadMods();
+            return;
         }
 
         // 只要这次是批量语义（含 Ctrl 多选与全选），操作完就收拾干净
@@ -704,6 +721,19 @@ void ModManagePage::refreshDetail() {
     loading_ = true;
 
     if (batch) {
+        // 进入多选但一个都没选：收起操作控件，避免误触批量删除
+        if (selected.isEmpty()) {
+            detailIcon_->clear();
+            detailName_->setText("未选择 Mod");
+            detailMeta_->setText("在列表中选择要批量操作的 Mod");
+            detailDesc_->clear();
+            enableLabel_->setVisible(false);
+            enableSwitch_->setVisible(false);
+            btnDelete_->setVisible(false);
+            loading_ = false;
+            return;
+        }
+
         qint64 totalSize = 0;
         bool allDisabled = true;
         for (QListWidgetItem* item : selected) {
