@@ -18,7 +18,7 @@
  *   · 文件级硬链接（由 HardLink 负责）
  *
  * 依赖：
- *   · <windows.h> - GetFileAttributesA / DeviceIoControl
+ *   · <windows.h> - GetFileAttributesW / DeviceIoControl
  *   · Logger - 失败时记录
  *
  * 被依赖：

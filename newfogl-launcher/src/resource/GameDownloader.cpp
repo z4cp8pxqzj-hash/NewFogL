@@ -4,6 +4,8 @@
 #include <fstream>
 #include <vector>
 
+#include <windows.h>
+
 #include <nlohmann/json.hpp>
 
 #include "core/Config.h"
@@ -34,6 +36,39 @@ namespace NewFogL {
         constexpr const char* kAssetBase   =
             "https://resources.download.minecraft.net/";
         constexpr const char* kGameVersion = "1.20.1";
+
+        /**
+         * UTF-8 路径转宽字符
+         *
+         * @param path UTF-8 编码的路径
+         * @return 宽字符路径；失败返回空串
+         *
+         * 注意事项：
+         *   · 版本 json 位于 versions/{实例名} 下，实例名允许中文；
+         *     窄字符串直接构造 path 会得到乱码路径
+         */
+        std::wstring utf8ToWide(const std::string& path) {
+            if (path.empty()) return L"";
+
+            const int size = MultiByteToWideChar(
+                CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), nullptr, 0);
+            if (size <= 0) return L"";
+
+            std::wstring result(static_cast<size_t>(size), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()),
+                                result.data(), size);
+            return result;
+        }
+
+        /**
+         * UTF-8 路径转 std::filesystem::path
+         *
+         * @param path UTF-8 编码的路径
+         * @return 可安全操作中文路径的对象
+         */
+        std::filesystem::path toPath(const std::string& path) {
+            return std::filesystem::path(utf8ToWide(path));
+        }
 
         /**
          * 判断库是否适用于当前平台（Windows x64）
@@ -127,10 +162,10 @@ namespace NewFogL {
                        const std::string& content,
                        std::string& error) {
             std::error_code ec;
-            std::filesystem::create_directories(
-                std::filesystem::path(path).parent_path(), ec);
+            const std::filesystem::path fsPath = toPath(path);
+            std::filesystem::create_directories(fsPath.parent_path(), ec);
 
-            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            std::ofstream out(fsPath, std::ios::binary | std::ios::trunc);
             if (!out.is_open()) {
                 error = "无法写入文件: " + path;
                 return false;

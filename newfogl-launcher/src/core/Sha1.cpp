@@ -2,6 +2,7 @@
 
 #include <fstream>
 #include <vector>
+#include <filesystem>
 
 #include <windows.h>
 #include <wincrypt.h>
@@ -19,6 +20,39 @@
 namespace NewFogL {
 
     namespace {
+
+        /**
+         * UTF-8 路径转宽字符
+         *
+         * @param path UTF-8 编码的路径
+         * @return 宽字符路径；失败返回空串
+         *
+         * 注意事项：
+         *   · std::filesystem::path 从窄字符串构造时按系统 ANSI 代码页解释，
+         *     中文路径必须先转宽字符，否则 ifstream 会打不开文件
+         */
+        std::wstring utf8ToWide(const std::string& path) {
+            if (path.empty()) return L"";
+
+            const int size = MultiByteToWideChar(
+                CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), nullptr, 0);
+            if (size <= 0) return L"";
+
+            std::wstring result(static_cast<size_t>(size), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()),
+                                result.data(), size);
+            return result;
+        }
+
+        /**
+         * UTF-8 路径转 std::filesystem::path
+         *
+         * @param path UTF-8 编码的路径
+         * @return 可安全操作中文路径的对象
+         */
+        std::filesystem::path toPath(const std::string& path) {
+            return std::filesystem::path(utf8ToWide(path));
+        }
 
         /**
          * 把摘要转成小写十六进制
@@ -80,7 +114,7 @@ namespace NewFogL {
     }
 
     std::string Sha1::ofFile(const std::string& path) {
-        std::ifstream file(path, std::ios::binary);
+        std::ifstream file(toPath(path), std::ios::binary);
         if (!file.is_open()) return "";
 
         HCRYPTPROV provider = 0;

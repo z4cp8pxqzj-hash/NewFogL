@@ -5,6 +5,20 @@
 #include <iomanip>
 #include <sstream>
 #include <iostream>
+#include <filesystem>
+
+// Windows 头会定义 min/max 宏，直接包含会让 std::min / std::max 无法解析
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <windows.h>
+
+// windows.h 把 ERROR 定义成常量 0，会破坏 Logger.h 里的 LogLevel::ERROR，
+// 包含后必须立刻取消，否则下面所有 write(LogLevel::ERROR, ...) 都编译不过
+#ifdef ERROR
+#undef ERROR
+#endif
 
 /**
  * Logger.cpp - 日志系统实现
@@ -30,6 +44,43 @@
 
 namespace NewFogL {
 
+    namespace {
+
+        /**
+         * UTF-8 路径转宽字符
+         *
+         * @param path UTF-8 编码的路径
+         * @return 宽字符路径；失败返回空串
+         *
+         * 注意事项：
+         *   · 日志文件路径由 exe 目录推导，可能包含中文；
+         *     必须先转宽字符，否则 ofstream 打不开
+         */
+        std::wstring utf8ToWide(const std::string& path) {
+            if (path.empty()) return L"";
+
+            const int size = MultiByteToWideChar(
+                CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), nullptr, 0);
+            if (size <= 0) return L"";
+
+            std::wstring result(static_cast<size_t>(size), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()),
+                                result.data(), size);
+            return result;
+        }
+
+        /**
+         * UTF-8 路径转 std::filesystem::path
+         *
+         * @param path UTF-8 编码的路径
+         * @return 可安全操作中文路径的对象
+         */
+        std::filesystem::path toPath(const std::string& path) {
+            return std::filesystem::path(utf8ToWide(path));
+        }
+
+    }
+
     Logger& Logger::instance() {
         static Logger inst;
         return inst;
@@ -41,7 +92,7 @@ namespace NewFogL {
         debugEnabled_ = debugEnabled;
 
         // 确保父目录存在（由调用方保证；这里只打开文件）
-        file_.open(logPath, std::ios::out | std::ios::app);
+        file_.open(toPath(logPath), std::ios::out | std::ios::app);
         if (!file_.is_open()) {
             std::cerr << "[Logger] 无法打开日志文件: " << logPath << std::endl;
             initialized_ = false;

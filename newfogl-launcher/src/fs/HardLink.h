@@ -16,7 +16,7 @@
  *   · 目录链接 / Junction（由 Junction 负责）
  *
  * 依赖：
- *   · <windows.h> - CreateHardLinkA
+ *   · <windows.h> - CreateHardLinkW
  *   · Logger - 失败时记录错误码
  *
  * 被依赖：

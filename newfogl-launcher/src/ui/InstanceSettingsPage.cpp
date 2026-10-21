@@ -37,6 +37,43 @@
 #include "resource/ResourceExtractor.h"
 #include "fs/FileUtil.h"
 
+namespace {
+
+    /**
+     * UTF-8 路径转宽字符
+     *
+     * @param path UTF-8 编码的路径
+     * @return 宽字符路径；失败返回空串
+     *
+     * 注意事项：
+     *   · 实例重命名需要直接调用 std::filesystem::rename，
+     *     中文实例名必须先转宽字符，否则路径按系统 ANSI 解释会失败
+     */
+    std::wstring utf8ToWide(const std::string& path) {
+        if (path.empty()) return L"";
+
+        const int size = MultiByteToWideChar(
+            CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), nullptr, 0);
+        if (size <= 0) return L"";
+
+        std::wstring result(static_cast<size_t>(size), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()),
+                            result.data(), size);
+        return result;
+    }
+
+    /**
+     * UTF-8 路径转 std::filesystem::path
+     *
+     * @param path UTF-8 编码的路径
+     * @return 可安全操作中文路径的对象
+     */
+    std::filesystem::path toPath(const std::string& path) {
+        return std::filesystem::path(utf8ToWide(path));
+    }
+
+}
+
 // 与 QSS 中 ::item 的 margin-bottom 保持一致，底片要扣掉这段间距
 constexpr int kItemGap = 5;
 
@@ -547,11 +584,21 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
             std::string newStr = newName.toStdString();
 
             try {
-                std::filesystem::rename(NewFogL::PathResolver::getInstanceDir(oldStr), NewFogL::PathResolver::getInstanceDir(newStr));
-                std::filesystem::rename(NewFogL::PathResolver::getInstanceCacheDir(oldStr), NewFogL::PathResolver::getInstanceCacheDir(newStr));
-                std::filesystem::rename(NewFogL::PathResolver::getModsDir() + "\\" + oldStr, NewFogL::PathResolver::getModsDir() + "\\" + newStr);
-                std::filesystem::rename(NewFogL::PathResolver::getInstanceLogDir(oldStr), NewFogL::PathResolver::getInstanceLogDir(newStr));
-                std::filesystem::rename(NewFogL::PathResolver::getInstancesDir() + "\\" + oldStr + ".json", NewFogL::PathResolver::getInstancesDir() + "\\" + newStr + ".json");
+                std::filesystem::rename(
+                    toPath(NewFogL::PathResolver::getInstanceDir(oldStr)),
+                    toPath(NewFogL::PathResolver::getInstanceDir(newStr)));
+                std::filesystem::rename(
+                    toPath(NewFogL::PathResolver::getInstanceCacheDir(oldStr)),
+                    toPath(NewFogL::PathResolver::getInstanceCacheDir(newStr)));
+                std::filesystem::rename(
+                    toPath(NewFogL::PathResolver::getModsDir() + "\\" + oldStr),
+                    toPath(NewFogL::PathResolver::getModsDir() + "\\" + newStr));
+                std::filesystem::rename(
+                    toPath(NewFogL::PathResolver::getInstanceLogDir(oldStr)),
+                    toPath(NewFogL::PathResolver::getInstanceLogDir(newStr)));
+                std::filesystem::rename(
+                    toPath(NewFogL::PathResolver::getInstancesDir() + "\\" + oldStr + ".json"),
+                    toPath(NewFogL::PathResolver::getInstancesDir() + "\\" + newStr + ".json"));
 
                 NewFogL::InstanceConfig cfg = NewFogL::InstanceManager::load(newStr);
                 cfg.instanceName = newStr;

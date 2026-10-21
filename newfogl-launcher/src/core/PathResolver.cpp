@@ -20,7 +20,7 @@
  *
  * 依赖：
  *   · Constants.h - 目录名常量与路径分隔符
- *   · <windows.h> - GetModuleFileNameA
+ *   · <windows.h> - GetModuleFileNameW
  *
  * 被依赖：
  *   · main.cpp - 启动时打印关键路径
@@ -68,13 +68,29 @@ namespace NewFogL {
      * @return exe 所在目录；失败时返回空字符串
      */
     std::string PathResolver::getExeDir() {
-        char buf[MAX_PATH] = {};
-        DWORD len = GetModuleFileNameA(nullptr, buf, MAX_PATH);
-        if (len == 0) {
+        // 必须用宽字符版本。
+        // GetModuleFileNameA 返回的字节按系统 ANSI 编码（中文系统是 GBK），
+        // 而项目内所有 std::string 路径统一约定为 UTF-8，
+        // 两者混用会让中文目录变成乱码，后面 QDir 就找不到目录。
+        constexpr DWORD kBufLen = 32768;
+        wchar_t buf[kBufLen] = {};
+        const DWORD len = GetModuleFileNameW(nullptr, buf, kBufLen);
+        if (len == 0 || len >= kBufLen) {
             return "";
         }
-        std::string fullPath(buf, len);
-        size_t pos = fullPath.find_last_of("\\/");
+
+        // 宽字符 -> UTF-8，与 QString::fromStdString 的约定对齐
+        const int utf8Len = WideCharToMultiByte(
+            CP_UTF8, 0, buf, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
+        if (utf8Len <= 0) {
+            return "";
+        }
+
+        std::string fullPath(static_cast<size_t>(utf8Len), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(len),
+                            fullPath.data(), utf8Len, nullptr, nullptr);
+
+        const size_t pos = fullPath.find_last_of("\\/");
         if (pos == std::string::npos) {
             return fullPath;
         }

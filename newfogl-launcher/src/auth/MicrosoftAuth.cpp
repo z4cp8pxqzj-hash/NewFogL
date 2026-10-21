@@ -4,6 +4,8 @@
 #include <filesystem>
 #include <thread>
 
+#include <windows.h>
+
 #include <nlohmann/json.hpp>
 
 #include "auth/TokenCrypto.h"
@@ -30,6 +32,39 @@ namespace NewFogL {
         constexpr const char* kXstsUrl      = "https://xsts.auth.xboxlive.com/xsts/authorize";
         constexpr const char* kMcLoginUrl   = "https://api.minecraftservices.com/authentication/login_with_xbox";
         constexpr const char* kProfileUrl   = "https://api.minecraftservices.com/minecraft/profile";
+
+        /**
+         * UTF-8 路径转宽字符
+         *
+         * @param path UTF-8 编码的路径
+         * @return 宽字符路径；失败返回空串
+         *
+         * 注意事项：
+         *   · 配置文件位于 exe 同级 NewFogL 目录，可能包含中文；
+         *     必须先转宽字符，否则父目录创建会失败
+         */
+        std::wstring utf8ToWide(const std::string& path) {
+            if (path.empty()) return L"";
+
+            const int size = MultiByteToWideChar(
+                CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), nullptr, 0);
+            if (size <= 0) return L"";
+
+            std::wstring result(static_cast<size_t>(size), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()),
+                                result.data(), size);
+            return result;
+        }
+
+        /**
+         * UTF-8 路径转 std::filesystem::path
+         *
+         * @param path UTF-8 编码的路径
+         * @return 可安全操作中文路径的对象
+         */
+        std::filesystem::path toPath(const std::string& path) {
+            return std::filesystem::path(utf8ToWide(path));
+        }
 
         /**
          * 睡眠并支持取消
@@ -282,7 +317,7 @@ namespace NewFogL {
         }
 
         const std::string configPath = PathResolver::getConfigPath();
-        const std::filesystem::path p(configPath);
+        const std::filesystem::path p = toPath(configPath);
         std::error_code ec;
         std::filesystem::create_directories(p.parent_path(), ec);
 

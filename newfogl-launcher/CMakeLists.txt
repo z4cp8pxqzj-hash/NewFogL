@@ -160,3 +160,9 @@ target_link_libraries(NewFogL PRIVATE
     winhttp
     crypt32
 )
+
+if(MSVC)
+    # Windows 子系统：双击 exe 不再附带黑色控制台窗口
+    # 入口仍用 mainCRTStartup，由 CRT 调用 main()，无需另写 WinMain
+    target_link_options(NewFogL PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
+endif()

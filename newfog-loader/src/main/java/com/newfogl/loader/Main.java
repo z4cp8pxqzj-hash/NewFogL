@@ -24,6 +24,10 @@ import com.newfogl.loader.sandbox.SandboxPlanner;
 import com.newfogl.loader.sandbox.SharedLibraryResolver;
 import com.newfogl.loader.scanner.MetadataScanner;
 
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -54,6 +58,14 @@ public class Main {
     private static final String LANGUAGE = "zh_cn";        // "zh_cn" / "en_us"，null = 不改
 
     public static void main(String[] args) {
+        // 文档依据：02 接口文档 6.2（统一 UTF-8 无 BOM）
+        // Windows 控制台默认按系统代码页解释字节，中文日志会乱码；
+        // 固定标准输出与标准错误的编码，保证启动器按 UTF-8 读取时不会出现乱码
+        System.setOut(new PrintStream(
+                new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8));
+        System.setErr(new PrintStream(
+                new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8));
+
         try {
             if (args.length < 1) {
                 System.err.println("用法: java com.newfogl.loader.Main <mods目录>");

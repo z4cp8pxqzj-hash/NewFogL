@@ -11,7 +11,7 @@
  * 文档依据：04 号文档（启动器开发文档）6.4 节
  *
  * 职责：
- *   · 用 CreateFileA 独占模式实现占用检测
+ *   · 用 CreateFileW 独占模式实现占用检测
  *   · 区分"被占用"和"不存在"两种打不开的原因
  *
  * 不负责：
@@ -35,14 +35,33 @@ namespace NewFogL {
         // 文件占用检测用于部署环节，归到 Deploy 模块
         constexpr const char* kLogModule = "Deploy";
 
+        /**
+         * UTF-8 路径转宽字符路径
+         *
+         * @param str UTF-8 编码的路径
+         * @return 宽字符路径；失败返回空串
+         */
+        std::wstring utf8ToWide(const std::string& str) {
+            if (str.empty()) return L"";
+            const int size = MultiByteToWideChar(
+                CP_UTF8, 0, str.c_str(), static_cast<int>(str.size()), nullptr, 0);
+            if (size <= 0) return L"";
+
+            std::wstring result(static_cast<size_t>(size), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, str.c_str(), static_cast<int>(str.size()),
+                                result.data(), size);
+            return result;
+        }
+
     }
 
     bool FileLock::isFileLocked(const std::string& path) {
         // 独占模式打开：dwShareMode = 0
         // 意味着"我不允许任何人（包括我自己）共享访问这个文件"
         // 如果文件已被别的进程以任何方式打开，这一步就会失败
-        HANDLE h = CreateFileA(
-            path.c_str(),
+        const std::wstring widePath = utf8ToWide(path);
+        HANDLE h = CreateFileW(
+            widePath.c_str(),
             GENERIC_READ | GENERIC_WRITE,  // 请求读写权限
             0,                             // dwShareMode = 0：独占
             nullptr,                       // 默认安全属性

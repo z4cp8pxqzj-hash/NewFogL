@@ -1,6 +1,9 @@
 #include "core/Config.h"
 
 #include <fstream>
+#include <filesystem>
+
+#include <windows.h>
 
 #include <nlohmann/json.hpp>
 
@@ -19,6 +22,28 @@ namespace NewFogL {
 
         constexpr const char* kLogModule = "Config";
         constexpr const char* kConfigVersion = "1.0.0";
+
+        /**
+         * UTF-8 路径转宽字符路径
+         *
+         * @param str UTF-8 编码的路径
+         * @return 宽字符路径；失败返回空串
+         *
+         * 注意事项：
+         *   · std::filesystem::path 从窄字符串构造时按系统 ANSI 解释，
+         *     中文目录会变成乱码导致读写失败；显式转宽字符可绕开编码推断
+         */
+        std::wstring utf8ToWide(const std::string& str) {
+            if (str.empty()) return L"";
+            const int size = MultiByteToWideChar(
+                CP_UTF8, 0, str.c_str(), static_cast<int>(str.size()), nullptr, 0);
+            if (size <= 0) return L"";
+
+            std::wstring result(static_cast<size_t>(size), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, str.c_str(), static_cast<int>(str.size()),
+                                result.data(), size);
+            return result;
+        }
 
         std::string getString(const nlohmann::json& j, const char* key, const std::string& def) {
             if (!j.contains(key) || !j[key].is_string()) return def;
@@ -40,7 +65,8 @@ namespace NewFogL {
     GlobalConfig Config::loadGlobal(const std::string& path) {
         GlobalConfig cfg;
 
-        std::ifstream file(path, std::ios::binary | std::ios::in);
+        std::ifstream file(std::filesystem::path(utf8ToWide(path)),
+                           std::ios::binary | std::ios::in);
         if (!file.is_open()) {
             Logger::instance().warn(kLogModule,
                 "配置文件不存在，使用默认配置: " + path);
@@ -62,6 +88,8 @@ namespace NewFogL {
                 "配置版本 " + cfg.version + " 非 1.x，按默认值加载");
             return cfg;
         }
+
+        cfg.firstRunTipShown = getBool(j, "firstRunTipShown", false);
 
         if (j.contains("accounts") && j["accounts"].is_array()) {
             for (const auto& a : j["accounts"]) {
@@ -185,6 +213,7 @@ namespace NewFogL {
         nlohmann::json j;
 
         j["version"] = config.version;
+        j["firstRunTipShown"] = config.firstRunTipShown;
 
         j["accounts"] = nlohmann::json::array();
         for (const auto& a : config.accounts) {
@@ -259,7 +288,8 @@ namespace NewFogL {
             {"autoChinese", config.accessibility.autoChinese}
         };
 
-        std::ofstream file(path, std::ios::binary | std::ios::out | std::ios::trunc);
+        std::ofstream file(std::filesystem::path(utf8ToWide(path)),
+                           std::ios::binary | std::ios::out | std::ios::trunc);
         if (!file.is_open()) {
             Logger::instance().error(kLogModule, "无法打开配置文件写入: " + path);
             return;

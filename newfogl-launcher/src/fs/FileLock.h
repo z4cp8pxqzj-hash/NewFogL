@@ -16,7 +16,7 @@
  *   · 判断应该等待还是放弃（由调用方负责）
  *
  * 依赖：
- *   · <windows.h> - CreateFileA / GetLastError
+ *   · <windows.h> - CreateFileW / GetLastError
  *   · FileUtil - 遍历目录
  *   · Logger - 错误日志
  *

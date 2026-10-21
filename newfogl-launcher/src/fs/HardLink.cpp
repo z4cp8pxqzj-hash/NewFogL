@@ -10,7 +10,7 @@
  * 文档依据：04 号文档（启动器开发文档）6.2 节
  *
  * 职责：
- *   · 用 CreateHardLinkA 实现 HardLink.h 声明的方法
+ *   · 用 CreateHardLinkW 实现 HardLink.h 声明的方法
  *   · 失败时把 GetLastError() 翻译成可读文本写入 Logger
  *
  * 不负责：
@@ -32,6 +32,24 @@ namespace NewFogL {
         // 日志模块名，对齐 04 号文档 15.1 节
         // 硬链接属于部署环节，归到 Deploy 模块
         constexpr const char* kLogModule = "Deploy";
+
+        /**
+         * UTF-8 路径转宽字符路径
+         *
+         * @param str UTF-8 编码的路径
+         * @return 宽字符路径；失败返回空串
+         */
+        std::wstring utf8ToWide(const std::string& str) {
+            if (str.empty()) return L"";
+            const int size = MultiByteToWideChar(
+                CP_UTF8, 0, str.c_str(), static_cast<int>(str.size()), nullptr, 0);
+            if (size <= 0) return L"";
+
+            std::wstring result(static_cast<size_t>(size), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, str.c_str(), static_cast<int>(str.size()),
+                                result.data(), size);
+            return result;
+        }
 
         /**
          * 把 WinAPI 错误码翻译成中文描述
@@ -70,10 +88,10 @@ namespace NewFogL {
                                   const std::string& target) {
         // 注意参数顺序：WinAPI 是 (新链接名, 已存在文件名)
         // 本方法签名是 (source, target)，所以传给 WinAPI 时顺序反着来
-        BOOL ok = CreateHardLinkA(
-            target.c_str(),     // lpFileName         —— 新链接名
-            source.c_str(),     // lpExistingFileName —— 已存在的源文件
-            nullptr);           // lpSecurityAttributes —— 用默认安全属性
+        BOOL ok = CreateHardLinkW(
+            utf8ToWide(target).c_str(),     // lpFileName         —— 新链接名
+            utf8ToWide(source).c_str(),     // lpExistingFileName —— 已存在的源文件
+            nullptr);                       // lpSecurityAttributes —— 用默认安全属性
 
         if (!ok) {
             DWORD err = GetLastError();

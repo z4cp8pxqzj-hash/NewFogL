@@ -28,6 +28,24 @@ namespace NewFogL {
 
     namespace {
         constexpr const char* kLogModule = "Instance";
+
+        /**
+         * UTF-8 路径转宽字符路径
+         *
+         * @param str UTF-8 编码的路径
+         * @return 宽字符路径；失败返回空串
+         */
+        std::wstring utf8ToWide(const std::string& str) {
+            if (str.empty()) return L"";
+            const int size = MultiByteToWideChar(
+                CP_UTF8, 0, str.c_str(), static_cast<int>(str.size()), nullptr, 0);
+            if (size <= 0) return L"";
+
+            std::wstring result(static_cast<size_t>(size), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, str.c_str(), static_cast<int>(str.size()),
+                                result.data(), size);
+            return result;
+        }
     }
 
     // 文档依据：01 架构文档 1.1 节
@@ -99,7 +117,7 @@ namespace NewFogL {
                     // 指向错误，拆了重建
                     Logger::instance().debug(kLogModule,
                         "Junction 指向错误，正在重建: " + targetDir);
-                    RemoveDirectoryA(targetDir.c_str());
+                    RemoveDirectoryW(utf8ToWide(targetDir).c_str());
                 }
             } else if (FileUtil::isDirectory(targetDir)) {
                 // 是个真实的普通目录（包含老数据）

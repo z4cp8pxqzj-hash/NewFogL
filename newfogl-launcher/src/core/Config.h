@@ -111,6 +111,8 @@ namespace NewFogL {
 
     struct GlobalConfig {
         std::string              version = "1.0.0";
+        // 首次运行提示是否已展示过；写进配置后不再重复弹窗
+        bool                     firstRunTipShown = false;
         std::vector<Account>     accounts;
         OfflineConfig            offline;
         JavaConfig               java;

@@ -49,7 +49,7 @@ namespace NewFogL {
          */
         bool alreadyValid(const DownloadTask& task) {
             std::error_code ec;
-            if (!std::filesystem::exists(task.savePath, ec)) return false;
+            if (!std::filesystem::exists(std::filesystem::path(toWide(task.savePath)), ec)) return false;
             if (task.sha1.empty()) return true;
             return Sha1::ofFile(task.savePath) == task.sha1;
         }
@@ -146,10 +146,11 @@ namespace NewFogL {
         // 确保父目录存在
         std::error_code ec;
         std::filesystem::create_directories(
-            std::filesystem::path(task.savePath).parent_path(), ec);
+            std::filesystem::path(toWide(task.savePath)).parent_path(), ec);
 
         const std::string partPath = task.savePath + ".part";
-        std::ofstream out(partPath, std::ios::binary | std::ios::trunc);
+        std::ofstream out(std::filesystem::path(toWide(partPath)),
+                          std::ios::binary | std::ios::trunc);
         if (!out.is_open()) {
             error = "无法写入临时文件: " + partPath;
             return false;
@@ -172,7 +173,7 @@ namespace NewFogL {
             DWORD available = 0;
             if (!WinHttpQueryDataAvailable(request.h, &available)) {
                 out.close();
-                std::filesystem::remove(partPath, ec);
+                std::filesystem::remove(std::filesystem::path(toWide(partPath)), ec);
                 error = "读取数据失败: " + task.url;
                 return false;
             }
@@ -182,7 +183,7 @@ namespace NewFogL {
             DWORD read = 0;
             if (!WinHttpReadData(request.h, buffer.data(), want, &read)) {
                 out.close();
-                std::filesystem::remove(partPath, ec);
+                std::filesystem::remove(std::filesystem::path(toWide(partPath)), ec);
                 error = "接收数据失败: " + task.url;
                 return false;
             }
@@ -198,7 +199,7 @@ namespace NewFogL {
 
         out.close();
         if (!out.good()) {
-            std::filesystem::remove(partPath, ec);
+            std::filesystem::remove(std::filesystem::path(toWide(partPath)), ec);
             error = "写入文件失败: " + task.savePath;
             return false;
         }
@@ -207,14 +208,17 @@ namespace NewFogL {
         if (!task.sha1.empty()) {
             const std::string actual = Sha1::ofFile(partPath);
             if (actual != task.sha1) {
-                std::filesystem::remove(partPath, ec);
+                std::filesystem::remove(std::filesystem::path(toWide(partPath)), ec);
                 error = "SHA-1 校验失败: " + task.savePath;
                 return false;
             }
         }
 
-        std::filesystem::remove(task.savePath, ec);
-        std::filesystem::rename(partPath, task.savePath, ec);
+        std::filesystem::remove(std::filesystem::path(toWide(task.savePath)), ec);
+        std::filesystem::rename(
+            std::filesystem::path(toWide(partPath)),
+            std::filesystem::path(toWide(task.savePath)),
+            ec);
         if (ec) {
             error = "重命名失败: " + task.savePath;
             return false;

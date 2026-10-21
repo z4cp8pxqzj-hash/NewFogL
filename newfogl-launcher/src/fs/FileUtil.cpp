@@ -4,15 +4,18 @@
 #include <fstream>
 #include <sstream>
 
+#include <windows.h>
+
 #include "core/Logger.h"
 
 /**
  * FileUtil.cpp - 文件系统基础操作实现
  *
- * 文档依据：04 号文档（启动器开发文档）6.1 节
+ * 文档依据：启动器开发文档 6.1 节
  *
  * 职责：
  *   · 用 <filesystem> 实现 FileUtil.h 声明的 12 个方法
+ *   · 把项目内的 UTF-8 路径转成宽字符再交给系统接口
  *   · 失败时记录 error_code.message() 到 Logger
  *
  * 不负责：
@@ -22,6 +25,7 @@
  * 依赖：
  *   · FileUtil.h
  *   · Logger
+ *   · <windows.h> - MultiByteToWideChar / WideCharToMultiByte
  *   · <filesystem> / <fstream> / <sstream>
  *
  * @author NewFogL
@@ -34,13 +38,70 @@ namespace NewFogL {
     // fs 属于启动器基础服务，归到 Launcher 模块
     namespace {
         constexpr const char* kLogModule = "Launcher";
+
+        /**
+         * UTF-8 路径转宽字符
+         *
+         * @param path UTF-8 编码的路径
+         * @return 宽字符路径；失败返回空串
+         *
+         * 注意事项：
+         *   · std::filesystem::path 从窄字符串构造时按系统 ANSI 代码页解释，
+         *     不是 UTF-8；中文目录必须先转宽字符，否则会得到乱码路径
+         */
+        std::wstring utf8ToWide(const std::string& path) {
+            if (path.empty()) return L"";
+
+            const int size = MultiByteToWideChar(
+                CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), nullptr, 0);
+            if (size <= 0) return L"";
+
+            std::wstring result(static_cast<size_t>(size), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()),
+                                result.data(), size);
+            return result;
+        }
+
+        /**
+         * 宽字符路径转 UTF-8
+         *
+         * @param path 宽字符路径
+         * @return UTF-8 编码的路径；失败返回空串
+         *
+         * 注意事项：
+         *   · path::string() 在 Windows 上按系统 ANSI 输出，
+         *     直接交给 Qt 的 fromStdString 会乱码，必须显式转 UTF-8
+         */
+        std::string wideToUtf8(const std::wstring& path) {
+            if (path.empty()) return "";
+
+            const int size = WideCharToMultiByte(
+                CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()),
+                nullptr, 0, nullptr, nullptr);
+            if (size <= 0) return "";
+
+            std::string result(static_cast<size_t>(size), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()),
+                                result.data(), size, nullptr, nullptr);
+            return result;
+        }
+
+        /**
+         * UTF-8 路径转 std::filesystem::path
+         *
+         * @param path UTF-8 编码的路径
+         * @return 可安全操作中文路径的对象
+         */
+        std::filesystem::path toPath(const std::string& path) {
+            return std::filesystem::path(utf8ToWide(path));
+        }
     }
 
     // ============ 路径判断 ============
 
     bool FileUtil::exists(const std::string& path) {
         std::error_code ec;
-        bool result = std::filesystem::exists(std::filesystem::path(path), ec);
+        bool result = std::filesystem::exists(toPath(path), ec);
         if (ec) {
             Logger::instance().error(kLogModule,
                 "exists 失败: " + path + " (" + ec.message() + ")");
@@ -51,7 +112,7 @@ namespace NewFogL {
 
     bool FileUtil::isDirectory(const std::string& path) {
         std::error_code ec;
-        bool result = std::filesystem::is_directory(std::filesystem::path(path), ec);
+        bool result = std::filesystem::is_directory(toPath(path), ec);
         if (ec) {
             Logger::instance().error(kLogModule,
                 "isDirectory 失败: " + path + " (" + ec.message() + ")");
@@ -62,7 +123,7 @@ namespace NewFogL {
 
     bool FileUtil::isFile(const std::string& path) {
         std::error_code ec;
-        bool result = std::filesystem::is_regular_file(std::filesystem::path(path), ec);
+        bool result = std::filesystem::is_regular_file(toPath(path), ec);
         if (ec) {
             Logger::instance().error(kLogModule,
                 "isFile 失败: " + path + " (" + ec.message() + ")");
@@ -75,7 +136,7 @@ namespace NewFogL {
 
     bool FileUtil::createDirectories(const std::string& path) {
         std::error_code ec;
-        std::filesystem::create_directories(std::filesystem::path(path), ec);
+        std::filesystem::create_directories(toPath(path), ec);
         // create_directories 在目录已存在时返回 false 但不设置 ec，
         // 语义上视为成功（目标状态已达成）
         if (ec) {
@@ -88,7 +149,7 @@ namespace NewFogL {
 
     bool FileUtil::copyDirectory(const std::string& src, const std::string& dst) {
         std::error_code ec;
-        std::filesystem::path srcPath(src);
+        const std::filesystem::path srcPath = toPath(src);
 
         if (!std::filesystem::is_directory(srcPath, ec)) {
             Logger::instance().error(kLogModule,
@@ -98,7 +159,7 @@ namespace NewFogL {
 
         std::filesystem::copy(
             srcPath,
-            std::filesystem::path(dst),
+            toPath(dst),
             std::filesystem::copy_options::recursive
                 | std::filesystem::copy_options::overwrite_existing,
             ec);
@@ -113,7 +174,7 @@ namespace NewFogL {
 
     bool FileUtil::deleteDirectory(const std::string& path) {
         std::error_code ec;
-        std::filesystem::remove_all(std::filesystem::path(path), ec);
+        std::filesystem::remove_all(toPath(path), ec);
         // remove_all 在目录不存在时返回 0 且不设置 ec，视为成功
         if (ec) {
             Logger::instance().error(kLogModule,
@@ -128,8 +189,8 @@ namespace NewFogL {
     bool FileUtil::copyFile(const std::string& src, const std::string& dst) {
         std::error_code ec;
         std::filesystem::copy_file(
-            std::filesystem::path(src),
-            std::filesystem::path(dst),
+            toPath(src),
+            toPath(dst),
             std::filesystem::copy_options::overwrite_existing,
             ec);
         if (ec) {
@@ -143,7 +204,7 @@ namespace NewFogL {
 
     bool FileUtil::deleteFile(const std::string& path) {
         std::error_code ec;
-        std::filesystem::remove(std::filesystem::path(path), ec);
+        std::filesystem::remove(toPath(path), ec);
         // 文件不存在时 remove 返回 false 但不设置 ec，视为成功
         if (ec) {
             Logger::instance().error(kLogModule,
@@ -154,7 +215,7 @@ namespace NewFogL {
     }
 
     std::string FileUtil::readFile(const std::string& path) {
-        std::ifstream file(std::filesystem::path(path),
+        std::ifstream file(toPath(path),
                            std::ios::binary | std::ios::in);
         if (!file.is_open()) {
             Logger::instance().error(kLogModule, "readFile 打开失败: " + path);
@@ -167,7 +228,7 @@ namespace NewFogL {
     }
 
     bool FileUtil::writeFile(const std::string& path, const std::string& content) {
-        std::ofstream file(std::filesystem::path(path),
+        std::ofstream file(toPath(path),
                            std::ios::binary | std::ios::out | std::ios::trunc);
         if (!file.is_open()) {
             Logger::instance().error(kLogModule, "writeFile 打开失败: " + path);
@@ -191,7 +252,7 @@ namespace NewFogL {
         std::vector<std::string> result;
         std::error_code ec;
 
-        std::filesystem::path dirPath(dir);
+        const std::filesystem::path dirPath = toPath(dir);
         if (!std::filesystem::is_directory(dirPath, ec)) {
             if (ec) {
                 Logger::instance().error(kLogModule,
@@ -221,7 +282,9 @@ namespace NewFogL {
 
             std::error_code entryEc;
             if (it->is_regular_file(entryEc) && !entryEc) {
-                result.push_back(it->path().string());
+                // path::string() 输出的是系统 ANSI 字节，
+                // 转成 UTF-8 才能被 QString::fromStdString 正确显示
+                result.push_back(wideToUtf8(it->path().wstring()));
             }
         }
 
@@ -230,7 +293,7 @@ namespace NewFogL {
 
     unsigned long long FileUtil::getFileSize(const std::string& path) {
         std::error_code ec;
-        auto size = std::filesystem::file_size(std::filesystem::path(path), ec);
+        auto size = std::filesystem::file_size(toPath(path), ec);
         if (ec) {
             Logger::instance().error(kLogModule,
                 "getFileSize 失败: " + path + " (" + ec.message() + ")");

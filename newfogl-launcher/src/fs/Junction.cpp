@@ -42,7 +42,7 @@ typedef struct _REPARSE_DATA_BUFFER {
  *
  * 职责：
  *   · 用 FSCTL_SET_REPARSE_POINT 创建 Junction
- *   · 用 GetFileAttributesA 快速判断 reparse point
+ *   · 用 GetFileAttributesW 快速判断 reparse point
  *   · 用 DeviceIoControl + FSCTL_GET_REPARSE_POINT 读取 Junction 目标
  *
  * 不负责：
@@ -126,12 +126,15 @@ namespace NewFogL {
          *   · Junction 的 SubstituteName 必须是绝对路径
          */
         std::wstring toAbsoluteWide(const std::string& path) {
-            char buf[MAX_PATH] = {};
-            DWORD len = GetFullPathNameA(path.c_str(), MAX_PATH, buf, nullptr);
+            const std::wstring widePath = utf8ToWide(path);
+            if (widePath.empty()) return L"";
+
+            wchar_t buf[MAX_PATH] = {};
+            const DWORD len = GetFullPathNameW(widePath.c_str(), MAX_PATH, buf, nullptr);
             if (len == 0 || len >= MAX_PATH) {
-                return utf8ToWide(path);
+                return widePath;
             }
-            return utf8ToWide(std::string(buf, len));
+            return std::wstring(buf, len);
         }
 
     }
@@ -139,7 +142,7 @@ namespace NewFogL {
     bool Junction::createJunction(const std::string& target,
                                   const std::string& source) {
         // ---- 1. source 必须存在且是目录 ----
-        DWORD srcAttr = GetFileAttributesA(source.c_str());
+        DWORD srcAttr = GetFileAttributesW(utf8ToWide(source).c_str());
         if (srcAttr == INVALID_FILE_ATTRIBUTES
             || (srcAttr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
             Logger::instance().error(kLogModule,
@@ -148,7 +151,7 @@ namespace NewFogL {
         }
 
         // ---- 2. target 必须不存在 ----
-        DWORD dstAttr = GetFileAttributesA(target.c_str());
+        DWORD dstAttr = GetFileAttributesW(utf8ToWide(target).c_str());
         if (dstAttr != INVALID_FILE_ATTRIBUTES) {
             Logger::instance().error(kLogModule,
                 "创建 Junction 失败: 目标路径已存在: " + target);
@@ -157,7 +160,7 @@ namespace NewFogL {
 
         // ---- 3. 在 target 位置创建一个空目录 ----
         //    Junction 的实现方式就是：先有一个空目录，再给它挂上 reparse point
-        if (!CreateDirectoryA(target.c_str(), nullptr)) {
+        if (!CreateDirectoryW(utf8ToWide(target).c_str(), nullptr)) {
             Logger::instance().error(kLogModule,
                 "创建 Junction 失败: 无法创建占位目录: " + target
                 + " (代码 " + std::to_string(GetLastError()) + ")");
@@ -166,8 +169,8 @@ namespace NewFogL {
 
         // ---- 4. 打开这个空目录 ----
         //    FILE_FLAG_BACKUP_SEMANTICS: 允许打开目录
-        HANDLE h = CreateFileA(
-            target.c_str(),
+        HANDLE h = CreateFileW(
+            utf8ToWide(target).c_str(),
             GENERIC_WRITE,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             nullptr,
@@ -179,7 +182,7 @@ namespace NewFogL {
             Logger::instance().error(kLogModule,
                 "创建 Junction 失败: 无法打开占位目录: " + target
                 + " (代码 " + std::to_string(GetLastError()) + ")");
-            RemoveDirectoryA(target.c_str());
+            RemoveDirectoryW(utf8ToWide(target).c_str());
             return false;
         }
 
@@ -244,7 +247,7 @@ namespace NewFogL {
 
         // ---- 7. 失败时清理占位目录 ----
         if (!ok) {
-            RemoveDirectoryA(target.c_str());
+            RemoveDirectoryW(utf8ToWide(target).c_str());
             Logger::instance().error(kLogModule,
                 "创建 Junction 失败: DeviceIoControl 拒绝: " + target
                 + " -> " + source
@@ -258,7 +261,7 @@ namespace NewFogL {
     }
 
     bool Junction::isJunction(const std::string& path) {
-        DWORD attrs = GetFileAttributesA(path.c_str());
+        DWORD attrs = GetFileAttributesW(utf8ToWide(path).c_str());
         if (attrs == INVALID_FILE_ATTRIBUTES) {
             return false;
         }
@@ -271,8 +274,8 @@ namespace NewFogL {
         // 1. 打开 Junction 本身，不跟随跳转
         //    FILE_FLAG_OPEN_REPARSE_POINT：打开链接本身
         //    FILE_FLAG_BACKUP_SEMANTICS：允许打开目录
-        HANDLE h = CreateFileA(
-            junction.c_str(),
+        HANDLE h = CreateFileW(
+            utf8ToWide(junction).c_str(),
             GENERIC_READ,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             nullptr,
