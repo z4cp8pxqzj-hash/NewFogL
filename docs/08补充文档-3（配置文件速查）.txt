@@ -2,7 +2,7 @@
 NewFogL 补充文档 3 —— 配置文件速查
 ================================================================================
 
-文档版本：1.1.0
+文档版本：1.2.0
 目的：集中列出项目所有 JSON 配置文件，方便查阅和交叉引用
 
 
@@ -90,9 +90,9 @@ NewFogL 补充文档 3 —— 配置文件速查
 	字段						类型		必填	说明
 	------------------------	--------	----	----------------------------
 	version						string		是		配置版本号
-	accounts					array		是		账号列表，可为空
+	accounts					array		是		账号列表，未登录时为空数组
 	accounts[].id				string		是		账号唯一标识
-	accounts[].type				string		是		microsoft / offline
+	accounts[].type				string		是		固定 microsoft（仅支持正版登录）
 	accounts[].username			string		是		玩家名
 	accounts[].uuid				string		是		玩家 UUID
 	accounts[].accessToken		string		否		正版登录令牌
@@ -393,8 +393,7 @@ NewFogL 补充文档 3 —— 配置文件速查
 			"shaderpacks": false,
 			"screenshots": false,
 			"servers": true,
-			"options": true,
-			"skins": false
+			"options": true
 		},
 
 		"checksum": "a3f8c2e1b9d4..."
@@ -491,7 +490,13 @@ NewFogL 补充文档 3 —— 配置文件速查
 第十部分  变更记录
 ================================================================================
 
-	1.1.0（本次修订）
+	1.2.0（本次修订）
+	· 2.4 节：accounts[].type 由 "microsoft / offline" 改为固定 "microsoft"，
+	  移除离线账号类型（启动器只保留正版登录）。
+	· 2.4 节：accounts 说明改为"未登录时为空数组"。
+	· 5.1 节：pack-manifest 的 includes 移除 skins 字段（离线皮肤功能）。
+
+	1.1.0
 	· 4.3 / 4.4 节：newfog-rules.json 的 loader / loaderVersion 修正为 "mixed"；
 	  修复 4.4 节字段表被破坏的 javaPath / scriptPath 两行。
 	· 5.1 节：修复分隔线与路径粘连的排版错误，并补回 .minecraft\ 前缀。

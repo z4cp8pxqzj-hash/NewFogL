@@ -55,11 +55,6 @@ newfog-loader\
 │   │   │   │   ├── NewFogSandboxClassLoader.java
 │   │   │   │   └── SharedLibraryResolver.java
 │   │   │   │
-│   │   │   ├── skin\                离线皮肤（3 个类）
-│   │   │   │   ├── SkinResolver.java
-│   │   │   │   ├── SkinValidator.java
-│   │   │   │   └── SkinInjector.java
-│   │   │   │
 │   │   │   └── launcher\            启动脚本（3 个类）
 │   │   │       ├── ScriptGenerator.java
 │   │   │       ├── JvmArgsBuilder.java

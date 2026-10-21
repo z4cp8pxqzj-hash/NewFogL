@@ -3,7 +3,7 @@
 NewFogL 启动器 开发文档
 ================================================================================
 
-文档版本：1.1.0
+文档版本：1.2.0
 模块名称：NewFogL.exe
 语言：C++17
 运行环境：Windows 10 / 11（x64）
@@ -39,7 +39,6 @@ NewFogL 启动器是整个项目的"外壳"，负责 UI、进程管理、守护�
 	· 依赖解析与拓扑排序（加载器负责）
 	· 部署与重命名（加载器负责）
 	· 沙盒规划（加载器负责）
-	· 皮肤校验（加载器负责）
 
 
 ================================================================================
@@ -141,15 +140,12 @@ NewFogL/
 │	├── runtime/
 │	│	├── jre-17/
 │	│	└── jre-21/
-│	├── minecraft/
-│	│	└── 1.20.1/
 │	├── loaders/
 │	│	├── forge/
 │	│	├── neoforge/
 │	│	└── fabric/
 │	├── mods/
-│	│	├── fabric-api-0.92.12+1.20.1.jar
-│	│	└── nf-skinmod.jar
+│	│	└── fabric-api-0.92.12+1.20.1.jar
 │	├── core/
 │	│	└── newfog-loader.jar
 │	└── config/
@@ -291,6 +287,8 @@ endif()
 	· 未纳入编译的文件：src/main-cmd.cpp、src/ui/InstanceSelectPage.h / .cpp
 	· 内嵌资源脚本（GenerateResources.cmake、resources.rc）：当前版本未实现，
 	  资源暂从本地 resources/ 目录复制释放（见第十一部分、第十四部分）
+	· Minecraft 1.20.1 核心（1.20.1.jar / 1.20.1.json）不再内嵌，
+	  由启动器从官方源（piston-meta.mojang.com）下载（见 13.3、第十四部分）
 
 
 ================================================================================
@@ -461,7 +459,7 @@ Config.h：
 
 		struct Account {
 			std::string id;
-			std::string type;
+			std::string type;          // 固定 "microsoft"（仅正版登录）
 			std::string username;
 			std::string uuid;
 			std::string accessToken;
@@ -955,7 +953,6 @@ ProcessLauncher.cpp 关键实现：
 		bool screenshots = false;
 		bool servers = false;
 		bool options = false;
-		bool skins = false;
 	};
 
 	struct PackManifest {
@@ -1022,7 +1019,6 @@ ProcessLauncher.cpp 关键实现：
 		bool includeScreenshots = false;
 		bool includeServers = false;
 		bool includeOptions = false;
-		bool includeSkins = false;
 	};
 
 	struct ExportResult {
@@ -1245,7 +1241,7 @@ ProcessLauncher.cpp 关键实现：
 	职责：
 
 	· 首次启动时释放启动器运行所需资源到 %TEMP%\NewFogL
-	· 首次启动游戏时释放 JRE 和游戏核心到 .minecraft
+	· 首次启动游戏时释放 JRE 到 .minecraft（游戏核心不走这里，由官方源下载）
 	· 当前为"从本地 resources 目录复制"的过渡实现（内嵌资源段提取当前版本未实现）
 
 	方法：
@@ -1255,7 +1251,7 @@ ProcessLauncher.cpp 关键实现：
 		// 释放启动器 UI 运行所需资源（sourceDir 当前为 "resources/launcher"）
 		static bool extractLauncherResources(const std::string& sourceDir);
 
-		// 释放游戏核心、加载器、JRE 到实例目录
+		// 释放加载器、JRE 等资源到实例目录（游戏核心由官方源下载）
 		static bool extractGameResources(const std::string& instanceName,
 										 const std::string& sourceDir);
 
@@ -1457,11 +1453,20 @@ ProcessLauncher.cpp 关键实现：
 
 	1. LaunchFlow 检查实例是否存在（InstanceManager::exists）
 		· 不存在 → 上报错误并返回退出码 1
+	2. 检查 versions\{实例名}\1.20.1.jar 与 1.20.1.json
+		· 缺失 → 从官方源下载后继续
+		· 存在但校验失败（jar 内 version.json 的 id != "1.20.1"）→ 重新下载覆盖
+
+	官方源下载步骤（设计）：
+
+		· 拉取 version_manifest_v2.json，取 1.20.1 的版本 json 地址
+		· 下载 1.20.1.json 到 versions\{实例名}\
+		· 解析 json 内 downloads.client.url 与 sha1，下载 client jar 存为 1.20.1.jar
+		· 按 sha1 校验；失败则重试（次数遵循 download.maxThreads/重试配置）
 
 	说明：
 
-		· 检测 1.20.1.jar、解析 jar 内 version.json、校验 id == "1.20.1"
-		  等游戏核心校验当前版本未实现
+		· 上述下载与校验当前版本未实现，现仅检查实例目录是否存在
 
 
 --------------------------------------------------------------------------------
@@ -1606,13 +1611,15 @@ ProcessLauncher.cpp 关键实现：
 	----------------------		--------------------------------------------	----------------
 	/runtime/jre-17/*			.minecraft\runtime\jre-17\						首次启动游戏
 	/runtime/jre-21/*			.minecraft\runtime\jre-21\						首次启动游戏
-	/minecraft/1.20.1/*			.minecraft\versions\{实例名}\					创建实例时
 	/loaders/forge/*			.minecraft\NewFogL\loaders\						创建 Forge 实例时
 	/loaders/neoforge/*			.minecraft\NewFogL\loaders\						创建 NeoForge 实例时
 	/loaders/fabric/*			.minecraft\NewFogL\loaders\						创建 Fabric 实例时
 	/mods/fabric-api-*.jar		.minecraft\NewFogL\mods\{实例名}\mods\			创建 Fabric 实例时
-	/mods/nf-skinmod.jar		.minecraft\NewFogL\cache\{实例名}\mods-deployed\	部署阶段
 	/core/newfog-loader.jar		.minecraft\NewFogL\core\						首次启动游戏
+
+	注：Minecraft 1.20.1 核心（1.20.1.jar / 1.20.1.json）已从内嵌资源中移除，
+	    改由启动器从官方源（piston-meta.mojang.com）下载到
+	    .minecraft\versions\{实例名}\，时机为创建实例或首次启动（见 13.3）。
 
 
 --------------------------------------------------------------------------------
@@ -1709,17 +1716,17 @@ ProcessLauncher.cpp 关键实现：
 	图标 + 语言 + 配置				0.5 MB		0.4 MB
 	JRE 17（100% 适配）				110 MB		约 65 MB
 	JRE 21（100% 适配）				120 MB		约 72 MB
-	MC 1.20.1 核心					22 MB		18 MB
 	Forge 安装器					7 MB		6 MB
 	NeoForge 安装器					7 MB		6 MB
 	Fabric Loader					1 MB		0.9 MB
 	newfog-loader.jar				3 MB		2.5 MB
 	fabric-api.jar					1.5 MB		1.3 MB
-	nf-skinmod.jar					0.1 MB		0.1 MB
 	---------------------------		----------	----------
-	总计							约 274 MB	约 174 MB
+	总计							约 252 MB	约 156 MB
 
-	最终 exe 约 175-190 MB
+	（Minecraft 1.20.1 核心不内嵌，改为从官方源下载，故不计入上表。）
+
+	最终 exe 约 157-172 MB
 
 
 ================================================================================
@@ -1806,7 +1813,23 @@ ProcessLauncher.cpp 关键实现：
 第十九部分  变更记录
 ================================================================================
 
-	版本 1.1.0（本版本）
+	版本 1.2.0（本版本）
+		· Minecraft 1.20.1 核心（1.20.1.jar / 1.20.1.json）不再内嵌，
+		  改由启动器从官方源（piston-meta.mojang.com）下载到 versions\{实例名}\
+		· 第四部分 resources/ 目录树移除 minecraft/1.20.1/
+		· 11.1 ResourceExtractor 职责与 extractGameResources 注释去掉“释放游戏核心”
+		· 13.3 阶段2 改为“缺失/校验失败则从官方源下载或补全”
+		· 第十四部分 14.2 移除 /minecraft/1.20.1/* 行，改为说明由官方源下载
+		· 16.3 内嵌资源总大小剔除 MC 核心，总计改为约 252 MB / 约 156 MB，
+		  最终 exe 改为约 157-172 MB
+		· 登录方式只保留正版：侧边栏移除「离线」标签与切换开关，
+		  改为常驻「正版登录」徽标；Account.type 固定 "microsoft"，
+		  不再持久化 login/isOnline
+		· 移除设计：离线皮肤功能（删除 nf-skinmod.jar 内嵌资源、
+		  皮肤校验职责、PackIncludes.skins / ExportOptions.includeSkins、
+		  部署与体积表相关条目）
+
+	版本 1.1.0
 		· 入口由控制台迁移为 Qt6 GUI（QApplication + MainWindow）
 		· 项目结构按 CMakeLists.txt 的 SOURCES 显式清单重写，新增 app/ 启动流程层
 		· 第四部分 CMakeLists 配置改为真实的 Qt6 / SOURCES / windeployqt

@@ -22,8 +22,7 @@ New Fog 加载器是 NewFogL 启动器的核心引擎，由 C++ 启动器以独�
 	· 构建依赖图，拓扑排序，处理循环依赖
 	· 部署模组到部署区，按规则重命名
 	· 规划沙盒，隔离三大加载器
-	· 校验离线皮肤分辨率，生成 JVM 参数
-	· 生成游戏启动脚本
+		· 生成游戏启动脚本
 	· 拉起 Java 17 游戏进程
 	· 输出日志和状态回传
 
@@ -126,20 +125,15 @@ newfog-loader/
 	│	│		├── sandbox/                     # 沙盒规划
 	│	│		│	├── SandboxPlanner.java
 	│	│		│	├── NewFogSandboxClassLoader.java
-	│	│		│	└── SharedLibraryResolver.java
-	│	│		│
-	│	│		├── skin/                        # 离线皮肤（当前版本未实现）
-	│	│		│	├── SkinResolver.java
-	│	│		│	├── SkinValidator.java
-	│	│		│	└── SkinInjector.java
-	│	│		│
-	│	│		├── launcher/                    # 启动脚本与游戏进程
-	│	│		│	├── LaunchPlanWriter.java
-	│	│		│	├── ScriptGenerator.java
-	│	│		│	├── JvmArgsBuilder.java
-	│	│		│	├── GameProcessLauncher.java
-	│	│		│	└── GameOptionsInitializer.java
-	│	│		│
+	│	│		└── SharedLibraryResolver.java
+		│	│		│
+		│	│		├── launcher/                    # 启动脚本与游戏进程
+		│	│		│	├── LaunchPlanWriter.java
+		│	│		│	├── ScriptGenerator.java
+		│	│		│	├── JvmArgsBuilder.java
+		│	│		│	├── GameProcessLauncher.java
+		│	│		│	└── GameOptionsInitializer.java
+		│	│		│
 	│	│		└── log/                         # 日志
 	│	│			├── NewFogLogger.java
 	│	│			├── LogLevel.java
@@ -1128,115 +1122,6 @@ SandboxPlan 结构：
 
 
 ================================================================================
-第十一部分  离线皮肤（当前版本未实现）
-================================================================================
-
---------------------------------------------------------------------------------
-11.1  SkinResolver（皮肤匹配）
---------------------------------------------------------------------------------
-
-匹配优先级：
-
-	1. {玩家名}.png
-	2. {实例名}.png
-	3. default.png
-
-对每个候选文件：
-
-	调用 SkinValidator 校验，通过则返回
-	失败则记录警告，尝试下一个候选
-	全部失败 → 使用原版默认皮肤
-
-入口方法：
-
-	SkinResult resolve(String instanceName, String username)
-
-日志输出：
-
-	[INFO] [Skin] 扫描皮肤目录: {skinsDir}
-	[INFO] [Skin] 匹配玩家名: {username}
-	[INFO] [Skin] 命中: {filename} ({size}, {model})
-	[WARN] [Skin] {filename} 分辨率 {size} 不支持，跳过
-	[INFO] [Skin] 使用默认皮肤
-
-
---------------------------------------------------------------------------------
-11.2  SkinValidator（分辨率校验）
---------------------------------------------------------------------------------
-
-校验项：
-
-	校验项			通过条件
-	------------	--------------------------------
-	文件格式		必须是 PNG
-	分辨率			64x64 或 64x32
-	文件可读		ImageIO 能正常读取
-	文件大小		< 1 MB
-
-模型判定：
-
-	· 64x32 → legacy
-	· 64x64 → 检测手臂区域透明度
-		· 手臂区域透明像素多 → slim
-		· 否则 → classic
-
-伪代码：
-
-	SkinValidationResult validate(Path skinFile) {
-		BufferedImage img = ImageIO.read(skinFile.toFile());
-		if (img == null) return fail("无法读取图片");
-		
-		int width = img.getWidth();
-		int height = img.getHeight();
-		String size = width + "x" + height;
-		
-		if (!VALID_SIZES.contains(size)) {
-			return fail("分辨率 " + size + " 不支持");
-		}
-		
-		String model = (height == 32) ? "legacy" : detectModel(img);
-		return success(model);
-	}
-
-	detectModel(img) {
-		// 64x64 皮肤，检测手臂区域透明度
-		int armAlpha = 0;
-		for (int x = 40; x < 56; x++) {
-			for (int y = 16; y < 32; y++) {
-				int argb = img.getRGB(x, y);
-				if ((argb >> 24 & 0xFF) > 0) armAlpha++;
-			}
-		}
-		return (armAlpha < 16 * 16 * 0.5) ? "slim" : "classic";
-	}
-
-
---------------------------------------------------------------------------------
-11.3  SkinInjector（皮肤注入）
---------------------------------------------------------------------------------
-
-处理流程：
-
-	1. 读取皮肤文件
-	2. 转换为 Base64 编码
-	3. 生成 JVM 参数：
-		-Dnewfog.skin.data=<base64>
-		-Dnewfog.skin.model=classic
-		-Dnewfog.skin.username=<玩家名>
-
-传递给游戏：
-
-	游戏进程内的 NF_SkinMod 读取这些参数
-	注入到 GameProfile 的 textures 属性
-
-日志输出：
-
-	[INFO] [Skin] 皮肤已编码: {size} 字节
-	[INFO] [Skin] 模型类型: classic
-	[INFO] [Skin] JVM 参数已生成
-
-
-================================================================================
 第十二部分  启动脚本生成与游戏拉起
 ================================================================================
 
@@ -1308,9 +1193,8 @@ SandboxPlan 结构：
 	2. GC 参数：-XX:+UseG1GC
 	3. 编码参数：-Dfile.encoding=UTF-8
 	4. 配置重定向：-Dfabric.config.dir 等
-	5. 皮肤参数：-Dnewfog.skin.*
-	6. 用户自定义参数：instance.json 的 jvmArgs
-	7. 类路径：-cp
+	5. 用户自定义参数：instance.json 的 jvmArgs
+	6. 类路径：-cp
 
 示例输出：
 
@@ -1319,8 +1203,6 @@ SandboxPlan 结构：
 	-XX:+UseG1GC
 	-Dfile.encoding=UTF-8
 	-Dfabric.config.dir="...configs"
-	-Dnewfog.skin.data="..."
-	-Dnewfog.skin.model=classic
 	-cp "...mods-deployed\*;..."
 
 
@@ -1403,7 +1285,6 @@ SandboxPlan 结构：
 		{GC参数} ^
 		{编码参数} ^
 		{配置重定向} ^
-		{皮肤参数} ^
 		{用户参数} ^
 		-cp "{类路径}" ^
 		net.minecraft.client.main.Main ^
@@ -1580,24 +1461,19 @@ SandboxPlan 结构：
 		· NewFogSandboxClassLoader
 		· SharedLibraryResolver
 
-	8. 离线皮肤（当前版本未实现）
-		· SkinResolver
-		· SkinValidator
-		· SkinInjector
-
-	9. 启动脚本生成
+	8. 启动脚本生成
 		· LaunchPlanWriter
 		· ScriptGenerator
 		· JvmArgsBuilder
 		· GameOptionsInitializer
 
-	10. GameProcessLauncher（Java 17 拉起游戏）
+	9. GameProcessLauncher（Java 17 拉起游戏）
 
-	11. Main 入口与参数解析
+	10. Main 入口与参数解析
 
-	12. 单元测试
+	11. 单元测试
 
-	13. 与启动器联调
+	12. 与启动器联调
 
 
 ================================================================================
@@ -1610,7 +1486,8 @@ SandboxPlan 结构：
 		· 静态预检保持五道红线：MultiVersion → CrossLoader → Dependency → SkinMod → Duplicate，失败抛 FatalArbitrationError
 		· 第三部分项目结构补入 launcher/GameOptionsInitializer.java，launcher 包为 5 个文件
 		· 第十五部分开发顺序补入 GameOptionsInitializer
-		· 标注未实现设计：第十一部分 离线皮肤（整章）、第十部分 三加载器共存与核心引导层
+		· 标注未实现设计：第十部分 三加载器共存与核心引导层
+		· 移除设计：离线皮肤功能（删除原第十一部分整章、skin/ 包、皮肤 JVM 参数与相关说法）
 		· 修正 6.2 LoaderDetector 二次判定为代码实际逻辑（mods.toml 内容含 "neoforge"）
 		· 修正 7.5 SkinModChecker 触发条件（同加载器内 modId 不同，非功能标签）与缓存文件名 skinmod-cache.txt
 		· 修正 6.5 缝合怪规则覆盖 NeoForge 且明确 fabric-api / fabric / fabricloader

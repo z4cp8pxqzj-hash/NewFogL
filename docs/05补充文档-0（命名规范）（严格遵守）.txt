@@ -26,7 +26,6 @@ NewFogL 补充文档 2 —— 命名规范
 		com.newfogl.loader.resolver		依赖解析
 		com.newfogl.loader.deploy		部署
 		com.newfogl.loader.sandbox		沙盒规划
-		com.newfogl.loader.skin			离线皮肤（当前版本未实现）
 		com.newfogl.loader.launcher		启动脚本与游戏进程
 		com.newfogl.loader.log			日志
 
@@ -345,7 +344,6 @@ NewFogL 补充文档 2 —— 命名规范
 		src/main/java/com/newfogl/loader/resolver/
 		src/main/java/com/newfogl/loader/deploy/
 		src/main/java/com/newfogl/loader/sandbox/
-		src/main/java/com/newfogl/loader/skin/（当前版本未实现）
 		src/main/java/com/newfogl/loader/launcher/
 		src/main/java/com/newfogl/loader/log/
 
@@ -471,6 +469,7 @@ NewFogL 补充文档 2 —— 命名规范
 		· 3.2 节 C++ 目录补全 src/app、src/ui，并按依赖层顺序重排
 		· 新增 2.7 节 Qt UI 自绘组件命名约定
 		· 1.1 节、3.1 节的 skin 包/目录标注（当前版本未实现）
+		· 移除设计：skin 包/目录（离线皮肤功能）
 		· 其余章节与禁止项不变
 
 	1.0.0

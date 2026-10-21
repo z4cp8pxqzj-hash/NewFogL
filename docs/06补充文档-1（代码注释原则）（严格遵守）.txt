@@ -511,8 +511,6 @@ NewFogL 代码注释原则
 	ModDeployer					mod加载器开发文档 9.3
 	FileLinker					mod加载器开发文档 9.4
 	SandboxPlanner				mod加载器开发文档 10.1
-	SkinResolver				mod加载器开发文档 11.1（当前版本未实现）
-	SkinValidator				mod加载器开发文档 11.2（当前版本未实现）
 	ScriptGenerator				mod加载器开发文档 12.1
 	GameProcessLauncher			mod加载器开发文档 12.3
 	NewFogLogger				mod加载器开发文档 13.1
@@ -646,6 +644,7 @@ NewFogL 代码注释原则
 		· 7.1 节对照表补齐 C++ 模块（core / fs / process / ipc / resource / instance / pack / app / ui）
 		· 7.1 节对照表补齐 Java 模块（deploy / launcher / sandbox 的新增类）
 		· SkinResolver / SkinValidator 标注（当前版本未实现）
+		· 移除设计：SkinResolver / SkinValidator 注释依据（离线皮肤功能）
 		· 其余章节与已有章节号保持不变
 
 	1.0.0

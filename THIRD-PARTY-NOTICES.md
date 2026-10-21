@@ -56,14 +56,61 @@ qtbase 自身打包了若干第三方库，包括但不限于 zlib、libpng、li
 
 ---
 
-## 四、本项目自身
+## 四、Minecraft 模组加载器（安装器）
+
+以下安装器/加载器以**原样内嵌**方式打包进 exe 资源段，运行时释放到实例目录。
+内嵌文件未做任何修改：不重打包、不裁减、不替换签名。
+
+### 4.1 Forge
+
+- **组件**：forge-1.20.1-47.4.26-installer.jar
+- **版权**：Copyright (C) MinecraftForge contributors
+- **许可**：GNU Lesser General Public License v2.1（LGPL-2.1）
+- **源码获取**：https://github.com/MinecraftForge/MinecraftForge
+- **许可全文**：https://github.com/MinecraftForge/MinecraftForge/blob/1.20.x/LICENSE.txt
+
+### 4.2 NeoForge
+
+- **组件**：forge-1.20.1-47.1.100-installer.jar（NeoForge 1.20.1）
+- **版权**：Copyright (C) NeoForged contributors
+- **许可**：GNU Lesser General Public License v2.1（LGPL-2.1）
+- **源码获取**：https://github.com/neoforged/NeoForge
+- **许可全文**：https://github.com/neoforged/NeoForge/blob/1.20.x/LICENSE.txt
+
+### 4.3 Fabric Loader / Fabric API
+
+- **组件**：fabric-loader-0.15.11.jar、fabric-api-0.92.12+1.20.1.jar
+- **版权**：Copyright (C) FabricMC contributors
+- **许可**：Apache License 2.0
+- **源码获取**：
+  - https://github.com/FabricMC/fabric-loader
+  - https://github.com/FabricMC/fabric-api
+- **许可全文**：https://www.apache.org/licenses/LICENSE-2.0
+
+### 履行义务的清单
+
+1. 随分发物保留 **LGPL-2.1** 与 **Apache-2.0** 的完整许可文本。
+2. 保留上述组件的版权声明与名称，不得暗示与 Forge / NeoForge / Fabric 官方存在合作或授权关系。
+3. 提供上表中的源码获取地址；本项目**未修改**这些组件，因此无需公开修改后的源码。
+4. **不得拆包提取**安装器内的数据再单独分发——Forge / NeoForge 的许可中明确 MCP 数据不可由第三方转售或再分发。
+
+### 不在本文件范围内的内容
+
+- **Minecraft 游戏本体（client.jar、version json）与 assets**：不随本项目分发，
+  由启动器在创建实例或首次启动时从 Mojang 官方源（piston-meta.mojang.com、
+  resources.download.minecraft.net）下载，适用 Minecraft 最终用户许可协议（EULA）。
+- **Java 运行时**：许可随所采用的 OpenJDK 发行版而定，若随 exe 分发需单独补充条目。
+
+---
+
+## 五、本项目自身
 
 - **NewFogL**：GNU Affero General Public License v3.0，见根目录 `LICENSE`
 - **官网／反馈**：xysxys1001@qq.com
 
 ---
 
-## 五、维护约定
+## 六、维护约定
 
 新增任何第三方依赖（库、资源、字体、图标等）时，请在本文件中按同样格式补充：
 

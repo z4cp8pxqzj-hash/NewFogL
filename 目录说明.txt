@@ -31,7 +31,6 @@ NewFogL\
 │   │       ├── resolver\    依赖解析
 │   │       ├── deploy\      部署
 │   │       ├── sandbox\     沙盒规划
-│   │       ├── skin\        离线皮肤（未实现）
 │   │       └── launcher\    启动脚本与游戏进程
 │   └── build\               编译产物（不提交）
 │
