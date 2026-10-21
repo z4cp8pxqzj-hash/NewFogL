@@ -28,6 +28,11 @@ QString styleSheet(QString tmpl) {
     tmpl.replace("@industry",   kIndustry);
     tmpl.replace("@danger",     kDanger);
 
+    // ---- 声明 / 风险提示（长名优先）----
+    tmpl.replace("@warnBorder", kWarnBorder);
+    tmpl.replace("@warnBg",     kWarnBg);
+    tmpl.replace("@warnText",   kWarnText);
+
     // ---- 选中 / 提示 ----
     tmpl.replace("@navSelBg",  kNavSelBg);
     tmpl.replace("@selectBg",  kSelectBg);

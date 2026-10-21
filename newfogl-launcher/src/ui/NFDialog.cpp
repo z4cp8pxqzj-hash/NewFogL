@@ -12,20 +12,32 @@
  *
  * 说明：
  *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
+ *   · 按钮文字由构造参数决定，默认"确定"/"取消"
  *
  * @author NewFogL
  * @since 1.0.0
  */
-NFDialog::NFDialog(const QString& title, const QString& message, bool isInput, QWidget *parent)
-    : QDialog(parent), title_(title), message_(message), isInput_(isInput), dragging_(false) {
-    
+NFDialog::NFDialog(const QString& title,
+                   const QString& message,
+                   bool isInput,
+                   QWidget *parent,
+                   const QString& okText,
+                   const QString& cancelText)
+    : QDialog(parent),
+      title_(title),
+      message_(message),
+      okText_(okText),
+      cancelText_(cancelText),
+      isInput_(isInput),
+      dragging_(false) {
+
     // 1. 无边框、半透明底
     setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
     setAttribute(Qt::WA_TranslucentBackground);
     setFixedWidth(380);
 
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(24, 52, 24, 20); 
+    layout->setContentsMargins(24, 52, 24, 20);
     layout->setSpacing(15);
 
     // 2. 提示文本 (QLabel)
@@ -51,15 +63,13 @@ NFDialog::NFDialog(const QString& title, const QString& message, bool isInput, Q
     // 4. 底部自绘按钮
     auto *btnLayout = new QHBoxLayout();
     btnLayout->addStretch();
-    
-    // 取消按钮
-    auto *btnCancel = new NFButton("取消", this);
+
+    auto *btnCancel = new NFButton(cancelText_, this);
     btnCancel->setStyleType(NFButton::StyleType::Outline);
     btnCancel->setFixedSize(75, 32);
     connect(btnCancel, &NFButton::clicked, this, &QDialog::reject);
 
-    // 确定按钮（主色调）
-    auto *btnOk = new NFButton("确定", this);
+    auto *btnOk = new NFButton(okText_, this);
     btnOk->setStyleType(NFButton::StyleType::Primary);
     btnOk->setFixedSize(75, 32);
     connect(btnOk, &NFButton::clicked, this, &QDialog::accept);
@@ -71,9 +81,9 @@ NFDialog::NFDialog(const QString& title, const QString& message, bool isInput, Q
 
     // 简单的 QSS 处理输入框和文本
     setStyleSheet(NFTheme::styleSheet(R"(
-        QLabel#dialogMessage { 
-            color: @textSecondary; 
-            font-size: 14px; 
+        QLabel#dialogMessage {
+            color: @textSecondary;
+            font-size: 14px;
             line-height: 1.5;
         }
         QLineEdit#dialogInput {
@@ -97,7 +107,7 @@ void NFDialog::paintEvent(QPaintEvent *event) {
     painter.setRenderHint(QPainter::Antialiasing);
 
     // 绘制白色圆角背景
-    QRect rect = this->rect().adjusted(5, 5, -5, -5); 
+    QRect rect = this->rect().adjusted(5, 5, -5, -5);
     painter.setPen(QPen(QColor(NFTheme::kBorderSoft), 1));
     painter.setBrush(QColor(NFTheme::kBgPanel));
     painter.drawRoundedRect(rect, 8, 8);
@@ -108,8 +118,9 @@ void NFDialog::paintEvent(QPaintEvent *event) {
     font.setPixelSize(16);
     font.setBold(true);
     painter.setFont(font);
-    
-    painter.drawText(QRect(24, 20, width() - 48, 30), Qt::AlignLeft | Qt::AlignVCenter, title_);
+
+    painter.drawText(QRect(24, 20, width() - 48, 30),
+                     Qt::AlignLeft | Qt::AlignVCenter, title_);
 }
 
 QString NFDialog::getInputText() const {

@@ -24,6 +24,11 @@ NFButton::NFButton(const QString& text, QWidget *parent)
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 }
 
+void NFButton::setText(const QString& text) {
+    text_ = text;
+    update();
+}
+
 void NFButton::setFontSize(int size) {
     fontSize_ = size;
     update();

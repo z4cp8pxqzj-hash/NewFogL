@@ -38,6 +38,11 @@ inline constexpr const char* kDanger     = "#A8322B";  // 危险红
 inline constexpr const char* kCloseHover = "#CF323F";  // 关闭钮悬停红
 inline constexpr const char* kIndustry   = "#CF812F";  // 工业橙
 
+// ======================== 声明 / 风险提示区域 ========================
+inline constexpr const char* kWarnBg     = "#FBE9E5";  // 声明区底色（淡红）
+inline constexpr const char* kWarnBorder = "#B03A2E";  // 声明区描边（警示红）
+inline constexpr const char* kWarnText   = "#8E2318";  // 声明区标题（深红）
+
 // ======================== 选中 / 提示 ========================
 inline constexpr const char* kSelectBg  = "#E8EAEE";  // 列表选中底
 inline constexpr const char* kNavSelBg  = "#EBEEF2";  // 导航选中底

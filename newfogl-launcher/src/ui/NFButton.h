@@ -34,6 +34,13 @@ public:
 
     explicit NFButton(const QString& text, QWidget *parent = nullptr);
 
+    /**
+     * 修改按钮显示的文字
+     *
+     * @param text 新文字
+     */
+    void setText(const QString& text);
+
     void setFontSize(int size);
     void setFixedHeight(int h);
     void setBorderRadius(int radius);

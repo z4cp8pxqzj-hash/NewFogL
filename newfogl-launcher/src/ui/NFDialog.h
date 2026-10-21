@@ -14,7 +14,7 @@ class NFButton;
  * 职责：
  *   · 抛弃系统原生弹窗，利用 QPainter 绘制圆角背景和标题
  *   · 支持提示信息和简单的文本输入
- *   · 提供确定和取消的回调
+ *   · 允许自定义确定/取消按钮文字（默认"确定"/"取消"）
  *
  * @author NewFogL
  * @since 1.0.0
@@ -26,12 +26,19 @@ public:
     /**
      * 构造函数
      *
-     * @param title 弹窗标题
-     * @param message 弹窗正文提示
-     * @param isInput 是否包含输入框
-     * @param parent 父窗口
+     * @param title      弹窗标题
+     * @param message    弹窗正文提示
+     * @param isInput    是否包含输入框
+     * @param parent     父窗口
+     * @param okText     确定按钮文字
+     * @param cancelText 取消按钮文字
      */
-    NFDialog(const QString& title, const QString& message, bool isInput = false, QWidget *parent = nullptr);
+    NFDialog(const QString& title,
+             const QString& message,
+             bool isInput = false,
+             QWidget *parent = nullptr,
+             const QString& okText = "确定",
+             const QString& cancelText = "取消");
 
     /**
      * 获取输入框的文本
@@ -48,9 +55,11 @@ protected:
 private:
     QString title_;
     QString message_;
+    QString okText_;
+    QString cancelText_;
     bool isInput_;
     QLineEdit *inputField_;
-    
+
     // 用于自绘拖拽
     bool dragging_;
     QPoint dragPosition_;
