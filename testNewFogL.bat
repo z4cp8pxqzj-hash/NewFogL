@@ -1,53 +1,108 @@
 @echo off
 chcp 65001 >nul
-title NewFogL 启动器测试
+title NewFogL Launcher Test
 
 :MAIN
 cls
 echo ========================================
-echo   NewFogL 启动器编译 + 运行
+echo   NewFogL Build + Run
 echo ========================================
 echo.
 
-REM ============ 调 build ============
+REM ============ Check for a running launcher window ============
+REM Zombie processes left by crashes have no window, so ignore them
+:CHECK_RUNNING
+set "RUNCOUNT=0"
+for /f "usebackq delims=" %%A in (`powershell -NoProfile -Command "try { (Get-Process -Name NewFogL -ErrorAction Stop | Where-Object { $_.MainWindowHandle -ne 0 } | Measure-Object).Count } catch { 0 }"`) do set "RUNCOUNT=%%A"
+if "%RUNCOUNT%"=="0" goto BUILD
+
+echo [WARN] NewFogL is still running and will lock the output exe.
+set "killChoice="
+set /p "killChoice=Type run to kill it and rebuild, or out to exit: "
+
+if /i "%killChoice%"=="out" exit /b 0
+if /i "%killChoice%"=="run" (
+    taskkill /f /im NewFogL.exe >nul 2>nul
+    echo [INFO] Killing NewFogL, waiting for it to exit...
+    ping -n 3 127.0.0.1 >nul
+    goto CHECK_RUNNING
+)
+
+echo [WARN] Invalid input, try again.
+echo.
+goto CHECK_RUNNING
+
+:BUILD
+REM ============ Build ============
 call "%~dp0buildNewFogL.bat" nopause
 if errorlevel 1 (
     echo.
-    echo [失败] 编译失败，无法运行
+    echo [FAIL] Build failed, cannot run.
     goto ASK_INPUT
 )
 
-REM ============ 找 exe ============
+REM ============ Locate exe ============
 set "EXE=%~dp0newfogl-launcher\build\Release\NewFogL.exe"
 if not exist "%EXE%" (
-    echo [错误] 找不到 %EXE%
+    echo [ERROR] Not found: %EXE%
     goto ASK_INPUT
 )
 
-REM ============ 运行 ============
+REM ============ Run in the same console ============
 echo.
 echo ========================================
-echo   运行 NewFogL
+echo   Running NewFogL
 echo ========================================
 echo.
 
 cd /d "%~dp0newfogl-launcher"
-"%EXE%"
 
+REM /b keeps the same console so chcp 65001 applies to the app output
+start /b "" "%EXE%"
+
+REM Give the window time to appear before the first check
+ping -n 3 127.0.0.1 >nul
+
+echo [INFO] NewFogL started.
+echo   [R] Rebuild and run    [O] Quit
+echo   (Exit notice appears automatically when the launcher closes)
 echo.
-echo ========================================
-echo   运行结束
-echo ========================================
-echo.
+
+REM ============ Poll once per second ============
+:WAIT_RUNNING
+set "RUNCOUNT=0"
+for /f "usebackq delims=" %%A in (`powershell -NoProfile -Command "try { (Get-Process -Name NewFogL -ErrorAction Stop | Where-Object { $_.MainWindowHandle -ne 0 } | Measure-Object).Count } catch { 0 }"`) do set "RUNCOUNT=%%A"
+
+if "%RUNCOUNT%"=="0" (
+    echo.
+    echo ========================================
+    echo   NewFogL.exe has exited
+    echo ========================================
+    echo.
+    goto ASK_INPUT
+)
+
+REM choice times out after 1 second; X means no key pressed
+choice /c ROX /n /t 1 /d X >nul
+if errorlevel 3 goto WAIT_RUNNING
+if errorlevel 2 exit /b 0
+if errorlevel 1 (
+    taskkill /f /im NewFogL.exe >nul 2>nul
+    goto MAIN
+)
+goto WAIT_RUNNING
 
 :ASK_INPUT
 set "choice="
-set /p "choice=输入 run 重新编译并运行，输入 out 退出: "
+set /p "choice=Type run to rebuild and run, or out to exit: "
 
-if /i "%choice%"=="run" goto MAIN
+if /i "%choice%"=="run" (
+    taskkill /f /im NewFogL.exe >nul 2>nul
+    goto MAIN
+)
 if /i "%choice%"=="out" exit /b 0
 
 echo.
-echo [提示] 无效的输入，请重新输入。
+echo [WARN] Invalid input, try again.
 echo.
 goto ASK_INPUT
