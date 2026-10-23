@@ -57,13 +57,42 @@ New Fog 加载器 ↔ NewFogL 启动器 通讯接口文档
 --versions-dir	是		路径	实例目录根
 --config		是		路径	instance.json 的完整路径
 --log-file		是		路径	日志输出文件路径
+--player-name	否		字符串	正版玩家名；缺省时按离线身份处理
+--uuid			否		字符串	玩家 UUID（32 位、无横线）；缺省由加载器按离线规则生成
+--disable-multiplayer	否	标志	启动器要求关闭多人游戏；加载器需据此拦截多人相关入口
+
+	其余无法识别的参数一律视为"游戏参数"，由加载器原样传给游戏，
+	例如 --fullscreen、--width、--height。
 
 
 		说明（当前版本实现情况）：
 		- 上表为协议约定；当前加载器 Main 仅读取第 1 个位置参数作为 mods 目录，
-		  尚未解析 --instance / --mods-dir / --cache-dir / --versions-dir /
-		  --config / --log-file 这些具名参数（当前版本未实现）。
-		- 启动器侧 ProcessLauncher 已按本表拼接并传入全部具名参数。
+		  尚未解析上述任何具名参数（当前版本未实现）。
+		- 启动器侧 ProcessLauncher 已按本表拼接并传入全部具名参数，
+		  并额外追加"游戏参数"。
+
+
+--------------------------------------------------------------------------------
+2.2.1  路径规则（加载器侧必须遵守）
+--------------------------------------------------------------------------------
+
+	加载器禁止写死任何绝对路径，也不得依赖进程当前目录，所有路径按下列方式推导：
+
+	实例目录		= --versions-dir
+	游戏工作目录	= --versions-dir
+	.minecraft 根	= --versions-dir 的父目录的父目录
+	assets			= {.minecraft}\assets
+	libraries		= {.minecraft}\libraries
+	游戏 Java		= {.minecraft}\runtime\jre-17\bin\java.exe
+	启动脚本目录	= {.minecraft}\NewFogL\scripts
+	缓存与部署区	= --cache-dir
+	日志文件		= --log-file
+
+	说明：
+		· 启动脚本内部的路径使用"相对于脚本自身"的相对路径（与 ScriptGenerator 的
+		  rel() 一致），换机器或换盘符后脚本仍然可用。
+		· 当前 Main 仍使用 test-mc、newfog-loader/build 等固定路径，属于待重写的
+		  测试入口，不符合本节规则。
 
 
 --------------------------------------------------------------------------------
