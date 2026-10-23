@@ -49,6 +49,10 @@ QString styleSheet(QString tmpl) {
     tmpl.replace("@bgPillIdle",        kBgPillIdle);
     tmpl.replace("@bgDisabled",        kBgDisabled);
     tmpl.replace("@bgPanel",           kBgPanel);
+    tmpl.replace("@sidebarBg",         kSidebarBg);
+    tmpl.replace("@logBg",             kLogBg);
+    tmpl.replace("@logAreaBg",         kLogAreaBg);
+    tmpl.replace("@launchPanelBg",     kLaunchPanelBg);
     tmpl.replace("@bgInput",           kBgInput);
     tmpl.replace("@bgPage",            kBgPage);
 
@@ -77,6 +81,9 @@ QString styleSheet(QString tmpl) {
     tmpl.replace("@titleFrom",    kTitleFrom);
     tmpl.replace("@titleMid",     kTitleMid);
     tmpl.replace("@titleTo",      kTitleTo);
+    tmpl.replace("@sidebarBg", kSidebarBg);
+    tmpl.replace("@logBg",     kLogBg);
+    tmpl.replace("@logAreaBg", kLogAreaBg);
 
     return tmpl;
 }

@@ -61,7 +61,10 @@ inline constexpr const char* kBgPillIdle        = "#F0F0F0";  // 登录胶囊未
 inline constexpr const char* kBgDangerPress     = "#F2E3E3";  // 危险钮按下底
 inline constexpr const char* kBgDangerHover     = "#F7EDED";  // 危险钮悬停底
 inline constexpr const char* kBgDangerSoftPress = "#FFEBEB";  // 清除钮按下底
-
+inline constexpr const char* kSidebarBg         = "rgba(255, 255, 255, 0.72)";  // 侧边栏半透明
+inline constexpr const char* kLogBg             = "rgba(255, 255, 255, 0.60)";  // 日志面板半透明
+inline constexpr const char* kLogAreaBg         = "rgba(255, 255, 255, 0.45)";  // 日志文本区更透
+inline constexpr const char* kLaunchPanelBg     = "rgba(255, 255, 255, 0.50)";  // 启动状态条半透明
 // ======================== 描边 ========================
 inline constexpr const char* kBorderSoft         = "#EAEAEA";  // 面板、卡片、分隔线
 inline constexpr const char* kBorderInput        = "#D0D0D0";  // 输入框边、主容器边
