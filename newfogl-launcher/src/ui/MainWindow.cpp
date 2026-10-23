@@ -133,6 +133,13 @@ MainWindow::MainWindow(QWidget *parent) : FramelessWindow(parent) {
     reloadBackgroundSettings();
     updateWindowControls();
 
+    // 启动时 main.cpp 已经问过一次；若此刻仍处于低内存，
+    // 视为用户已选择继续，避免 30 秒后重复弹窗
+    NewFogL::MemoryStatus startStatus;
+    if (NewFogL::queryMemoryStatus(startStatus) && NewFogL::isLowMemory(startStatus)) {
+        memoryWarned_ = true;
+    }
+
     // 实时内存检查：30 秒一次，用粗粒度定时器减少唤醒次数；
     // 只在跌破阈值时提醒一次，恢复后才允许再次提示
     memoryTimer_ = new QTimer(this);

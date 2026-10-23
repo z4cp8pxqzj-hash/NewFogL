@@ -22,6 +22,7 @@ Q_IMPORT_PLUGIN(QModernWindowsStylePlugin)
  *   · 初始化 QApplication 与静态插件
  *   · 首次运行前确保配置文件存在，不存在则写入一份默认配置
  *   · 首次运行时先弹条款窗，同意后才进入主界面
+ *   · 进入主界面前做一次内存检查
  *
  * 不负责：
  *   · 主界面布局与页面切换（由 MainWindow 负责）
@@ -31,6 +32,7 @@ Q_IMPORT_PLUGIN(QModernWindowsStylePlugin)
  *   · Config / PathResolver - 配置路径与读写
  *   · DisclaimerDialog - 首次运行条款窗
  *   · MainWindow - 主窗口
+ *   · MemoryGuard - 内存检查
  *
  * 被依赖：
  *   · 无（进程入口）
