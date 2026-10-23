@@ -53,6 +53,13 @@ signals:
      */
     void goBack();
 
+    /**
+     * 背景相关设置发生变化时发射
+     *
+     * MainWindow 收到后立即重读背景配置，改动不必重启启动器才生效
+     */
+    void backgroundSettingsChanged();
+
 private:
     /**
      * 搭建顶部返回栏与五张设置卡片
@@ -104,8 +111,9 @@ private:
     QComboBox *visibilityCombo_ = nullptr;
     QComboBox *priorityCombo_   = nullptr;
     QComboBox *windowSizeCombo_ = nullptr;
-    QCheckBox *chkExperimental_ = nullptr;   // 实验性功能：勾选前展示条款
 
+    QCheckBox *chkExperimental_ = nullptr;   // 实验性功能：勾选前展示条款
+    QWidget   *experimentalBox_ = nullptr;   // 实验性功能折叠内容
     // ---- 内存分配 ----
     QRadioButton *rbAuto_               = nullptr;
     QRadioButton *rbCustom_             = nullptr;
@@ -127,6 +135,7 @@ private:
     QSlider   *opacitySlider_   = nullptr;
     QSlider   *blurSlider_      = nullptr;
     QCheckBox *chkColorOverlay_ = nullptr;
+    QLabel    *bgTitle_         = nullptr;   // 背景图片数量标题
 
     // ---- 辅助功能 ----
     QCheckBox *chkAutoChinese_ = nullptr;

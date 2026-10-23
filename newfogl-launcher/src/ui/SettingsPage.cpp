@@ -1,4 +1,7 @@
 #include "SettingsPage.h"
+#include <QDesktopServices>
+#include <QUrl>
+#include <QFileInfo>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -254,14 +257,20 @@ void SettingsPage::setupUi() {
     connect(chkDisableLaunchWrapper_, &QCheckBox::toggled, this, saveGlobal);
     connect(chkDisableUnsafeAgent_, &QCheckBox::toggled, this, saveGlobal);
     connect(chkHighPerformanceGpu_, &QCheckBox::toggled, this, saveGlobal);
-    connect(fitCombo_, &QComboBox::currentIndexChanged, this, saveGlobal);
-    connect(chkColorOverlay_, &QCheckBox::toggled, this, saveGlobal);
     connect(chkAutoChinese_, &QCheckBox::toggled, this, saveGlobal);
+
+    // 背景相关的四项改动后立即通知主窗口重绘，其余设置等下次启动生效
+    auto saveBackground = [this]() {
+        saveGlobalSettings();
+        emit backgroundSettingsChanged();
+    };
+    connect(fitCombo_, &QComboBox::currentIndexChanged, this, saveBackground);
+    connect(chkColorOverlay_, &QCheckBox::toggled, this, saveBackground);
 
     // 滑块只在松手时落盘，拖动过程不写文件
     connect(memSlider_, &QSlider::sliderReleased, this, saveGlobal);
-    connect(opacitySlider_, &QSlider::sliderReleased, this, saveGlobal);
-    connect(blurSlider_, &QSlider::sliderReleased, this, saveGlobal);
+    connect(opacitySlider_, &QSlider::sliderReleased, this, saveBackground);
+    connect(blurSlider_, &QSlider::sliderReleased, this, saveBackground);
 }
 
 QWidget* SettingsPage::createLaunchOptionsCard() {
@@ -306,17 +315,44 @@ QWidget* SettingsPage::createLaunchOptionsCard() {
 
     layout->addLayout(form);
 
-    // 实验性功能：勾选动作先展示条款，同意后才真正打勾
-    chkExperimental_ = new QCheckBox("实验性功能");
-    layout->addWidget(chkExperimental_);
+    // 尚未接入启动流程的项要写明白，避免用户以为调了就有变化
+    auto *launchHint = new QLabel(
+        "启动器可见性已经生效；进程优先级与游戏窗口大小会在启动流程接入后生效。");
+    launchHint->setObjectName("hintLabel");
+    launchHint->setWordWrap(true);
+    layout->addWidget(launchHint);
+
+    // 实验性功能：默认折叠，展开后才显示开关与说明
+    auto *experimentalToggle = new QPushButton("实验性功能  +");
+    experimentalToggle->setObjectName("sectionToggle");
+    experimentalToggle->setCheckable(true);
+    experimentalToggle->setCursor(Qt::PointingHandCursor);
+    layout->addWidget(experimentalToggle);
+
+    experimentalBox_ = new QWidget(card);
+    auto *experimentalLayout = new QVBoxLayout(experimentalBox_);
+    experimentalLayout->setContentsMargins(0, 0, 0, 0);
+    experimentalLayout->setSpacing(8);
+
+    chkExperimental_ = new QCheckBox("关闭每次启动时的日志区条款页", experimentalBox_);
+    experimentalLayout->addWidget(chkExperimental_);
 
     auto *experimentalHint = new QLabel(
-        "类加载沙盒与三加载器共存属于实验特性。点击勾选会先展示完整条款，"
-        "倒计时结束后才能同意。");
+        "开启后不再在每次启动时于日志区显示条款页。"
+        "首次运行的条款弹窗不受此开关影响；勾选时会先展示完整条款。",
+        experimentalBox_);
     experimentalHint->setObjectName("hintLabel");
     experimentalHint->setWordWrap(true);
-    layout->addWidget(experimentalHint);
+    experimentalLayout->addWidget(experimentalHint);
 
+    layout->addWidget(experimentalBox_);
+    experimentalBox_->hide();
+
+    connect(experimentalToggle, &QPushButton::toggled, this,
+        [this, experimentalToggle](bool expanded) {
+            experimentalBox_->setVisible(expanded);
+            experimentalToggle->setText(expanded ? "实验性功能  −" : "实验性功能  +");
+        });
     connect(chkExperimental_, &QCheckBox::clicked, this, [this](bool checked) {
         if (loading_) return;
 
@@ -460,6 +496,12 @@ QWidget* SettingsPage::createAdvancedCard() {
     chkHighPerformanceGpu_->setChecked(true);
     layout->addWidget(chkHighPerformanceGpu_);
 
+    auto *advancedHint = new QLabel(
+        "内存管理（GC 模式）已接入启动参数；其余三项需要加载器支持，接入后生效。");
+    advancedHint->setObjectName("hintLabel");
+    advancedHint->setWordWrap(true);
+    layout->addWidget(advancedHint);
+
     return card;
 }
 
@@ -470,10 +512,10 @@ QWidget* SettingsPage::createBackgroundCard() {
     layout->setContentsMargins(15, 15, 15, 15);
     layout->setSpacing(10);
 
-    // 本轮不做图片扫描，固定显示 0 张
-    auto *title = new QLabel("背景图片（0 张）");
-    title->setObjectName("cardTitle");
-    layout->addWidget(title);
+    // 背景图片数量在构造时统计一次，按钮可手动刷新
+    bgTitle_ = new QLabel("背景图片（0 张）");
+    bgTitle_->setObjectName("cardTitle");
+    layout->addWidget(bgTitle_);
 
     auto *form = new QGridLayout();
     form->setHorizontalSpacing(15);
@@ -538,6 +580,16 @@ QWidget* SettingsPage::createBackgroundCard() {
     connect(btnOpen, &NFButton::clicked, this, &SettingsPage::openBackgroundFolder);
     connect(btnRefresh, &NFButton::clicked, this, &SettingsPage::refreshBackgroundImages);
     connect(btnClear, &NFButton::clicked, this, &SettingsPage::clearBackgroundImages);
+
+    // 首次构建时同步一次目录内容，只统计数量，不改变当前背景
+    const QString bgDir = QString::fromStdString(
+        NewFogL::PathResolver::getBackgroundsDir());
+    const QFileInfoList bgFiles = QDir(bgDir).entryInfoList(
+        QStringList() << "*.png" << "*.jpg" << "*.jpeg" << "*.bmp" << "*.webp",
+        QDir::Files, QDir::Name);
+    if (bgTitle_) {
+        bgTitle_->setText(QString("背景图片（%1 张）").arg(bgFiles.size()));
+    }
 
     return card;
 }
@@ -682,15 +734,46 @@ void SettingsPage::refreshMemoryBars() {
 }
 
 void SettingsPage::openBackgroundFolder() {
-    // 功能留空：背景图片文件夹的定位在后续阶段接入
+    const QString dir = QString::fromStdString(
+        NewFogL::PathResolver::getBackgroundsDir());
+    QDir().mkpath(dir);
+    QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
 }
 
 void SettingsPage::refreshBackgroundImages() {
-    // 功能留空：背景图片的扫描在后续阶段接入
+    const QString dir = QString::fromStdString(
+        NewFogL::PathResolver::getBackgroundsDir());
+    QDir().mkpath(dir);
+
+    const QFileInfoList files = QDir(dir).entryInfoList(
+        QStringList() << "*.png" << "*.jpg" << "*.jpeg" << "*.bmp" << "*.webp",
+        QDir::Files, QDir::Name);
+
+    if (bgTitle_) {
+        bgTitle_->setText(QString("背景图片（%1 张）").arg(files.size()));
+    }
+
+    // 目录按文件名排序，取第一张作为当前背景
+    const QString selected = files.isEmpty() ? QString() : files.first().fileName();
+
+    NewFogL::Config::updateGlobal(NewFogL::PathResolver::getConfigPath(),
+        [selected](NewFogL::GlobalConfig& cfg) {
+            cfg.background.imageName = selected.toStdString();
+        });
+
+    emit backgroundSettingsChanged();
 }
 
 void SettingsPage::clearBackgroundImages() {
-    // 功能留空：背景图片的清理在后续阶段接入
+    // 只清空配置中的引用，不删除用户文件，避免误删
+    NewFogL::Config::updateGlobal(NewFogL::PathResolver::getConfigPath(),
+        [](NewFogL::GlobalConfig& cfg) {
+            cfg.background.imageName.clear();
+        });
+
+    if (bgTitle_) bgTitle_->setText("背景图片（0 张）");
+
+    emit backgroundSettingsChanged();
 }
 
 void SettingsPage::setupStyle() {
@@ -700,6 +783,18 @@ void SettingsPage::setupStyle() {
         #topBar {
             background-color: @bgPanel;
             border-bottom: 1px solid @borderSoft;
+        }
+        QPushButton#sectionToggle {
+            background: transparent;
+            border: none;
+            color: @textPrimary;
+            font-size: 14px;
+            font-weight: bold;
+            text-align: left;
+            padding: 6px 0;
+        }
+        QPushButton#sectionToggle:hover {
+            color: @accent;
         }
         QLabel#titleLabel {
             color: @textPrimary;
