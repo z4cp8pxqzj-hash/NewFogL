@@ -11,12 +11,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * LaunchStage - 阶段 9-10：启动计划、脚本与拉起游戏
@@ -27,11 +24,12 @@ import java.util.stream.Stream;
  *   · 读取 instance.json 里的内存与 Java 路径
  *   · 生成 JVM 参数、启动脚本与 newfog-rules.json
  *   · 输出 [STATE] PLAN_READY
- *   · 把部署区模组、正版身份与游戏参数交给 GameProcessLauncher
+ *   · 把部署区目录、正版身份与游戏参数交给 GameProcessLauncher
  *   · 拉起游戏并等待退出
  *
  * 不负责：
  *   · 部署（阶段 8）
+ *   · 模组类加载（由 bootstrap\GameBootstrap 在游戏进程内负责）
  *   · 退出码映射（由管线负责）
  */
 public final class LaunchStage {
@@ -111,7 +109,6 @@ public final class LaunchStage {
         // 计划已就绪：必须在拉起游戏之前发出
         StateReporter.state("PLAN_READY", scriptPath.toString());
 
-        List<Path> modJars = listDeployedJars(context.paths.deployedModsDir, context);
         boolean fullscreen = context.arguments.gameArgs.contains("--fullscreen");
         String playerName = context.arguments.playerName;
 
@@ -129,27 +126,11 @@ public final class LaunchStage {
                     context.arguments.disableMultiplayer,
                     fullscreen,
                     null,
-                    modJars,
+                    context.paths.deployedModsDir,
                     context.logger);
             return new Result(scriptPath.toString(), exitCode);
         } catch (RuntimeException e) {
             throw new LaunchException("游戏进程启动失败: " + e.getMessage());
-        }
-    }
-
-    /** 列出部署区里的 jar，作为额外 classpath */
-    private static List<Path> listDeployedJars(Path deployedDir, LoaderContext context) {
-        if (deployedDir == null || !Files.isDirectory(deployedDir)) {
-            context.logger.warn(LogModule.Game, "部署区不存在，本次无模组进入 classpath");
-            return new ArrayList<>();
-        }
-        try (Stream<Path> stream = Files.list(deployedDir)) {
-            return stream.filter(Files::isRegularFile)
-                    .filter(p -> p.getFileName().toString().endsWith(".jar"))
-                    .collect(Collectors.toList());
-        } catch (IOException e) {
-            context.logger.warn(LogModule.Game, "读取部署区失败: " + e.getMessage());
-            return new ArrayList<>();
         }
     }
 

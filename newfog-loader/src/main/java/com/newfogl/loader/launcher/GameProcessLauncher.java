@@ -28,18 +28,17 @@ import java.util.zip.ZipFile;
  *
  * 职责：
  *   · 用 ProcessBuilder 拉起游戏进程
- *   · 从 libraries 与部署区构建 classpath
- *   · 解压 natives（LWJGL 的 .dll）
- *   · 转发游戏 stdout/stderr 到日志
- *   · 等待进程退出，返回退出码
+ *   · classpath = 原版 jar + libraries + 加载器自身，模组由引导类装载
+ *   · 主类使用 GameBootstrap，先建立模组沙盒再进入原版主类
+ *   · 解压 natives、转发输出、等待退出
  *
  * 不负责：
- *   · 启动计划与脚本生成（由 LaunchStage 负责）
  *   · 模组扫描与部署（由前置阶段负责）
+ *   · 模组类加载细节（由 bootstrap\GameBootstrap 负责）
  *
  * 安全约束：
- *   · 游戏参数会做白名单过滤，禁止覆盖用户名、UUID、令牌、目录等关键参数
- *   · 参数数量与长度设上限，避免构造超长参数文件
+ *   · 游戏参数做白名单过滤，禁止覆盖用户名、UUID、令牌、目录等关键参数
+ *   · 参数数量与长度设上限
  */
 public class GameProcessLauncher {
 
@@ -54,6 +53,9 @@ public class GameProcessLauncher {
     private static final int MAX_EXTRA_ARGS = 256;
     private static final int MAX_ARG_LENGTH = 4096;
 
+    private static final String BOOTSTRAP_CLASS = "com.newfogl.loader.bootstrap.GameBootstrap";
+    private static final String MODS_ARG = "--newfogl-mods=";
+
     /**
      * 拉起游戏并等待退出
      *
@@ -61,15 +63,15 @@ public class GameProcessLauncher {
      * @param mcDir               .minecraft 根
      * @param gameDir             游戏工作目录
      * @param assetsDir           assets 目录
-     * @param gameVersion         游戏版本，如 1.20.1
+     * @param gameVersion         游戏版本
      * @param jvmArgs             JVM 参数
      * @param username            玩家名
      * @param userUuid            玩家 UUID，空则按离线规则推导
-     * @param extraGameArgs       外部游戏参数（启动器或整合包提供）
+     * @param extraGameArgs       外部游戏参数
      * @param disableMultiplayer  是否标记关闭多人游戏
      * @param fullscreen          是否全屏
      * @param language            语言，null 表示不修改
-     * @param extraClasspath      额外 classpath（部署区模组 jar）
+     * @param deployedModsDir     部署区目录，由引导类装载
      * @param logger              日志器
      * @return 游戏退出码；启动失败返回 -1
      */
@@ -85,7 +87,7 @@ public class GameProcessLauncher {
                              boolean disableMultiplayer,
                              boolean fullscreen,
                              String language,
-                             List<Path> extraClasspath,
+                             Path deployedModsDir,
                              NewFogLogger logger) {
 
         if (javaPath == null || !Files.exists(javaPath)) {
@@ -126,7 +128,7 @@ public class GameProcessLauncher {
                 extractNatives(librariesDir, versionJsonText, nativesDir);
             }
 
-            // ============ 3. 构建 classpath：原版 + libraries + 部署区模组 ============
+            // ============ 3. 构建 classpath：原版 + libraries + 加载器自身 ============
             List<Path> libJars = findJarsDeclaredInManifest(librariesDir, versionJsonText);
             logger.info(LogModule.Game, "classpath jar 数量: " + libJars.size()
                     + "（已从 libraries 全集中过滤）");
@@ -137,21 +139,17 @@ public class GameProcessLauncher {
                 cp.append(";").append(toSlash(jar));
             }
 
-            int modJarCount = 0;
-            if (extraClasspath != null) {
-                for (Path jar : extraClasspath) {
-                    if (jar == null || !Files.isRegularFile(jar)) continue;
-                    cp.append(";").append(toSlash(jar));
-                    ++modJarCount;
-                }
+            String loaderClasspath = System.getProperty("java.class.path", "");
+            if (loaderClasspath.isEmpty()) {
+                logger.warn(LogModule.Game, "加载器自身 classpath 为空，沙盒引导可能不可用");
+            } else {
+                cp.append(";").append(loaderClasspath.replace('\\', '/'));
             }
-            logger.info(LogModule.Game, "部署区模组进入 classpath: " + modJarCount + " 个");
 
             // ============ 4. 组装参数 ============
             String actualUsername = (username == null || username.isEmpty())
                     ? "Player" : username;
 
-            // 启动器给了 UUID 就用它，只有离线时才自行推导，保证存档识别稳定
             String uuid = (userUuid == null || userUuid.isEmpty())
                     ? UUID.nameUUIDFromBytes(("OfflinePlayer:" + actualUsername)
                         .getBytes(StandardCharsets.UTF_8)).toString().replace("-", "")
@@ -160,7 +158,6 @@ public class GameProcessLauncher {
             List<String> argLines = new ArrayList<>();
             if (jvmArgs != null) argLines.addAll(jvmArgs);
             if (disableMultiplayer) {
-                // 游戏侧还没有接入拦截，先把标记传给未来的加载钩子
                 argLines.add("-Dnewfogl.disableMultiplayer=true");
                 logger.warn(LogModule.Game,
                         "已设置 -Dnewfogl.disableMultiplayer=true，游戏侧拦截待接入");
@@ -169,7 +166,11 @@ public class GameProcessLauncher {
             argLines.add("-Djava.library.path=" + toSlash(nativesDir));
             argLines.add("-cp");
             argLines.add(cp.toString());
-            argLines.add("net.minecraft.client.main.Main");
+            argLines.add(BOOTSTRAP_CLASS);
+
+            // 引导类先识别这个参数，再把它剔除，其余原样交给游戏
+            argLines.add(MODS_ARG + (deployedModsDir == null ? "" : toSlash(deployedModsDir)));
+
             argLines.add("--username");    argLines.add(actualUsername);
             argLines.add("--version");     argLines.add(gameVersion);
             argLines.add("--gameDir");     argLines.add(toSlash(gameDir));
@@ -203,6 +204,9 @@ public class GameProcessLauncher {
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.directory(gameDir.toFile());
             pb.redirectErrorStream(true);
+
+            logger.info(LogModule.Game,
+                    "主类: " + BOOTSTRAP_CLASS + "，部署区: " + deployedModsDir);
 
             Process process = pb.start();
             logger.info(LogModule.Game, "游戏进程已启动, PID=" + process.pid());
@@ -241,11 +245,6 @@ public class GameProcessLauncher {
 
     /**
      * 追加外部游戏参数
-     *
-     * @param argLines  参数列表（会被修改）
-     * @param extraArgs 外部参数
-     * @param logger    日志器
-     * @return 实际追加的数量
      *
      * 安全约束：
      *   · 跳过会覆盖身份与目录的关键参数
