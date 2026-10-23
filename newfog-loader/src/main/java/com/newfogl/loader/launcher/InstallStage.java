@@ -5,12 +5,14 @@ import com.newfogl.loader.installer.InstallerCatalog;
 import com.newfogl.loader.installer.LoaderKind;
 import com.newfogl.loader.installer.SilentLoaderInstaller;
 import com.newfogl.loader.log.LogModule;
+import com.newfogl.loader.util.Json;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -143,10 +145,11 @@ public final class InstallStage {
                 installerDir,
                 offlinePack);
 
-        if (!result.success) {
+         if (!result.success) {
             throw new InstallException(result.message);
         }
 
+        validateProduct(kind, result);
         context.logger.info(LogModule.Launcher,
                 kind.getLabel() + " 安装阶段完成: " + result.versionId);
         return Result.installed(result.versionId, result.versionJson);
@@ -209,5 +212,40 @@ public final class InstallStage {
             // 读取失败按缺省值处理
         }
         return fallback;
+    }
+        /**
+     * 校验安装产物是否可用
+     *
+     * 安装器退出码为 0 不代表产物完整，这里再确认三件事：
+     * 版本 json 存在、能解析、mainClass 与 libraries 都不为空。
+     *
+     * @param kind   加载器类型
+     * @param result 安装结果
+     * @throws InstallException 产物不可用
+     */
+    private static void validateProduct(LoaderKind kind, InstallResult result) throws InstallException {
+        Path json = result.versionJson;
+        if (json == null || !Files.exists(json)) {
+            throw new InstallException(kind.getLabel() + " 安装产物缺少版本 json: " + json);
+        }
+
+        Map<String, Object> root;
+        try {
+            root = Json.parseObject(json);
+        } catch (IOException | RuntimeException e) {
+            throw new InstallException(kind.getLabel() + " 版本 json 解析失败: " + e.getMessage());
+        }
+
+        String mainClass = Json.string(root, "mainClass", "");
+        if (mainClass.isEmpty()) {
+            throw new InstallException(kind.getLabel()
+                    + " 版本 json 缺少 mainClass: " + json);
+        }
+
+        int libraries = Json.array(root, "libraries").size();
+        if (libraries == 0) {
+            throw new InstallException(kind.getLabel()
+                    + " 版本 json 没有任何 libraries: " + json);
+        }
     }
 }

@@ -275,6 +275,10 @@ void SettingsPage::setupUi() {
     connect(chkColorOverlay_, &QCheckBox::toggled, this, saveBackground);
 
     // 滑块只在松手时落盘，拖动过程不写文件
+    connect(threadSlider_, &QSlider::valueChanged, this, [this](int value) {
+        threadValueLabel_->setText(QString::number(value) + " 线程");
+    });
+    connect(threadSlider_, &QSlider::sliderReleased, this, saveGlobal);
     connect(memSlider_, &QSlider::sliderReleased, this, saveGlobal);
     connect(opacitySlider_, &QSlider::sliderReleased, this, saveBackground);
     connect(blurSlider_, &QSlider::sliderReleased, this, saveBackground);
@@ -488,6 +492,19 @@ QWidget* SettingsPage::createAdvancedCard() {
         << "尽量使用 G1GC"
         << "自动选择");
     form->addWidget(memManagerCombo_, 0, 1);
+
+    form->addWidget(new QLabel("下载线程数"), 1, 0);
+
+    auto *threadRow = new QHBoxLayout();
+    threadSlider_ = new MemSlider();
+    threadSlider_->setRange(1, 128);
+    threadSlider_->setSingleStep(1);
+    threadSlider_->setPageStep(8);
+    threadValueLabel_ = new QLabel("64 线程");
+    threadValueLabel_->setMinimumWidth(64);
+    threadRow->addWidget(threadSlider_, 1);
+    threadRow->addWidget(threadValueLabel_);
+    form->addLayout(threadRow, 1, 1);
 
     layout->addLayout(form);
 
@@ -756,6 +773,10 @@ void SettingsPage::loadGlobalSettings() {
     chkDisableLaunchWrapper_->setChecked(cfg.advanced.disableLaunchWrapper);
     chkDisableUnsafeAgent_->setChecked(cfg.advanced.disableUnsafeAgent);
     chkHighPerformanceGpu_->setChecked(cfg.advanced.highPerformanceGpu);
+    threadSlider_->setValue(qBound(threadSlider_->minimum(),
+        cfg.download.maxThreads, threadSlider_->maximum()));
+    threadValueLabel_->setText(
+        QString::number(threadSlider_->value()) + " 线程");
     chkExperimental_->setChecked(cfg.advanced.experimentalFeatures);
 
     selectByText(fitCombo_, cfg.background.fitMode);
@@ -794,6 +815,8 @@ void SettingsPage::saveGlobalSettings() {
     cfg.advanced.disableUnsafeAgent   = chkDisableUnsafeAgent_->isChecked();
     cfg.advanced.highPerformanceGpu   = chkHighPerformanceGpu_->isChecked();
     cfg.advanced.experimentalFeatures = chkExperimental_->isChecked();
+
+    cfg.download.maxThreads = threadSlider_->value();
 
     cfg.background.fitMode      = fitCombo_->currentText().toStdString();
     cfg.background.opacity      = opacitySlider_->value();

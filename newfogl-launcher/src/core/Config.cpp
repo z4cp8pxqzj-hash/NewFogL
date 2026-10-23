@@ -143,7 +143,7 @@ namespace NewFogL {
         if (j.contains("download") && j["download"].is_object()) {
             const auto& jd = j["download"];
             cfg.download.mirror     = getString(jd, "mirror", "official");
-            cfg.download.maxThreads = getInt(jd, "maxThreads", 4);
+            cfg.download.maxThreads = getInt(jd, "maxThreads", 64);
         }
 
         if (j.contains("logging") && j["logging"].is_object()) {

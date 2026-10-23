@@ -28,7 +28,7 @@
  *
  * 说明：
  *   · 只从 Mojang 官方端点下载，不使用镜像
- *   · 文件按 download.maxThreads 并发下载（默认 4，范围 1~8），
+ *   · 文件按 download.maxThreads 并发下载（默认 64，范围 1~128），
  *     进度回调已做节流与串行化，调用方无需自行加锁
  *
  * @author NewFogL

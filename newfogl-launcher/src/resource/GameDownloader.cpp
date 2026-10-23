@@ -410,10 +410,10 @@ namespace NewFogL {
         }
         const int filesTotal = extraFiles + static_cast<int>(tasks.size());
 
-        // 并发线程数：取配置值，限制在 1~8，且不超过任务数
+        // 并发线程数：取配置值，限制在 1~128，且不超过任务数
         int threadCount = cfg.download.maxThreads;
         if (threadCount < 1) threadCount = 1;
-        if (threadCount > 8) threadCount = 8;
+        if (threadCount > 128) threadCount = 128;
         if (static_cast<std::size_t>(threadCount) > tasks.size()) {
             threadCount = static_cast<int>(tasks.size());
         }

@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# 批处理统一使用 UTF-8 无 BOM + CRLF + chcp 65001，禁止 Git 转换换行
+*.bat -text
+*.cmd -text

@@ -34,7 +34,7 @@ namespace NewFogL {
 
     struct DownloadConfig {
         std::string mirror     = "official";
-        int         maxThreads = 4;
+        int         maxThreads = 64;
     };
 
     struct LoggingConfig {

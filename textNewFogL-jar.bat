@@ -1,6 +1,6 @@
 @echo off
-chcp 936 >nul
-title NewFogL ������ + ������ ������
+chcp 65001 >nul
+title NewFogL 加载器 + 启动器 编译打包
 
 cd /d "%~dp0"
 
@@ -14,37 +14,37 @@ set "MAIN_CLASS=com.newfogl.loader.Main"
 cd /d "%~dp0"
 cls
 echo ========================================
-echo   NewFogL ������ + ������ ������
+echo   NewFogL 加载器 + 启动器 编译打包
 echo ========================================
 echo.
 
-REM ============ ��һ������������� ============
+REM ============ 第一步：编译加载器 ============
 echo.
-echo [���� 1/3] ���������
+echo [步骤 1/3] 编译加载器
 echo.
 call "build.bat" nopause
 if errorlevel 1 (
     echo.
-    echo [ʧ��] ����������ʧ�ܣ���ֹ�������̡�
+    echo [失败] 加载器编译失败，中止后续流程。
     goto ASK
 )
 
-REM ============ �ڶ�������������� jar ============
+REM ============ 第二步：打包加载器 jar ============
 if not defined JAVA_HOME (
-    echo [����] δ���� JAVA_HOME��
+    echo [错误] 未设置 JAVA_HOME。
     goto ASK
 )
 if not exist "%JAVA_HOME%\bin\jar.exe" (
-    echo [����] JAVA_HOME ���Ҳ��� jar.exe: %JAVA_HOME%\bin\jar.exe
+    echo [错误] JAVA_HOME 下找不到 jar.exe: %JAVA_HOME%\bin\jar.exe
     goto ASK
 )
 if not exist "%CLASSES%\com\newfogl\loader\Main.class" (
-    echo [����] �Ҳ��� Main.class������������û�б���ɹ���
+    echo [错误] 找不到 Main.class，加载器可能没有编译成功。
     goto ASK
 )
 
 echo.
-echo [���� 2/3] ��������� jar
+echo [步骤 2/3] 打包加载器 jar
 echo.
 if not exist "%JAR_EMBED_DIR%" mkdir "%JAR_EMBED_DIR%"
 if not exist "%JAR_OUT_DIR%" mkdir "%JAR_OUT_DIR%"
@@ -53,52 +53,52 @@ if exist "%JAR_EMBED_DIR%\%JAR_NAME%" del /f /q "%JAR_EMBED_DIR%\%JAR_NAME%"
 if exist "%JAR_OUT_DIR%\%JAR_NAME%" del /f /q "%JAR_OUT_DIR%\%JAR_NAME%"
 
 echo JDK:    %JAVA_HOME%
-echo ԴĿ¼: %CLASSES%
-echo Ƕ��Դ: %JAR_EMBED_DIR%\%JAR_NAME%
-echo ���:   %JAR_OUT_DIR%\%JAR_NAME%
+echo 源目录: %CLASSES%
+echo 嵌入源: %JAR_EMBED_DIR%\%JAR_NAME%
+echo 输出:   %JAR_OUT_DIR%\%JAR_NAME%
 echo.
 
 "%JAVA_HOME%\bin\jar.exe" --create --file "%JAR_EMBED_DIR%\%JAR_NAME%" --main-class %MAIN_CLASS% -C "%CLASSES%" .
 if errorlevel 1 (
     echo.
-    echo [ʧ��] ���ʧ�ܡ�
+    echo [失败] 打包失败。
     goto ASK
 )
 
-REM ============ ������������������ ============
+REM ============ 第三步：编译启动器 ============
 echo.
-echo [���� 3/3] ������������CMake ��Ѽ����� jar Ƕ�� exe��
+echo [步骤 3/3] 编译启动器（CMake 会把加载器 jar 嵌入 exe）
 echo.
 call "buildNewFogL.bat" nopause
 if errorlevel 1 (
     echo.
-    echo [ʧ��] ����������ʧ�ܡ�
+    echo [失败] 启动器编译失败。
     goto ASK
 )
 
-REM ������������ɺ� Release Ŀ¼�Ѵ��ڣ��ٷ�һ�� jar ����ֱ�Ӻ˶�
+REM 启动器编译完成后 Release 目录已存在，再放一份 jar 便于直接核对
 copy /y "%JAR_EMBED_DIR%\%JAR_NAME%" "%JAR_OUT_DIR%\%JAR_NAME%" >nul
 
-REM ============ ��� ============
+REM ============ 结果 ============
 for %%A in ("%JAR_OUT_DIR%\%JAR_NAME%") do set "JAR_SIZE=%%~zA"
 set /a JAR_MB=%JAR_SIZE% / 1048576
 
 echo.
 echo ========================================
-echo   ȫ���ɹ�
+echo   全部成功
 echo ========================================
 echo.
-echo ������ jar: %JAR_OUT_DIR%\%JAR_NAME%
-echo jar ��С:   %JAR_SIZE% �ֽڣ�Լ %JAR_MB% MB��
-echo ������ exe: newfogl-launcher\build\Release\NewFogL.exe
-echo ����:       %MAIN_CLASS%
+echo 加载器 jar: %JAR_OUT_DIR%\%JAR_NAME%
+echo jar 大小:   %JAR_SIZE% 字节（约 %JAR_MB% MB）
+echo 启动器 exe: newfogl-launcher\build\Release\NewFogL.exe
+echo 主类:       %MAIN_CLASS%
 echo.
-echo ˵��: %JAR_EMBED_DIR%\%JAR_NAME% �ѱ� CMake Ƕ�� exe��
-echo       �״��������Զ��ͷŵ� ^<exeĿ¼^>\NewFogL\core\newfog-loader.jar��
+echo 说明: %JAR_EMBED_DIR%\%JAR_NAME% 已被 CMake 嵌入 exe，
+echo       首次启动会自动释放到 ^<exe目录^>\NewFogL\core\newfog-loader.jar。
 
 :ASK
 echo.
-choice /c RQ /n /m "[R] ���±��벢���    [Q] �˳� "
+choice /c RQ /n /m "[R] 重新编译并打包    [Q] 退出 "
 if errorlevel 2 exit /b 0
 if errorlevel 1 goto START
 goto ASK

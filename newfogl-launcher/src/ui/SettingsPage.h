@@ -131,6 +131,8 @@ private:
     QCheckBox *chkDisableLaunchWrapper_ = nullptr;
     QCheckBox *chkDisableUnsafeAgent_   = nullptr;
     QCheckBox *chkHighPerformanceGpu_   = nullptr;
+    QSlider   *threadSlider_            = nullptr;   // 下载线程上限
+    QLabel    *threadValueLabel_        = nullptr;   // 当前线程数显示
 
     // ---- 自带运行环境 ----
     QCheckBox *chkAutoRepairEnv_ = nullptr;   // 启动时自动校验并补全

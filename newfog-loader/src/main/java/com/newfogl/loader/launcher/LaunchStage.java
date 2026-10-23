@@ -146,6 +146,15 @@ public final class LaunchStage {
             throw new LaunchException("合并版本 json 失败: " + e.getMessage());
         }
 
+        LibraryChecker.Result libraryCheck = LibraryChecker.check(
+                context.paths.librariesDir, merged.libraries);
+        if (!libraryCheck.isComplete()) {
+            String summary = libraryCheck.summary();
+            context.logger.error(LogModule.Game, summary);
+            throw new LaunchException("依赖库缺失，无法启动：\n" + summary);
+        }
+        context.logger.info(LogModule.Game, libraryCheck.summary());
+
         Path nativesDir = context.paths.gameDir.resolve("natives");
         try {
             Files.createDirectories(nativesDir);
