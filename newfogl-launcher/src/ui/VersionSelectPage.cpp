@@ -10,6 +10,11 @@
 #include <QUrl>
 #include <QSettings>
 #include <QTimer>
+#include <QApplication>
+#include <QMetaObject>
+#include <QPointer>
+
+#include <thread>
 
 #include "core/PathResolver.h"
 #include "core/Config.h"
@@ -20,6 +25,7 @@
 #include "NFDialog.h"
 #include "NFTheme.h"
 #include "LoginDialog.h"
+#include "pack/PackImporter.h"
 
 namespace {
 
@@ -56,6 +62,8 @@ bool hasLoggedIn() {
  *
  * 说明：
  *   · 新建实例前检查登录态；未登录时弹「未登录」并引导登录
+ *   · 新建成功后发 gameDownloadRequested，由主窗口接管下载
+ *   · 记住上次选中的游戏目录，下次启动时恢复
  *   · 全部颜色取自 NFTheme
  *
  * @author NewFogL
@@ -179,9 +187,24 @@ void VersionSelectPage::setupUi() {
     splitter_->setSizes({240, 760});
     mainLayout->addWidget(splitter_, 1);
 
-    // ===== 事件与初始化 =====
-    folderList_->setCurrentRow(0);
-    loadInstancesFromFolder(mcPath);
+    // ===== 初始目录：优先恢复上次选择 =====
+    QSettings settings("NewFogL", "Launcher");
+    const QString lastFolder = settings.value("lastFolder").toString();
+
+    QString startFolder = mcPath;
+    int startRow = 0;
+
+    if (!lastFolder.isEmpty() && lastFolder != mcPath && QDir(lastFolder).exists()) {
+        auto *lastItem = new QListWidgetItem(folderDisplayName(lastFolder));
+        lastItem->setData(Qt::UserRole, lastFolder);
+        lastItem->setData(NFListWidget::kRoleSubText, lastFolder);
+        folderList_->addItem(lastItem);
+        startFolder = lastFolder;
+        startRow = folderList_->count() - 1;
+    }
+
+    folderList_->setCurrentRow(startRow);
+    loadInstancesFromFolder(startFolder);
 
     connect(folderList_, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
         if (item) {
@@ -246,6 +269,15 @@ void VersionSelectPage::setupUi() {
             QString name = dlg.getInputText().trimmed();
             if (name.isEmpty()) return;
 
+            // 实例名会进入命令行与目录，禁止引号、路径分隔符与上跳写法
+            if (name.contains('"') || name.contains('\\') || name.contains('/')
+                || name.contains("..")) {
+                NFDialog errDlg("错误",
+                    "实例名不能包含引号、斜杠或连续两个点。", false, this);
+                errDlg.exec();
+                return;
+            }
+
             QString targetDir = QDir(currentFolderPath_).absoluteFilePath("versions/" + name);
             if (QDir(targetDir).exists()) {
                 NFDialog errDlg("错误", "该实例名已存在！", false, this);
@@ -275,10 +307,13 @@ void VersionSelectPage::setupUi() {
                     QDir().mkpath(QString::fromStdString(NewFogL::PathResolver::getLogsDir()) + "/" + name);
                 }
 
-                QSettings settings("NewFogL", "Launcher");
-                settings.setValue("lastInstance", name);
+                QSettings instanceSettings("NewFogL", "Launcher");
+                instanceSettings.setValue("lastInstance", name);
 
                 loadInstancesFromFolder(currentFolderPath_);
+
+                // 新建完成，交给主窗口下载游戏文件
+                emit gameDownloadRequested(name);
 
             } catch (...) {
                 NFDialog errDlg("错误", "创建实例时发生错误。", false, this);
@@ -300,25 +335,29 @@ void VersionSelectPage::setupUi() {
         NFDialog dlg("确认删除", "确定要删除实例 [" + targetName + "] 吗？\n该操作不可恢复。", false, this);
 
         if (dlg.exec() == QDialog::Accepted) {
-            try {
-                QString dir = QDir(currentFolderPath_).absoluteFilePath("versions/" + targetName);
-                QDir(dir).removeRecursively();
+            // 统一走 InstanceManager：它会把 versions、cache、mods、instances 里的
+            // 副本一起删掉，避免这里手删时漏掉 mods 与日志目录
+            NewFogL::InstanceManager::remove(targetName.toStdString());
 
-                QString globalJsonPath = QString::fromStdString(NewFogL::PathResolver::getInstancesDir()) + "/" + targetName + ".json";
-                QFile::remove(globalJsonPath);
+            // 实例级 QSettings 也一并清掉，防止下次同名实例继承旧配置
+            QSettings settings("NewFogL", "Launcher");
+            settings.remove("instance/" + targetName);
+            if (settings.value("lastInstance").toString() == targetName) {
+                settings.remove("lastInstance");
+            }
 
-                QString cacheDir = QString::fromStdString(NewFogL::PathResolver::getCacheDir()) + "/" + targetName;
-                QDir(cacheDir).removeRecursively();
-
-            } catch (...) {}
+            // 侧边栏不能继续指着已经删掉的实例
+            emit instanceSelected("");
 
             loadInstancesFromFolder(currentFolderPath_);
         }
     });
-    // 导入整合包：先选文件，再校验登录
+
+    // 导入整合包：先选文件与校验登录，再两段式导入
     connect(btnImport_, &NFButton::clicked, this, [this]() {
-        QString file = QFileDialog::getOpenFileName(
-            this, "选择整合包", "", "NewFogL 整合包 (*.nfp);;所有文件 (*.*)");
+        const QString file = QFileDialog::getOpenFileName(
+            this, "选择整合包", "",
+            "整合包 (*.nfp *.zip *.mrpack);;NewFogL 整合包 (*.nfp);;所有文件 (*.*)");
         if (file.isEmpty()) return;
 
         if (!hasLoggedIn()) {
@@ -330,14 +369,91 @@ void VersionSelectPage::setupUi() {
             emit loginStateChanged();
         }
 
-        NFDialog dlg("提示", "导入整合包功能正在开发中...", false, this);
-        dlg.exec();
+        // 第一段：只探测类型与版本，不创建实例、不落盘
+        NewFogL::ImportOptions options;
+        options.sourceNfpPath = file.toStdString();
+        options.allowForeignPack = false;
+
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const NewFogL::ImportResult probe =
+            NewFogL::PackImporter::importPack(options, nullptr);
+        QApplication::restoreOverrideCursor();
+
+        // 版本不符、类型不认识都在这一步被拦下
+        if (!probe.errorMsg.empty()) {
+            NFDialog err("无法导入", QString::fromStdString(probe.errorMsg), false, this);
+            err.exec();
+            return;
+        }
+
+        // 外来包先说明限制，用户点取消就什么都不做
+        if (probe.needsConfirm) {
+            NFDialog confirm("不是 NewFogL 整合包",
+                             QString::fromStdString(probe.confirmMessage), false, this,
+                             "继续导入", "取消");
+            if (confirm.exec() != QDialog::Accepted) return;
+        }
+
+        // 第二段：确认后放到后台线程真正搬运，避免大包把界面卡死
+        options.allowForeignPack = true;
+        QPointer<VersionSelectPage> self(this);
+
+        std::thread([self, options]() {
+            const NewFogL::ImportResult result =
+                NewFogL::PackImporter::importPack(options, nullptr);
+
+            if (!self) return;
+            QMetaObject::invokeMethod(self.data(), [self, result]() {
+                if (!self) return;
+
+                if (!result.success) {
+                    NFDialog err("导入失败",
+                                 QString::fromStdString(result.errorMsg), false, self);
+                    err.exec();
+                    return;
+                }
+
+                // 导入固定落在 exe 所在游戏目录；若当前看的是别的目录，
+                // 直接切回第一项，否则用户看不到刚导入的实例
+                const QString mcDir =
+                    QString::fromStdString(NewFogL::PathResolver::getMcDir());
+                self->folderList_->setCurrentRow(0);
+                self->loadInstancesFromFolder(mcDir);
+
+                // 选中刚导入的实例，侧边栏跟着更新
+                const QString name = QString::fromStdString(result.instanceName);
+                for (int i = 0; i < self->instanceList_->count(); ++i) {
+                    if (self->instanceList_->item(i)->text() == name) {
+                        self->instanceList_->setCurrentRow(i);
+                        emit self->instanceSelected(name);
+                        break;
+                    }
+                }
+
+                QString msg = QString("整合包已导入。\n实例名：%1\n游戏版本：%2")
+                                  .arg(name)
+                                  .arg(QString::fromStdString(result.gameVersion));
+                if (result.modCount > 0)
+                    msg += QString("\n已放入模组：%1 个").arg(result.modCount);
+                if (result.pendingCount > 0)
+                    msg += QString("\n待下载文件：%1 个，已在 Mod 管理里标红，"
+                                   "选中后可点「打开下载页」查看获取地址。")
+                               .arg(result.pendingCount);
+
+                NFDialog ok("导入完成", msg, false, self);
+                ok.exec();
+            }, Qt::QueuedConnection);
+        }).detach();
     });
 }
 
 void VersionSelectPage::loadInstancesFromFolder(const QString& folderPath) {
     currentFolderPath_ = folderPath;
     instanceList_->clear();
+
+    // 记住本次选择的目录，下次启动直接回到这里
+    QSettings folderSettings("NewFogL", "Launcher");
+    folderSettings.setValue("lastFolder", folderPath);
 
     QString versionsPath = QDir(folderPath).absoluteFilePath("versions");
     QDir versionsDir(versionsPath);

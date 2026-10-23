@@ -1,4 +1,5 @@
 #include "InstanceSettingsPage.h"
+
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -13,26 +14,36 @@
 #include <QGridLayout>
 #include <QDesktopServices>
 #include <QUrl>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QDir>
 #include <QTimer>
+#include <QThread>
+#include <QPointer>
+#include <QMetaObject>
 #include <QPainter>
 #include <QSettings>
 #include <QMouseEvent>
 #include <QStyleOptionSlider>
 #include <QVariantAnimation>
 #include <QtMath>
+#include <QVariant>
 #include <filesystem>
+#include <system_error>
+#include <utility>
+#include <vector>
 #include <windows.h>
 
 #include "NFButton.h"
 #include "NFDialog.h"
+#include "InstanceWidgets.h"
 #include "ModManagePage.h"
 #include "ExportPage.h"
 #include "NFTheme.h"
 #include "core/PathResolver.h"
 #include "core/Config.h"
 #include "core/Logger.h"
+#include "pack/PackExporter.h"
 #include "instance/InstanceManager.h"
 #include "resource/ResourceExtractor.h"
 #include "fs/FileUtil.h"
@@ -74,209 +85,8 @@ namespace {
 
 }
 
-// 与 QSS 中 ::item 的 margin-bottom 保持一致，底片要扣掉这段间距
-constexpr int kItemGap = 5;
-
 // 底片滑动时长（毫秒）
 constexpr int kNavSlideMs = 180;
-
-class NavListWidget : public QListWidget {
-public:
-    explicit NavListWidget(QWidget* parent = nullptr) : QListWidget(parent) {}
-
-    void setPillRow(qreal row) {
-        pillRow_ = row;
-        viewport()->update();
-    }
-
-    qreal pillRow() const { return pillRow_; }
-
-protected:
-    void paintEvent(QPaintEvent* event) override {
-        const QRect pill = pillRect();
-        if (pill.isValid()) {
-            QPainter painter(viewport());
-            painter.setRenderHint(QPainter::Antialiasing);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor(NFTheme::kNavSelBg));
-            painter.drawRoundedRect(pill, 6, 6);
-        }
-        QListWidget::paintEvent(event);
-    }
-
-private:
-    QRect rowRect(int row) const {
-        if (row < 0 || row >= count()) return QRect();
-        return visualItemRect(item(row));
-    }
-
-    QRect pillRect() const {
-        const int lower = qFloor(pillRow_);
-        const QRect lowerRect = rowRect(lower);
-        const QRect upperRect = rowRect(lower + 1);
-
-        if (!lowerRect.isValid() && !upperRect.isValid()) return QRect();
-        if (!lowerRect.isValid()) return upperRect.adjusted(0, 0, 0, -kItemGap);
-        if (!upperRect.isValid()) return lowerRect.adjusted(0, 0, 0, -kItemGap);
-
-        const qreal t = pillRow_ - lower;
-        QRect pill = lowerRect;
-        pill.moveTop(lowerRect.top() + qRound((upperRect.top() - lowerRect.top()) * t));
-        return pill.adjusted(0, 0, 0, -kItemGap);
-    }
-
-    qreal pillRow_ = 0.0;
-};
-
-class GBSlider : public QSlider {
-public:
-    explicit GBSlider(QWidget* parent = nullptr)
-        : QSlider(Qt::Horizontal, parent) {}
-
-protected:
-    void mousePressEvent(QMouseEvent* ev) override {
-        if (ev->button() != Qt::LeftButton || !isEnabled()) {
-            QSlider::mousePressEvent(ev);
-            return;
-        }
-
-        setValue(pixelPosToValue(ev->pos()));
-        setSliderDown(true);
-        ev->accept();
-    }
-
-    void mouseMoveEvent(QMouseEvent* ev) override {
-        if (!isSliderDown()) {
-            QSlider::mouseMoveEvent(ev);
-            return;
-        }
-
-        setValue(pixelPosToValue(ev->pos()));
-        ev->accept();
-    }
-
-    void mouseReleaseEvent(QMouseEvent* ev) override {
-        if (ev->button() != Qt::LeftButton || !isSliderDown()) {
-            QSlider::mouseReleaseEvent(ev);
-            return;
-        }
-
-        setValue(pixelPosToValue(ev->pos()));
-        setSliderDown(false);
-        ev->accept();
-    }
-
-    int pixelPosToValue(const QPoint& pos) const {
-        QStyleOptionSlider opt;
-        initStyleOption(&opt);
-
-        QRect groove = style()->subControlRect(
-            QStyle::CC_Slider, &opt, QStyle::SC_SliderGroove, this);
-        QRect handle = style()->subControlRect(
-            QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, this);
-
-        int left  = groove.x();
-        int right = groove.right() - handle.width() + 1;
-        int span  = right - left;
-        if (span <= 0) return value();
-
-        return QStyle::sliderValueFromPosition(
-            minimum(), maximum(), pos.x() - left, span, opt.upsideDown);
-    }
-};
-
-class SystemBar : public QWidget {
-public:
-    explicit SystemBar(QWidget* parent = nullptr) : QWidget(parent) {
-        setFixedHeight(18);
-    }
-
-    void setValues(long long usedMB, long long totalMB) {
-        usedMB_  = usedMB;
-        totalMB_ = totalMB;
-        update();
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing);
-
-        int w = width();
-        int h = height();
-        if (totalMB_ <= 0) return;
-
-        double scale = (double)w / totalMB_;
-        int blueW = qBound(0, (int)(usedMB_ * scale), w);
-
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(NFTheme::kAccent));
-        if (blueW > 0)
-            p.drawRoundedRect(QRect(w - blueW, 0, blueW, h), 4, 4);
-
-        p.setPen(QColor(NFTheme::kTextPrimary));
-        QFont f = p.font();
-        f.setPixelSize(10);
-        p.setFont(f);
-        p.drawText(rect(), Qt::AlignCenter,
-            QString("已用 %1 GB / 共 %2 GB")
-                .arg(usedMB_ / 1024.0, 0, 'f', 1)
-                .arg(totalMB_ / 1024.0, 0, 'f', 1));
-    }
-
-private:
-    long long usedMB_  = 0;
-    long long totalMB_ = 0;
-};
-
-class AllocBar : public QWidget {
-public:
-    explicit AllocBar(QWidget* parent = nullptr) : QWidget(parent) {
-        setFixedHeight(22);
-    }
-
-    void setValues(long long allocMB, long long limitMB) {
-        allocMB_ = allocMB;
-        limitMB_ = limitMB;
-        update();
-    }
-
-    void setAlloc(long long allocMB) {
-        allocMB_ = allocMB;
-        update();
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing);
-
-        int w = width();
-        int h = height();
-        if (limitMB_ <= 0) return;
-
-        double scale = (double)w / limitMB_;
-        int orangeW = qBound(0, (int)(allocMB_ * scale), w);
-
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(NFTheme::kIndustry));
-        if (orangeW > 0)
-            p.drawRoundedRect(QRect(0, 0, orangeW, h), 4, 4);
-
-        p.setPen(QColor(NFTheme::kTextPrimary));
-        QFont f = p.font();
-        f.setPixelSize(11);
-        p.setFont(f);
-        p.drawText(rect(), Qt::AlignCenter,
-            QString("分配 %1 GB / 可分配 %2 GB")
-                .arg(allocMB_ / 1024.0, 0, 'f', 1)
-                .arg(limitMB_ / 1024.0, 0, 'f', 1));
-    }
-
-private:
-    long long allocMB_ = 0;
-    long long limitMB_ = 0;
-};
 
 /**
  * 读取全局设置里的内存分配值
@@ -309,17 +119,17 @@ static long long globalAllocMB() {
 }
 
 /**
- * InstanceSettingsPage.cpp - 实例设置页四大板块的实现
+ * InstanceSettingsPage.cpp - 实例设置页业务实现
  *
  * 职责：
  *   · setupUi：顶部返回栏 + 左侧导航（选中底片可滑动）+ 右侧 QStackedWidget 四个子页面
  *   · createOverviewPage：版本名卡片 → 修改版本名 → 快捷方式 → 高级管理
- *   · createSettingsPage：Java 选择 + 内存分配 + 自动进服 + JVM 参数
+ *   · createSettingsPage：Java 选择 + 内存分配 + JVM 参数 + 游戏参数
  *   · loadSettings / saveSettings：按实例名持久化上次配置到 QSettings
  *   · refreshBars：刷新系统已用内存、滑块可分配范围与分配条刻度
  *
  * 说明：
- *   · 导航选中高亮由 NavListWidget 自绘，样式表不再负责画选中背景
+ *   · 导航底片、内存滑块与内存条均为自绘控件，定义在 InstanceWidgets.h
  *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
  *   · "跟随全局设置" 的内存值从全局配置读取，不再显示空条
  *   · Mod 管理页与导出页均为独立类，本文件只负责挂接与实例名同步
@@ -345,6 +155,14 @@ void InstanceSettingsPage::setInstanceName(const QString& instanceName) {
     if (exportPage_) {
         exportPage_->setInstanceName(instanceName);
     }
+
+    // 切到另一个实例时回到概览，避免停留在上个实例看过的子页
+    if (navList_) {
+        navList_->setCurrentRow(0);
+        // navList_ 的声明类型是 QListWidget，这里还原成实际的自绘列表
+        static_cast<NavListWidget*>(navList_)->setPillRow(0);
+    }
+
     loadSettings();
 }
 
@@ -376,6 +194,14 @@ void InstanceSettingsPage::loadSettings() {
         allocSlider_->setValue(snapped);
     }
 
+    if (jvmArgsEdit_) {
+        jvmArgsEdit_->setPlainText(settings.value(key + "/jvmArgs").toString());
+    }
+
+    if (gameArgsEdit_) {
+        gameArgsEdit_->setText(settings.value(key + "/gameArgs").toString());
+    }
+
     refreshBars();
 
     loading_ = false;
@@ -401,6 +227,14 @@ void InstanceSettingsPage::saveSettings() {
 
     if (allocSlider_) {
         settings.setValue(key + "/allocMB", allocSlider_->value());
+    }
+
+    if (jvmArgsEdit_) {
+        settings.setValue(key + "/jvmArgs", jvmArgsEdit_->toPlainText());
+    }
+
+    if (gameArgsEdit_) {
+        settings.setValue(key + "/gameArgs", gameArgsEdit_->text());
     }
 }
 
@@ -506,6 +340,59 @@ void InstanceSettingsPage::setupUi() {
     exportPage_ = new ExportPage(pageStack_);
     pageStack_->addWidget(exportPage_);
 
+    // 导出：选好保存位置后在后台打包，避免阻塞界面
+    connect(exportPage_, &ExportPage::exportRequested, this, [this]() {
+        if (currentInstanceName_.isEmpty() || currentInstanceName_ == "未选择实例") {
+            NFDialog dlg("提示", "请先选择一个实例。", false, this);
+            dlg.exec();
+            return;
+        }
+
+        const QString exportsDir =
+            QString::fromStdString(NewFogL::PathResolver::getNewFogLDir()) + "\\exports";
+        QDir().mkpath(exportsDir);
+
+        const QString target = QFileDialog::getSaveFileName(
+            this, "导出整合包",
+            QDir(exportsDir).absoluteFilePath(currentInstanceName_ + ".nfp"),
+            "NewFogL 整合包 (*.nfp)");
+        if (target.isEmpty()) return;
+
+        const std::string instanceName = currentInstanceName_.toStdString();
+        const std::string outputPath   = target.toStdString();
+
+        // 导出选项必须取自用户在当前页的勾选，不能再用默认值
+        const NewFogL::ExportOptions options =
+            exportPage_ ? exportPage_->buildOptions(currentInstanceName_)
+                        : NewFogL::ExportOptions();
+
+        QPointer<InstanceSettingsPage> self(this);
+
+        QThread* thread = QThread::create([self, instanceName, outputPath, options]() {
+            const NewFogL::ExportResult result =
+                NewFogL::PackExporter::exportPack(instanceName, outputPath, options, nullptr);
+
+            QMetaObject::invokeMethod(self, [self, result]() {
+                if (!self) return;
+
+                if (result.success) {
+                    NFDialog dlg("导出完成",
+                        "整合包已生成：\n" + QString::fromStdString(result.outputPath),
+                        false, self);
+                    dlg.exec();
+                } else {
+                    NFDialog dlg("导出失败",
+                        QString::fromStdString(result.errorMsg),
+                        false, self);
+                    dlg.exec();
+                }
+            }, Qt::QueuedConnection);
+        });
+
+        connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+        thread->start();
+    });
+
     contentLayout->addWidget(navContainer);
     contentLayout->addWidget(pageStack_, 1);
 
@@ -569,51 +456,95 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
 
     connect(btnRename, &NFButton::clicked, this, [this]() {
         NFDialog dlg("修改版本名", "请输入新的实例名称：", true, this);
-        if (dlg.exec() == QDialog::Accepted) {
-            QString newName = dlg.getInputText().trimmed();
-            if (newName.isEmpty() || newName == currentInstanceName_) return;
+        if (dlg.exec() != QDialog::Accepted) return;
 
-            if (NewFogL::InstanceManager::exists(newName.toStdString())) {
-                NFDialog errDlg("错误", "该实例名已存在！", false, this);
-                errDlg.exec();
-                return;
+        const QString newName = dlg.getInputText().trimmed();
+        if (newName.isEmpty() || newName == currentInstanceName_) return;
+
+        // 实例名会进入目录与命令行，规则必须和新建实例完全一致
+        if (newName.size() > 64
+            || newName.contains('"') || newName.contains('\\')
+            || newName.contains('/') || newName.contains("..")) {
+            NFDialog errDlg("错误",
+                "实例名不能包含引号、斜杠或连续两个点，长度不超过 64 个字符。",
+                false, this);
+            errDlg.exec();
+            return;
+        }
+
+        if (NewFogL::InstanceManager::exists(newName.toStdString())) {
+            NFDialog errDlg("错误", "该实例名已存在！", false, this);
+            errDlg.exec();
+            return;
+        }
+
+        const QString oldName = currentInstanceName_;
+        const std::string oldStr = oldName.toStdString();
+        const std::string newStr = newName.toStdString();
+
+        // 逐个改名并记录已完成项；中途失败就按相反顺序回滚，
+        // 否则会留下"目录改了、配置没改"的半新半旧实例
+        std::vector<std::pair<std::string, std::string>> done;
+        auto renameOne = [&done](const std::string& from, const std::string& to) {
+            if (!NewFogL::FileUtil::exists(from)) return;   // 可选目录不存在就跳过
+            std::filesystem::rename(toPath(from), toPath(to));
+            done.emplace_back(from, to);
+        };
+
+        try {
+            renameOne(NewFogL::PathResolver::getInstanceDir(oldStr),
+                      NewFogL::PathResolver::getInstanceDir(newStr));
+            renameOne(NewFogL::PathResolver::getInstanceCacheDir(oldStr),
+                      NewFogL::PathResolver::getInstanceCacheDir(newStr));
+            renameOne(NewFogL::PathResolver::getModsDir() + "\\" + oldStr,
+                      NewFogL::PathResolver::getModsDir() + "\\" + newStr);
+            renameOne(NewFogL::PathResolver::getInstanceLogDir(oldStr),
+                      NewFogL::PathResolver::getInstanceLogDir(newStr));
+            renameOne(NewFogL::PathResolver::getInstancesDir() + "\\" + oldStr + ".json",
+                      NewFogL::PathResolver::getInstancesDir() + "\\" + newStr + ".json");
+
+            NewFogL::InstanceConfig cfg = NewFogL::InstanceManager::load(newStr);
+            cfg.instanceName = newStr;
+            NewFogL::InstanceManager::save(cfg);
+
+            // QSettings 里的实例级配置按旧名存放，必须整体搬到新名下
+            QSettings settings("NewFogL", "Launcher");
+            settings.beginGroup("instance/" + oldName);
+            QVariantMap moved;
+            const QStringList keys = settings.childKeys();
+            for (const QString& keyItem : keys) {
+                moved.insert(keyItem, settings.value(keyItem));
+            }
+            settings.endGroup();
+            settings.remove("instance/" + oldName);
+            settings.beginGroup("instance/" + newName);
+            for (auto it = moved.constBegin(); it != moved.constEnd(); ++it) {
+                settings.setValue(it.key(), it.value());
+            }
+            settings.endGroup();
+            if (settings.value("lastInstance").toString() == oldName) {
+                settings.setValue("lastInstance", newName);
+            }
+            settings.sync();
+
+            currentInstanceName_ = newName;
+            if (nameLabel_) nameLabel_->setText(newName);
+            emit instanceNameChanged(oldName, newName);
+            loadSettings();
+
+            NFDialog okDlg("成功", "实例名称已修改。", false, this);
+            okDlg.exec();
+        } catch (const std::exception&) {
+            // 回滚：把已经改成功的目录逐个改回去
+            std::error_code ec;
+            for (auto it = done.rbegin(); it != done.rend(); ++it) {
+                std::filesystem::rename(toPath(it->second), toPath(it->first), ec);
             }
 
-            QString oldName = currentInstanceName_;
-            std::string oldStr = oldName.toStdString();
-            std::string newStr = newName.toStdString();
-
-            try {
-                std::filesystem::rename(
-                    toPath(NewFogL::PathResolver::getInstanceDir(oldStr)),
-                    toPath(NewFogL::PathResolver::getInstanceDir(newStr)));
-                std::filesystem::rename(
-                    toPath(NewFogL::PathResolver::getInstanceCacheDir(oldStr)),
-                    toPath(NewFogL::PathResolver::getInstanceCacheDir(newStr)));
-                std::filesystem::rename(
-                    toPath(NewFogL::PathResolver::getModsDir() + "\\" + oldStr),
-                    toPath(NewFogL::PathResolver::getModsDir() + "\\" + newStr));
-                std::filesystem::rename(
-                    toPath(NewFogL::PathResolver::getInstanceLogDir(oldStr)),
-                    toPath(NewFogL::PathResolver::getInstanceLogDir(newStr)));
-                std::filesystem::rename(
-                    toPath(NewFogL::PathResolver::getInstancesDir() + "\\" + oldStr + ".json"),
-                    toPath(NewFogL::PathResolver::getInstancesDir() + "\\" + newStr + ".json"));
-
-                NewFogL::InstanceConfig cfg = NewFogL::InstanceManager::load(newStr);
-                cfg.instanceName = newStr;
-                NewFogL::InstanceManager::save(cfg);
-
-                currentInstanceName_ = newName;
-                nameLabel_->setText(newName);
-                emit instanceNameChanged(oldName, newName);
-
-                NFDialog okDlg("成功", "实例名称已修改。", false, this);
-                okDlg.exec();
-            } catch (const std::exception&) {
-                NFDialog errDlg("错误", "重命名文件夹失败，请检查文件是否被占用。", false, this);
-                errDlg.exec();
-            }
+            NFDialog errDlg("错误",
+                "重命名失败，已尽量恢复原状。请确认没有游戏正在运行、目录未被占用。",
+                false, this);
+            errDlg.exec();
         }
     });
 
@@ -673,9 +604,12 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
     auto *btnLayout4 = new QHBoxLayout();
     btnLayout4->setSpacing(15);
 
-    auto *btnExport = new NFButton("导出启动脚本");
+    // 启动脚本依赖加载器就绪，当前阶段先明确标为不可用，避免点了没反应
+    auto *btnExport = new NFButton("导出启动脚本（待接入）");
     btnExport->setStyleType(NFButton::StyleType::Outline);
     btnExport->setFixedHeight(32);
+    btnExport->setEnabled(false);
+    btnExport->setToolTip("启动脚本需要加载器就绪后才能生成，将在核心阶段接入");
 
     auto *btnFix = new NFButton("补全文件");
     btnFix->setStyleType(NFButton::StyleType::Outline);
@@ -691,19 +625,14 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
     c4Layout->addLayout(btnLayout4);
     layout->addWidget(card4);
 
-    connect(btnExport, &NFButton::clicked, this, [this]() {
-        QString scriptPath = QString::fromStdString(NewFogL::PathResolver::getScriptsDir()) + "\\" + currentInstanceName_ + ".bat";
-        if (NewFogL::FileUtil::exists(scriptPath.toStdString())) {
-            QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(scriptPath).absolutePath()));
-        } else {
-            NFDialog dlg("提示", "尚未生成启动脚本，请先启动一次游戏。", false, this);
-            dlg.exec();
-        }
-    });
-
     connect(btnFix, &NFButton::clicked, this, [this]() {
-        NFDialog dlg("提示", "开始补全文件...（依赖资源释放逻辑）", false, this);
-        dlg.exec();
+        if (currentInstanceName_.isEmpty() || currentInstanceName_ == "未选择实例") {
+            NFDialog dlg("提示", "请先选择一个实例。", false, this);
+            dlg.exec();
+            return;
+        }
+        // 与新建实例后的下载共用同一条流程：缺哪个文件就补哪个
+        emit gameRepairRequested(currentInstanceName_);
     });
 
     connect(btnDelete, &NFButton::clicked, this, [this]() {
@@ -823,9 +752,9 @@ QWidget* InstanceSettingsPage::createSettingsPage() {
     // 自动分配逻辑（必须先于 connect 定义，否则编译器找不到标识符）
     auto applyAutoMemory = [this]() {
         int modCount = 0;
-        QString modsPath = QString::fromStdString(
-            NewFogL::PathResolver::getModsDir()) + "\\" +
-            currentInstanceName_ + "\\mods";
+        // 与加载器扫描的是同一处：NewFogL\mods\<实例名>\mods
+        const QString modsPath = QString::fromStdString(
+            NewFogL::PathResolver::getInstanceModsDir(currentInstanceName_.toStdString()));
         QDir modsDir(modsPath);
         if (modsDir.exists()) {
             auto jars = modsDir.entryInfoList(QStringList() << "*.jar",
@@ -893,23 +822,44 @@ QWidget* InstanceSettingsPage::createSettingsPage() {
 
     layout->addWidget(card2);
 
-   
-
     // ---- 高级选项 ----
     auto *card4 = new QWidget();
     card4->setObjectName("settingCard");
     auto *c4 = new QVBoxLayout(card4);
     c4->addWidget(new QLabel("高级选项"));
+
     auto *form4 = new QGridLayout();
+
     form4->addWidget(new QLabel("Java 虚拟机参数"), 0, 0, Qt::AlignTop);
-    auto *txtJvm = new QTextEdit();
-    txtJvm->setPlaceholderText("跟随全局设置");
-    txtJvm->setFixedHeight(60);
-    form4->addWidget(txtJvm, 0, 1);
+
+    jvmArgsEdit_ = new QTextEdit();
+    jvmArgsEdit_->setPlaceholderText("每行一个参数，例如 -XX:+UseG1GC");
+    jvmArgsEdit_->setFixedHeight(60);
+    form4->addWidget(jvmArgsEdit_, 0, 1);
+
     form4->addWidget(new QLabel("游戏参数"), 1, 0);
-    form4->addWidget(new QLineEdit(), 1, 1);
+
+    gameArgsEdit_ = new QLineEdit();
+    gameArgsEdit_->setPlaceholderText("例如 --fullscreen");
+    form4->addWidget(gameArgsEdit_, 1, 1);
+
     c4->addLayout(form4);
     layout->addWidget(card4);
+
+    // 输入后延迟保存：连续键入不会每敲一个字就写一次配置
+    auto *jvmSaveTimer = new QTimer(this);
+    jvmSaveTimer->setSingleShot(true);
+    jvmSaveTimer->setInterval(400);
+    connect(jvmArgsEdit_, &QTextEdit::textChanged, this, [jvmSaveTimer]() {
+        jvmSaveTimer->start();
+    });
+    connect(jvmSaveTimer, &QTimer::timeout, this, [this]() {
+        saveSettings();
+    });
+
+    connect(gameArgsEdit_, &QLineEdit::editingFinished, this, [this]() {
+        saveSettings();
+    });
 
     layout->addStretch();
     scrollArea->setWidget(content);

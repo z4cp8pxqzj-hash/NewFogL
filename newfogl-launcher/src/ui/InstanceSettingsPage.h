@@ -8,6 +8,8 @@
 #include <QSlider>
 #include <QRadioButton>
 
+class QLineEdit;
+class QTextEdit;
 class NFButton;
 class ModManagePage;
 class ExportPage;
@@ -18,7 +20,7 @@ class ExportPage;
  * 职责：
  *   · 左侧 220px 导航栏 + 右侧 QStackedWidget 四个子页面
  *   · 概览页：版本名修改、快捷方式、高级管理
- *   · 设置页：Java 选择、内存分配（含自动/全局/自定义）、服务器、JVM 参数
+ *   · 设置页：Java 选择、内存分配、JVM 参数、游戏参数
  *   · Mod 管理页与导出页各自独立成类，由本页挂进子页面栈
  *   · 通过 QSettings 按实例名持久化用户配置
  *
@@ -63,6 +65,15 @@ signals:
      */
     void instanceNameChanged(const QString& oldName, const QString& newName);
 
+    /**
+     * 请求补全当前实例的游戏文件
+     *
+     * 与新建实例后的下载共用一条流程，避免重复实现下载与进度展示
+     *
+     * @param instanceName 需要补全的实例名
+     */
+    void gameRepairRequested(const QString& instanceName);
+
 private:
     void setupUi();
     void setupStyle();
@@ -99,6 +110,10 @@ private:
     QRadioButton *rbGlobal_     = nullptr;
     QRadioButton *rbAuto_       = nullptr;
     QRadioButton *rbCustom_     = nullptr;
+
+    // 高级选项
+    QTextEdit    *jvmArgsEdit_  = nullptr;   // Java 虚拟机参数
+    QLineEdit    *gameArgsEdit_ = nullptr;   // 游戏参数
 
     // 内存条
     class SystemBar *sysBar_   = nullptr;

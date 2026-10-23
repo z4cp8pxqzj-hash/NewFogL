@@ -13,6 +13,11 @@ class NFListWidget;
  * 职责：
  *   · 左栏展示游戏目录，右栏展示该目录下的实例
  *   · 新建实例前检查登录态，未登录时引导登录
+ *   · 新建成功后通知主窗口启动游戏文件下载
+ *
+ * 不负责：
+ *   · 游戏文件下载本身（由 resource/GameDownloader 负责）
+ *   · 下载进度展示（由 MainWindow 与 LogPanel 负责）
  *
  * 依赖：
  *   · NFButton / NFListWidget / NFDialog / LoginDialog
@@ -42,6 +47,13 @@ signals:
      * 登录成功或登录态变化时发射，供主窗口刷新侧边栏
      */
     void loginStateChanged();
+
+    /**
+     * 新建实例完成后发射，请求主窗口下载游戏文件
+     *
+     * @param instanceName 新实例名
+     */
+    void gameDownloadRequested(const QString& instanceName);
 
 private:
     void setupUi();
