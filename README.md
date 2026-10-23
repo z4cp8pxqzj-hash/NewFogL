@@ -41,9 +41,9 @@ NewFogL 想让这件事简单一点：**一个实例，三种 mod 都能装。**
 
 - **游戏版本**：仅 Minecraft 1.20.1
 - **加载器版本**：
-  - Forge 47.4.26
-  - NeoForge 47.1.100
-  - Fabric Loader 0.15.11
+  - Forge 47.4.28
+  - NeoForge 47.1.106
+  - Fabric Loader 0.20.1
 - **平台**：Windows 10 / 11（x64）
 
 ## 开发状态

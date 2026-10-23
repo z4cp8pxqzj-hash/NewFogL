@@ -56,14 +56,14 @@ qtbase 自身打包了若干第三方库，包括但不限于 zlib、libpng、li
 
 ---
 
-## 四、Minecraft 模组加载器（安装器）
+## 四、Minecraft 模组加载器（安装器，独立分发）
 
-以下安装器/加载器以**原样内嵌**方式打包进 exe 资源段，运行时释放到实例目录。
-内嵌文件未做任何修改：不重打包、不裁减、不替换签名。
+以下安装器文件**不内嵌进 exe**，作为独立离线文件分发（见 `docs/03mod加载器开发文档（NewFog）.txt` 第十一部分）。
+本项目未修改这些文件：不重打包、不裁减、不替换签名。
 
 ### 4.1 Forge
 
-- **组件**：forge-1.20.1-47.4.26-installer.jar
+- **组件**：forge-1.20.1-47.4.28-installer.jar
 - **版权**：Copyright (C) MinecraftForge contributors
 - **许可**：GNU Lesser General Public License v2.1（LGPL-2.1）
 - **源码获取**：https://github.com/MinecraftForge/MinecraftForge
@@ -71,20 +71,20 @@ qtbase 自身打包了若干第三方库，包括但不限于 zlib、libpng、li
 
 ### 4.2 NeoForge
 
-- **组件**：forge-1.20.1-47.1.100-installer.jar（NeoForge 1.20.1）
+- **组件**：forge-1.20.1-47.1.106-installer.jar（NeoForge 1.20.1 使用 net.neoforged:forge 制品）
 - **版权**：Copyright (C) NeoForged contributors
 - **许可**：GNU Lesser General Public License v2.1（LGPL-2.1）
 - **源码获取**：https://github.com/neoforged/NeoForge
 - **许可全文**：https://github.com/neoforged/NeoForge/blob/1.20.x/LICENSE.txt
 
-### 4.3 Fabric Loader / Fabric API
+### 4.3 Fabric
 
-- **组件**：fabric-loader-0.15.11.jar、fabric-api-0.92.12+1.20.1.jar
+- **组件**：fabric-installer-1.1.2.jar（通用安装器，目标版本由 `-mcversion 1.20.1` 指定）
+- **Fabric Loader**：0.20.1（由安装器在安装时下载，不随本项目分发）
+- **Fabric API**：不在当前分发范围内
 - **版权**：Copyright (C) FabricMC contributors
 - **许可**：Apache License 2.0
-- **源码获取**：
-  - https://github.com/FabricMC/fabric-loader
-  - https://github.com/FabricMC/fabric-api
+- **源码获取**：https://github.com/FabricMC/fabric-loader
 - **许可全文**：https://www.apache.org/licenses/LICENSE-2.0
 
 ### 履行义务的清单
@@ -92,14 +92,14 @@ qtbase 自身打包了若干第三方库，包括但不限于 zlib、libpng、li
 1. 随分发物保留 **LGPL-2.1** 与 **Apache-2.0** 的完整许可文本。
 2. 保留上述组件的版权声明与名称，不得暗示与 Forge / NeoForge / Fabric 官方存在合作或授权关系。
 3. 提供上表中的源码获取地址；本项目**未修改**这些组件，因此无需公开修改后的源码。
-4. **不得拆包提取**安装器内的数据再单独分发——Forge / NeoForge 的许可中明确 MCP 数据不可由第三方转售或再分发。
+4. 注意 Forge / NeoForge 许可对 MCP 数据的再分发限制，不要单独拆出安装器数据再分发。
 
 ### 不在本文件范围内的内容
 
 - **Minecraft 游戏本体（client.jar、version json）与 assets**：不随本项目分发，
   由启动器在创建实例或首次启动时从 Mojang 官方源（piston-meta.mojang.com、
   resources.download.minecraft.net）下载，适用 Minecraft 最终用户许可协议（EULA）。
-- **Java 运行时**：许可随所采用的 OpenJDK 发行版而定，若随 exe 分发需单独补充条目。
+- **Java 运行时**：jre-17.zip / jre-21.zip 由 jlink 生成并内嵌进 exe，许可随所采用的 OpenJDK 发行版而定（通常为 GPLv2 + Classpath Exception），发布时需补充对应说明与源码获取地址。
 
 ---
 

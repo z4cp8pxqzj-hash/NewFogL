@@ -14,7 +14,6 @@ newfogl-launcher\
 │
 └── src\
     ├── main.cpp             程序入口（QApplication + MainWindow，启动前释放 JRE）
-    ├── main-cmd.cpp         命令行/自检入口（未纳入编译）
     │
     ├── core\                核心基础（6 个模块）
     │   ├── Constants.h      常量定义

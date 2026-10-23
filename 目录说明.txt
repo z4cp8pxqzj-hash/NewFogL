@@ -33,7 +33,8 @@ NewFogL\
 │   │   ├── deploy\          部署
 │   │   ├── sandbox\         沙盒
 │   │   ├── launcher\        启动阶段与游戏进程
-│   │   ├── forge\           Forge 安装器
+│   │   ├── forge\           Forge 安装器（旧版单文件）
+│   │   ├── installer\       三大加载器安装器
 │   │   └── skin\            皮肤相关（空目录，预留）
 │   ├── src\main\resources\templates\   .bat 脚本模板（空目录，预留）
 │   ├── src\test\java\       单元测试（空目录，预留）
@@ -44,7 +45,6 @@ NewFogL\
 │   ├── CMakeLists.txt       CMake 配置
 │   ├── src\                 源码
 │   │   ├── main.cpp
-│   │   ├── main-cmd.cpp     命令行/自检入口（未纳入编译）
 │   │   ├── core\            核心（常量、日志、配置、路径、运行时释放、SHA1）
 │   │   ├── auth\            正版登录与令牌
 │   │   ├── net\             HTTP 与文件下载
