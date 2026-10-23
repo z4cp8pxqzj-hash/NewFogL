@@ -79,15 +79,17 @@ public final class LaunchStage {
 
         Path scriptPath;
         try {
+            // 脚本调用加载器入口，不携带任何身份与令牌；身份由加载器决定
             scriptPath = ScriptGenerator.generate(
                     context.paths.scriptsDir,
                     context.arguments.instance,
-                    context.paths.gameDir,
-                    context.paths.deployedModsDir,
-                    context.paths.configDir,
-                    context.paths.assetsDir,
-                    javaPath.toString(),
-                    jvmArgs,
+                    context.paths.modsDir,
+                    context.paths.cacheDir,
+                    context.paths.versionsDir,
+                    context.paths.configPath,
+                    context.paths.logFile,
+                    currentJavaPath(),
+                    loaderClasspath(),
                     context.logger);
 
             LaunchPlanWriter.write(
@@ -134,8 +136,21 @@ public final class LaunchStage {
         }
     }
 
-    /** 取 game Java：优先 instance.json 的 javaPath，否则用路径规则里的默认值 */
+    /** 当前加载器自身的 java.exe，脚本用它跑加载器而不是直接跑游戏 */
+    private static String currentJavaPath() {
+        return Path.of(System.getProperty("java.home"), "bin", "java.exe").toString();
+    }
+
+    private static String loaderClasspath() {
+        return System.getProperty("java.class.path", "");
+    }
+
+    /** 取 game Java：优先启动器传入的 --game-java，其次 instance.json 的 javaPath，最后用路径规则里的默认值 */
     private static Path resolveJavaPath(LoaderContext context) {
+        String fromLauncher = context.arguments.gameJava;
+        if (fromLauncher != null && !fromLauncher.isEmpty()) {
+            return Path.of(fromLauncher);
+        }
         String custom = readConfig(context, "javaPath", "");
         if (!custom.isEmpty()) {
             return Path.of(custom);

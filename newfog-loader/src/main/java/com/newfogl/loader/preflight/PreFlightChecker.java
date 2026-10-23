@@ -46,7 +46,7 @@ public class PreFlightChecker {
         logger.info(LogModule.PreFlight, "开始静态预检");
 
         runCheck("多版本拦截", () -> MultiVersionChecker.check(mods));
-        runCheck("缝合怪拦截", () -> CrossLoaderChecker.check(mods));
+        runCheck("缝合怪拦截", () -> CrossLoaderChecker.check(mods, logger));
         runCheck("依赖模糊拦截", () -> DependencyChecker.check(mods, logger));
         runCheck("套壳模组拦截", () -> SkinModChecker.check(mods, cacheDir));
         runCheck("跨加载器重复拦截", () -> DuplicateChecker.check(mods));

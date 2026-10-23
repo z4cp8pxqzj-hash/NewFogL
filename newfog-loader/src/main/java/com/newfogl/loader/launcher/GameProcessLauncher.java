@@ -95,8 +95,21 @@ public class GameProcessLauncher {
             return -1;
         }
 
-        Path clientJar = mcDir.resolve("versions/" + gameVersion + "/" + gameVersion + ".jar");
-        Path versionJson = mcDir.resolve("versions/" + gameVersion + "/" + gameVersion + ".json");
+        // 实例目录优先：启动器把 1.20.1.jar / 1.20.1.json 放在 versions\{实例名}\ 下
+        Path clientJar = gameDir.resolve(gameVersion + ".jar");
+        Path versionJson = gameDir.resolve(gameVersion + ".json");
+
+        // 兼容标准 .minecraft 布局：versions\<版本号>\<版本号>.jar
+        if (!Files.exists(clientJar) || !Files.exists(versionJson)) {
+            Path legacyDir = mcDir.resolve("versions/" + gameVersion);
+            Path legacyJar = legacyDir.resolve(gameVersion + ".jar");
+            Path legacyJson = legacyDir.resolve(gameVersion + ".json");
+            if (Files.exists(legacyJar) && Files.exists(legacyJson)) {
+                clientJar = legacyJar;
+                versionJson = legacyJson;
+            }
+        }
+
         Path librariesDir = mcDir.resolve("libraries");
 
         if (!Files.exists(clientJar) || !Files.exists(versionJson)) {
@@ -197,9 +210,12 @@ public class GameProcessLauncher {
                     + " (" + argLines.size() + " 行)");
 
             // ============ 5. 启动进程 ============
+            // 注意：不能使用 @参数文件。Java 17 读取 @file 时按系统编码（中文 Windows 为 GBK），
+            // 而本文件按 UTF-8 写入，路径中的中文会变成乱码，导致找不到 GameBootstrap。
+            // 直接传参数列表由 ProcessBuilder 负责宽字符转换，最稳妥。
             List<String> cmd = new ArrayList<>();
             cmd.add(javaPath.toAbsolutePath().toString());
-            cmd.add("@" + argsFile.toAbsolutePath());
+            cmd.addAll(argLines);
 
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.directory(gameDir.toFile());
@@ -289,6 +305,21 @@ public class GameProcessLauncher {
         return p.toAbsolutePath().toString().replace('\\', '/');
     }
 
+    /**
+     * 判断是否为不适用于当前平台的 natives jar
+     *
+     * @param fileName jar 文件名
+     * @return arm64 / x86 的 Windows natives 返回 true
+     *
+     * 说明：
+     *   · 本项目只发布 64 位版本；这些 jar 里含有同名 DLL，
+     *     一起解压会互相覆盖，导致游戏加载到错误架构的原生库
+     */
+    private static boolean isWrongArchNative(String fileName) {
+        String n = fileName.toLowerCase();
+        return n.contains("natives-windows-arm64") || n.contains("natives-windows-x86");
+    }
+
     private static List<Path> findJarsDeclaredInManifest(Path librariesDir,
                                                          String versionJsonText) throws IOException {
         List<Path> result = new ArrayList<>();
@@ -297,6 +328,7 @@ public class GameProcessLauncher {
             List<Path> all = stream
                     .filter(Files::isRegularFile)
                     .filter(p -> p.getFileName().toString().endsWith(".jar"))
+                    .filter(p -> !isWrongArchNative(p.getFileName().toString()))
                     .collect(Collectors.toList());
 
             for (Path jar : all) {
@@ -331,7 +363,8 @@ public class GameProcessLauncher {
                         String n = p.getFileName().toString().toLowerCase();
                         return n.endsWith(".jar")
                                 && n.contains("natives")
-                                && n.contains("windows");
+                                && n.contains("windows")
+                                && !isWrongArchNative(n);
                     })
                     .collect(Collectors.toList());
 

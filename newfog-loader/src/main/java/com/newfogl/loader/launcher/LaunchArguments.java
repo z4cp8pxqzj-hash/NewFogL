@@ -43,6 +43,8 @@ public final class LaunchArguments {
     public final String playerUuid;
     /** 是否要求关闭多人游戏 */
     public final boolean disableMultiplayer;
+    /** 游戏本体所用 java.exe，可为空 */
+    public final String gameJava;
     /** 其余参数，原样传给游戏 */
     public final List<String> gameArgs;
 
@@ -55,6 +57,7 @@ public final class LaunchArguments {
                             String playerName,
                             String playerUuid,
                             boolean disableMultiplayer,
+                            String gameJava,
                             List<String> gameArgs) {
         this.instance = instance;
         this.modsDir = modsDir;
@@ -65,6 +68,7 @@ public final class LaunchArguments {
         this.playerName = playerName;
         this.playerUuid = playerUuid;
         this.disableMultiplayer = disableMultiplayer;
+        this.gameJava = gameJava;
         this.gameArgs = Collections.unmodifiableList(gameArgs);
     }
 
@@ -85,6 +89,7 @@ public final class LaunchArguments {
         String playerName = null;
         String playerUuid = null;
         boolean disableMultiplayer = false;
+        String gameJava = null;
         List<String> gameArgs = new ArrayList<>();
 
         for (int i = 0; i < args.length; i++) {
@@ -108,6 +113,8 @@ public final class LaunchArguments {
                     playerName = value; i++; break;
                 case "--uuid":
                     playerUuid = value; i++; break;
+                case "--game-java":
+                    gameJava = value; i++; break;
                 case "--disable-multiplayer":
                     disableMultiplayer = true; break;
                 default:
@@ -133,6 +140,7 @@ public final class LaunchArguments {
                 playerName == null ? "" : playerName,
                 playerUuid == null ? "" : playerUuid,
                 disableMultiplayer,
+                gameJava == null ? "" : gameJava,
                 gameArgs);
     }
 
