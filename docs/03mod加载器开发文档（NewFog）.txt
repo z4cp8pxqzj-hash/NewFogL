@@ -74,14 +74,17 @@ newfog-loader.jar			Java 21		扫描/预检/部署/沙盒规划
 
 newfog-loader/
 │
-├── build.gradle.kts
-├── settings.gradle.kts
+├── build/                              # 编译产物（不提交）
+│   └── classes/                        # javac 输出 + newfog-loader.jar
 │
 └── src/
 	├── main/
 	│	├── java/
 	│	│	└── com/newfogl/loader/
 	│	│		├── Main.java
+	│	│		│
+	│	│		├── bootstrap/                  # 游戏进程内引导
+	│	│		│	└── GameBootstrap.java
 	│	│		│
 	│	│		├── model/                       # 数据模型
 	│	│		│	├── ModDescriptor.java
@@ -125,15 +128,37 @@ newfog-loader/
 	│	│		├── sandbox/                     # 沙盒规划
 	│	│		│	├── SandboxPlanner.java
 	│	│		│	├── NewFogSandboxClassLoader.java
-	│	│		└── SharedLibraryResolver.java
-		│	│		│
-		│	│		├── launcher/                    # 启动脚本与游戏进程
-		│	│		│	├── LaunchPlanWriter.java
-		│	│		│	├── ScriptGenerator.java
-		│	│		│	├── JvmArgsBuilder.java
-		│	│		│	├── GameProcessLauncher.java
-		│	│		│	└── GameOptionsInitializer.java
-		│	│		│
+	│	│		│	└── SharedLibraryResolver.java
+	│	│		│
+	│	│		├── launcher/                    # 启动阶段与游戏进程
+	│	│		│	├── LaunchArguments.java
+	│	│		│	├── LoaderPaths.java
+	│	│		│	├── LoaderContext.java
+	│	│		│	├── LoaderPipeline.java
+	│	│		│	├── StateReporter.java
+	│	│		│	├── ScanStage.java
+	│	│		│	├── PreflightStage.java
+	│	│		│	├── ResolveStage.java
+	│	│		│	├── DeployStage.java
+	│	│		│	├── LaunchStage.java
+	│	│		│	├── LaunchPlanWriter.java
+	│	│		│	├── ScriptGenerator.java
+	│	│		│	├── JvmArgsBuilder.java
+	│	│		│	├── GameOptionsInitializer.java
+	│	│		│	└── GameProcessLauncher.java
+	│	│		│
+	│	│		├── forge/                       # Forge 安装器（旧版单文件）
+	│	│		│	└── ForgeInstaller.java
+	│	│		│
+	│	│		├── installer/                   # 三大加载器安装器（离线安装器）
+	│	│		│	├── LoaderKind.java
+	│	│		│	├── InstallerCatalog.java
+	│	│		│	├── InstallResult.java
+	│	│		│	├── LoaderInstallService.java
+	│	│		│	└── InstallerCli.java
+	│	│		│
+	│	│		├── skin/                        # 皮肤相关（空目录，预留）
+	│	│		│
 	│	│		└── log/                         # 日志
 	│	│			├── NewFogLogger.java
 	│	│			├── LogLevel.java
@@ -141,45 +166,35 @@ newfog-loader/
 	│	│			└── LogRotator.java
 	│	│
 	│	└── resources/
-	│		└── templates/
-	│			└── start-script.bat.template
+	│		└── templates/                   # .bat 脚本模板（空目录，预留）
 	│
 	└── test/
 		└── java/
 			└── com/newfogl/loader/
-				├── scanner/
-				├── preflight/
-				├── resolver/
-				└── deploy/
+				├── scanner/                  # （空目录，预留）
+				├── preflight/                # （空目录，预留）
+				├── resolver/                 # （空目录，预留）
+				└── deploy/                   # （空目录，预留）
 
 
 ================================================================================
-第四部分  build.gradle.kts 关键配置
-================================================================================
+第四部分  编译方式（build.bat + javac）
 
-java {
-	toolchain {
-		languageVersion.set(JavaLanguageVersion.of(21))
-	}
-	sourceCompatibility = JavaVersion.VERSION_21
-	targetCompatibility = JavaVersion.VERSION_21
-}
+	加载器不使用 Gradle，根目录 build.bat 直接调用 javac 编译全部源文件：
 
-dependencies {
-	implementation("com.electronwill.night-config:toml:3.6.7")
-	implementation("com.google.code.gson:gson:2.10.1")
-	implementation("org.ow2.asm:asm:9.6")
-	implementation("org.ow2.asm:asm-tree:9.6")
-	implementation("org.ow2.asm:asm-commons:9.6")
-}
+	"%JAVA_HOME%\bin\javac.exe" -encoding UTF-8 -d newfog-loader\build\classes ^
+		<54 个 .java 源文件>
 
+	说明：
 
-说明：
-
-	· 加载器用 Java 21 编译，字节码目标 21
-	· 不需要兼容 17
-	· 加载器运行在 jre-21 上
-	· 游戏进程由加载器用 jre-17 拉起
+		· 加载器用 JDK 21 编译，但必须加 --release 17，输出 17 字节码
+		  （jar 同时进入游戏进程的 JRE 17 classpath；目标 21 会让
+		  GameBootstrap 报 UnsupportedClassVersionError，游戏无法启动）
+		· 不依赖任何第三方库，只用 JDK 标准库（zip / 反射 / 正则）
+		· 加载器自身运行在 jre-21 上
+		· 游戏进程由加载器用 jre-17 拉起
+		· 打包由 textNewFogL-jar.bat 调用 jar.exe 完成，产物复制到
+		  newfogl-launcher\build\Release\NewFogL\core\newfog-loader.jar
 
 
 ================================================================================
@@ -524,13 +539,26 @@ descriptor			ModDescriptor		关联的描述符
 
 触发条件：
 
-	Forge 模组依赖 Fabric API，或反之
+	Forge 模组依赖 Fabric API，或反之；
+	以及任意加载器的硬依赖，其本地 jar 属于另一个加载器
 
 检测逻辑：
 
 	· loaderType == FORGE 且依赖列表含 fabric-api → 拦截
 	· loaderType == FABRIC 且依赖列表含 forge / neoforge → 拦截
 	· 依赖列表含 sinytra_connector / forgified-fabric-api → 拦截
+	· 按 modId 查本地模组列表：
+		- 依赖目标存在、且所属加载器与当前模组不同 → 拦截
+		- 同名 modId 只要有一个同加载器版本 → 放行（跨加载器重复由红线5处理）
+		- 依赖已由 jar-in-jar（bundledModIds）提供 → 放行
+		- 目标加载器归属 UNKNOWN → 放行，交给红线3判定
+	· 以上规则只对硬依赖拦截；软依赖跨加载器仅输出 WARN，不中止
+
+日志示例（归属规则）：
+
+	[ERROR] [PreFlight] CrossLoader: 模组 create-forge-1.0.jar 是 Forge 加载器 模组，
+	        但前置 sodium 是 Fabric 加载器 模组，无法跨加载器加载
+	[ERROR] [PreFlight] 涉及模组: create-forge-1.0.jar, sodium-fabric-0.5.8.jar
 
 弹窗标题：检测到违禁的跨加载器兼容层
 
@@ -1122,6 +1150,88 @@ SandboxPlan 结构：
 
 
 ================================================================================
+第十一部分  三大加载器安装器（离线安装器）
+================================================================================
+
+11.1  支持范围
+
+	游戏版本固定 1.20.1，安装器版本随项目固定：
+
+	加载器		版本				安装器文件
+	--------	-----------------	------------------------------------------
+	Forge		47.4.28				forge-1.20.1-47.4.28-installer.jar
+	NeoForge	47.1.106			neoforge-1.20.1-47.1.106-installer.jar
+	Fabric		loader 0.20.1		fabric-installer-1.1.2.jar
+
+	安装器默认存放目录：{mcDir}\NewFogL\installers\
+
+	三者目标游戏版本都是 1.20.1：
+		· Forge / NeoForge 安装器本身绑定 1.20.1（内置 version.json 的
+		  inheritsFrom 均为 1.20.1）
+		· Fabric 安装器不绑定 MC 版本，由命令行 -mcversion 1.20.1 固定，
+		  加载器版本固定 0.20.1
+
+11.2  下载地址与校验值
+
+	Forge
+		官方	https://maven.minecraftforge.net/net/minecraftforge/forge/
+			1.20.1-47.4.28/forge-1.20.1-47.4.28-installer.jar
+		镜像	https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/
+			1.20.1-47.4.28/forge-1.20.1-47.4.28-installer.jar
+		SHA-1	585dd6071897becaed3b09bff4c3d9559e0cbc75
+
+	NeoForge（1.20.1 使用 net.neoforged:forge 制品）
+		官方	https://maven.neoforged.net/releases/net/neoforged/forge/
+			1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar
+		镜像	https://bmclapi2.bangbang93.com/maven/net/neoforged/forge/
+			1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar
+		SHA-1	0c00955fbd7aa6cc5f4c2ba005038be79b298605
+
+	Fabric
+		官方	https://maven.fabricmc.net/net/fabricmc/fabric-installer/
+			1.1.2/fabric-installer-1.1.2.jar
+		SHA-1	74685b5a0178c4dabd4be741a276d35c59b5ec96
+
+	说明：
+		· SHA-1 用于执行前校验本地安装器，防止文件残缺或被替换
+		· NeoForge 官方 Maven 在部分网络下返回 502，可改用 BMCLAPI 镜像
+
+11.3  执行方式
+
+	Forge / NeoForge：
+		java -jar <安装器> --installClient <mcDir>
+
+	Fabric：
+		java -jar <安装器> client -dir <mcDir>
+			-mcversion 1.20.1 -loader 0.20.1 -noprofile
+
+	要求：
+		· 执行安装器的 Java 必须是完整 JDK（含 java.desktop）
+		  精简内置 JRE 启动安装器会报 NoClassDefFoundError: java/awt/Component
+		· 安装器退出码为 0 后，在 versions 目录定位新生成的版本 json
+		· 成功后写标记：{mcDir}\NewFogL\installers\<kind>-<version>.done
+
+11.4  命令行用法
+
+	java -cp newfog-loader.jar com.newfogl.loader.installer.InstallerCli ^
+		<forge|neoforge|fabric> <java.exe> <mcDir> [installerDir]
+
+	· installerDir 省略时使用 {mcDir}\NewFogL\installers
+	· 退出码：0 成功，1 参数错误，2 安装失败
+	· 日志写入 {mcDir}\NewFogL\logs\installer.log
+
+11.5  当前边界
+
+	· "离线"指安装器 jar 随包分发，无需运行时再去官网找安装器；
+	  安装器执行时仍可能联网补全 libraries
+	· 安装完成后的启动路径接管（读取版本 json、拼接 classpath、设置主类）
+	  尚未接入加载器主流程，属于下一阶段
+	· NeoForge 1.20.1 生成版本目录名是 1.20.1-forge-47.1.106（沿用 Forge 命名），
+	  与 Forge 的 1.20.1-forge-47.4.28 同形，代码按版本号（47.1.106 / 47.4.28）
+	  区分，避免互相认错
+
+
+================================================================================
 第十二部分  启动脚本生成与游戏拉起
 ================================================================================
 
@@ -1214,6 +1324,9 @@ SandboxPlan 结构：
 
 流程：
 
+	0. 定位游戏核心（不能写死版本目录名）：
+		· 优先 versions\{实例名}\1.20.1.jar 与 1.20.1.json（启动器实际落点）
+		· 缺失时回退标准布局 versions\1.20.1\1.20.1.jar
 	1. 读取 instance.json 的 javaPath
 		· javaPath 指向 runtime\jre-17\bin\java.exe
 	2. 构造 ProcessBuilder：
@@ -1221,7 +1334,10 @@ SandboxPlan 结构：
 		· 参数：从 JvmArgsBuilder 获取的完整参数
 		· 工作目录：versions\{实例名}\
 	3. 重定向 stdout/stderr
-	4. 启动进程
+	4. 启动进程（直接用参数列表，禁止使用 @参数文件）
+		· Java 17 的 @file 按系统编码解析（中文 Windows 为 GBK），
+		  若文件按 UTF-8 写入，路径里的中文会乱码，导致找不到 GameBootstrap
+		· launch-args.txt 仅作为排查记录，不参与启动
 	5. 等待进程退出
 	6. 读取退出码
 	7. 将退出码返回给 C++ 启动器
@@ -1386,7 +1502,7 @@ SandboxPlan 结构：
 
 	1. 第 1 步必须按 02 号接口文档 2.2 解析具名参数：
 	   --instance / --mods-dir / --cache-dir / --versions-dir / --config /
-	   --log-file / --player-name / --uuid / --disable-multiplayer。
+	   --log-file / --player-name / --uuid / --game-java / --disable-multiplayer。
 	2. 无法识别的参数不报错，统一视为"游戏参数"，原样追加给游戏进程。
 	3. 必填参数缺失或路径为空时，输出 ERROR 日志并以退出码 6 结束。
 	4. 禁止写死 test-mc、newfog-loader/build 等固定路径；所有路径按
@@ -1395,11 +1511,15 @@ SandboxPlan 结构：
 	   02 号接口文档 4.4 / 4.5 一致；失败时输出 [STATE] ABORT <原因>。
 	6. 日志统一通过 NewFogLogger 输出，它会同时写文件并打印到 stdout，
 	   stdout 编码固定 UTF-8。
+	7. 游戏本体 Java 取值顺序：--game-java → instance.json 的 javaPath
+	   → 路径规则默认值；加载器自身固定跑 jre-21。
+	8. GameBootstrap 捕获到缺类异常时必须先输出
+	   "[NEWFOG_ENV] MISSING_MODULE <类名>: <消息>"，再原样抛出，
+	   供启动器捕获后引导用户安装完整 JDK。
 
-	当前实现状态（待办）：
-		· Main 仍是测试入口：只读 args[0]，路径写死，未输出任何 [STATE] 行。
-		· 阶段顺序与本文档一致，但注释里的阶段编号与文档编号错位，重写时一并纠正。
-		· 模组尚未真正进入游戏 classpath，沙盒类加载器也未被使用（见第四部分）。
+	当前实现状态：
+		· Main 已由测试入口改为正式入口，按 02 号接口文档解析具名参数。
+		· 阶段顺序与本文档一致，[STATE] 由 StateReporter 统一输出。
 
 
 --------------------------------------------------------------------------------

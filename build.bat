@@ -7,73 +7,20 @@ echo   NewFogL 编译
 echo ========================================
 echo.
 
-REM 自动查找 JDK
-set "JAVA_HOME="
-
-REM 先检查环境变量
-if defined JAVA_HOME (
-    if exist "%JAVA_HOME%\bin\javac.exe" goto :found
+REM 只看 JAVA_HOME，不枚举任何安装目录
+if not defined JAVA_HOME (
+    echo [错误] 未设置 JAVA_HOME。
+    echo 请把 JAVA_HOME 指向 JDK 21 安装目录后重试。
+    pause
+    exit /b 1
 )
-REM 只搜 JDK 21，不搜其他版本
-set "JAVA_HOME="
-
-REM Eclipse Adoptium 的 JDK 21
-for /d %%i in ("C:\Program Files\Eclipse Adoptium\jdk-21*") do (
-    if exist "%%i\bin\javac.exe" (
-        set "JAVA_HOME=%%i"
-        goto :found
-    )
+if not exist "%JAVA_HOME%\bin\javac.exe" (
+    echo [错误] JAVA_HOME 下找不到 javac.exe
+    echo 当前 JAVA_HOME: %JAVA_HOME%
+    pause
+    exit /b 1
 )
 
-REM Oracle / OpenJDK 官方安装路径
-for /d %%i in ("C:\Program Files\Java\jdk-21*") do (
-    if exist "%%i\bin\javac.exe" (
-        set "JAVA_HOME=%%i"
-        goto :found
-    )
-)
-
-REM Microsoft JDK 21
-for /d %%i in ("C:\Program Files\Microsoft\jdk-21*") do (
-    if exist "%%i\bin\javac.exe" (
-        set "JAVA_HOME=%%i"
-        goto :found
-    )
-)
-
-REM Zulu JDK 21
-for /d %%i in ("C:\Program Files\Zulu\zulu-21*") do (
-    if exist "%%i\bin\javac.exe" (
-        set "JAVA_HOME=%%i"
-        goto :found
-    )
-)
-
-REM Amazon Corretto 21
-for /d %%i in ("C:\Program Files\Amazon Corretto\jdk21*") do (
-    if exist "%%i\bin\javac.exe" (
-        set "JAVA_HOME=%%i"
-        goto :found
-    )
-)
-
-echo [错误] 找不到 JDK 21
-echo.
-echo 请检查：
-echo 1. 是否安装了 JDK 21（不是 JDK 17）
-echo 2. 安装路径是否在以下目录之一：
-echo    - C:\Program Files\Eclipse Adoptium\jdk-21*
-echo    - C:\Program Files\Java\jdk-21*
-echo    - C:\Program Files\Microsoft\jdk-21*
-echo    - C:\Program Files\Zulu\zulu-21*
-echo    - C:\Program Files\Amazon Corretto\jdk21*
-echo.
-echo 下载地址: https://adoptium.net/temurin/releases/?version=21
-echo.
-pause
-exit /b 1
-
-:found
 echo [信息] 使用 JDK: %JAVA_HOME%
 echo.
 
@@ -99,7 +46,9 @@ if not exist "%TEMP%\newfogl-sources.txt" (
     exit /b 1
 )
 
-"%JAVA_HOME%\bin\javac.exe" -encoding UTF-8 -d "%OUT_DIR%" @"%TEMP%\newfogl-sources.txt"
+REM 加载器 jar 会同时进入游戏进程（JRE 17）的 classpath，
+REM 因此必须用 --release 17 编译，否则 GameBootstrap 在 JRE 17 下会报 UnsupportedClassVersionError
+"%JAVA_HOME%\bin\javac.exe" --release 17 -encoding UTF-8 -d "%OUT_DIR%" @"%TEMP%\newfogl-sources.txt"
 
 if errorlevel 1 (
     echo.

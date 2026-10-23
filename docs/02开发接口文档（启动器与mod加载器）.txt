@@ -59,6 +59,8 @@ New Fog 加载器 ↔ NewFogL 启动器 通讯接口文档
 --log-file		是		路径	日志输出文件路径
 --player-name	否		字符串	正版玩家名；缺省时按离线身份处理
 --uuid			否		字符串	玩家 UUID（32 位、无横线）；缺省由加载器按离线规则生成
+--game-java		否		路径	游戏本体所用的 java.exe；缺省依次回退 instance.json 的
+							javaPath、路径规则里的默认 jre-17
 --disable-multiplayer	否	标志	启动器要求关闭多人游戏；加载器需据此拦截多人相关入口
 
 	其余无法识别的参数一律视为"游戏参数"，由加载器原样传给游戏，
@@ -66,10 +68,10 @@ New Fog 加载器 ↔ NewFogL 启动器 通讯接口文档
 
 
 		说明（当前版本实现情况）：
-		- 上表为协议约定；当前加载器 Main 仅读取第 1 个位置参数作为 mods 目录，
-		  尚未解析上述任何具名参数（当前版本未实现）。
-		- 启动器侧 ProcessLauncher 已按本表拼接并传入全部具名参数，
-		  并额外追加"游戏参数"。
+		- LaunchArguments 已解析上表全部具名参数，Main 通过 LoaderPaths 推导路径。
+		- 启动器侧 ProcessLauncher 按本表拼接命令行，并额外追加"游戏参数"。
+		- --game-java 由启动器按 java.gameJavaPath → java.jre17Path → 内置 jre-17
+		  的顺序解析后传入，加载器只做"谁最后生效"的判断。
 
 
 --------------------------------------------------------------------------------
@@ -83,7 +85,8 @@ New Fog 加载器 ↔ NewFogL 启动器 通讯接口文档
 	.minecraft 根	= --versions-dir 的父目录的父目录
 	assets			= {.minecraft}\assets
 	libraries		= {.minecraft}\libraries
-	游戏 Java		= {.minecraft}\runtime\jre-17\bin\java.exe
+	游戏 Java		= --game-java；缺省 {.minecraft}\runtime\jre-17\bin\java.exe
+	加载器 Java		= {.minecraft}\runtime\jre-21\bin\java.exe
 	启动脚本目录	= {.minecraft}\NewFogL\scripts
 	缓存与部署区	= --cache-dir
 	日志文件		= --log-file
@@ -91,8 +94,8 @@ New Fog 加载器 ↔ NewFogL 启动器 通讯接口文档
 	说明：
 		· 启动脚本内部的路径使用"相对于脚本自身"的相对路径（与 ScriptGenerator 的
 		  rel() 一致），换机器或换盘符后脚本仍然可用。
-		· 当前 Main 仍使用 test-mc、newfog-loader/build 等固定路径，属于待重写的
-		  测试入口，不符合本节规则。
+		· 加载器自身固定跑 jre-21；它拉起的游戏进程用 --game-java，二者互不替代。
+		· 用户换成完整 JDK 时只需改配置 java.gameJavaPath，不改代码。
 
 
 --------------------------------------------------------------------------------
@@ -105,7 +108,8 @@ New Fog 加载器 ↔ NewFogL 启动器 通讯接口文档
 		--cache-dir "D:\MC\NewFogL\cache\工业时代" ^
 		--versions-dir "D:\MC\versions\工业时代" ^
 		--config "D:\MC\versions\工业时代\instance.json" ^
-		--log-file "D:\MC\NewFogL\logs\工业时代\runtime.log"
+		--log-file "D:\MC\NewFogL\logs\工业时代\runtime.log" ^
+		--game-java "D:\MC\runtime\jre-17\bin\java.exe"
 
 
 --------------------------------------------------------------------------------

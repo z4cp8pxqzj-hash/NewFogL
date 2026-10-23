@@ -1,30 +1,36 @@
-resources\
-├── launcher\              启动器运行所需
-│   ├── icons\             图标
-│   ├── lang\              语言文件
-│   └── ui-framework\      UI 框架 DLL
+resources\                  内嵌资源源文件（启动器构建时按需嵌入 exe）
+├── runtime\                运行环境（当前唯一有产物的目录）
+│   ├── jre-17.zip          精简 JRE 17（游戏本体用，CMake 嵌入）
+│   └── jre-21.zip          精简 JRE 21（加载器用，CMake 嵌入）
 │
-├── runtime\               Java 运行时
-│   ├── jre-17\
-│   └── jre-21\
+├── launcher\               启动器运行所需（空目录，待补）
+│   ├── icons\              图标
+│   ├── lang\               语言文件
+│   └── ui-framework\       UI 框架 DLL
 │
-├── minecraft\             MC 核心
-│   └── 1.20.1\
-│       ├── 1.20.1.jar
-│       └── 1.20.1.json
+├── minecraft\              MC 核心（空目录，待补）
+│   └── 1.20.1\             1.20.1.jar / 1.20.1.json
 │
-├── loaders\               三大加载器
+├── loaders\                三大加载器（空目录，待补）
 │   ├── forge\
 │   ├── neoforge\
 │   └── fabric\
 │
-├── mods\                  内嵌模组
+├── mods\                   内嵌模组（空目录，待补）
 │   └── fabric-api-0.92.12+1.20.1.jar
 │
-├── core\                  Java 加载器
+├── core\                   Java 加载器（空目录，待补）
 │   └── newfog-loader.jar
 │
-└── config\                默认配置模板
-    ├── NewFogL-config.json
-    ├── instance-template.json
-    └── pack-manifest-template.json
+├── config\                 默认配置模板（空目录，待补）
+│   ├── NewFogL-config.json
+│   ├── instance-template.json
+│   └── pack-manifest-template.json
+│
+└── 目录说明.txt            本文件
+
+说明：
+	· 除 runtime\ 外，其余子目录目前只是占位，尚未放入文件。
+	· 启动器另有自己的资源目录 newfogl-launcher\resources\，
+	  实际被 CMake 嵌入的是其中的 runtime\jre-17.zip 与 jre-21.zip。
+	· 根目录 jre\ 是这两个压缩包的备份，不参与构建。

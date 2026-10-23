@@ -6,60 +6,76 @@ NewFogL\
 ├── .gitattributes           Git 属性配置
 ├── LICENSE                  开源许可证（AGPL-3.0）
 ├── README.md                项目说明
-├── Qt   ui库
+├── THIRD-PARTY-NOTICES.md   第三方库许可声明
+├── Qt\                      Qt6 静态构建（不提交）
+│
 ├── docs\                    设计文档
-│   ├── 00 项目介绍.txt
-│   ├── 01 架构文档.txt
-│   ├── 02 开发接口文档.txt
-│   ├── 03 mod加载器开发文档.txt
-│   ├── 04 启动器开发文档.txt
-│   ├── 05 代码注释原则.txt
-│   ├── 06 命名规范.txt
-│   ├── 07 错误处理规范.txt
-│   ├── 08 配置文件速查.txt
-│   ├── 09 模块依赖图.txt
-│   └── 10 AI投喂模板.txt
+│   ├── 01架构文档.txt
+│   ├── 02开发接口文档（启动器与mod加载器）.txt
+│   ├── 03mod加载器开发文档（NewFog）.txt
+│   ├── 04启动器开发文档（NewFogL）.txt
+│   ├── 05补充文档-0（命名规范）（严格遵守）.txt
+│   ├── 06补充文档-1（代码注释原则）（严格遵守）.txt
+│   ├── 07补充文档-2（错误处理规范）.txt
+│   ├── 08补充文档-3（配置文件速查）.txt
+│   ├── 09补充文档-4（模块依赖图）.txt
+│   └── 10项目介绍（对小白或刚接手准备改进的开源工作者）.txt
 │
 ├── newfog-loader\           Java 加载器（核心引擎）
-│   ├── src\main\java\       源码
-│   │   └── com\newfogl\loader\
-│   │       ├── Main.java
-│   │       ├── model\       数据模型
-│   │       ├── log\         日志
-│   │       ├── scanner\     扫描器
-│   │       ├── preflight\   静态预检
-│   │       ├── resolver\    依赖解析
-│   │       ├── deploy\      部署
-│   │       ├── sandbox\     沙盒规划
-│   │       └── launcher\    启动脚本与游戏进程
-│   └── build\               编译产物（不提交）
+│   ├── src\main\java\com\newfogl\loader\
+│   │   ├── Main.java        程序入口
+│   │   ├── bootstrap\       游戏进程内引导（GameBootstrap）
+│   │   ├── model\           数据模型
+│   │   ├── log\             日志
+│   │   ├── scanner\         扫描器
+│   │   ├── preflight\       静态预检
+│   │   ├── resolver\        依赖解析
+│   │   ├── deploy\          部署
+│   │   ├── sandbox\         沙盒
+│   │   ├── launcher\        启动阶段与游戏进程
+│   │   ├── forge\           Forge 安装器
+│   │   └── skin\            皮肤相关（空目录，预留）
+│   ├── src\main\resources\templates\   .bat 脚本模板（空目录，预留）
+│   ├── src\test\java\       单元测试（空目录，预留）
+│   ├── build\               编译产物（不提交）
+│   └── 目录说明.txt
 │
 ├── newfogl-launcher\        C++ 启动器（外壳）
 │   ├── CMakeLists.txt       CMake 配置
 │   ├── src\                 源码
 │   │   ├── main.cpp
-│   │   ├── core\            核心（常量、日志、配置、路径）
+│   │   ├── main-cmd.cpp     命令行/自检入口（未纳入编译）
+│   │   ├── core\            核心（常量、日志、配置、路径、运行时释放、SHA1）
+│   │   ├── auth\            正版登录与令牌
+│   │   ├── net\             HTTP 与文件下载
 │   │   ├── fs\              文件操作
 │   │   ├── process\         进程管理
 │   │   ├── ipc\             通信
 │   │   ├── guardian\        守护
-│   │   ├── resource\        内嵌资源释放
+│   │   ├── resource\        资源下载与校验
 │   │   ├── instance\        实例管理
-│   │   ├── pack\            导出/导入
-│   │   └── ui\              界面（待实现）
-│   └── build\               编译产物（不提交）
+│   │   ├── pack\            整合包导出/导入
+│   │   ├── app\             启动流程编排
+│   │   └── ui\              界面
+│   ├── resources\runtime\   内嵌 JRE 压缩包（jre-17.zip / jre-21.zip）
+│   ├── third_party\nlohmann-json\include\nlohmann\json.hpp
+│   ├── build\               编译产物（不提交）
+│   └── 目录说明.txt
 │
-├── resources\               内嵌资源（打包进 exe）
+├── resources\               内嵌资源源文件（目录已建，文件待补）
 │
-├── third_party\             第三方库
+├── jre\                     JRE 压缩包备份（jre-17.zip / jre-21.zip）
 │
-├── tests\                   测试代码
+├── third_party\             第三方库（预留，当前为空）
+│
+├── tests\                   测试代码（预留，当前为空）
 │
 ├── test-mc\                 测试用 MC 环境（不提交）
 │   ├── versions\            MC 核心
 │   ├── libraries\           依赖库
 │   ├── assets\              游戏资源
-│   └── runtime\             JRE 17
+│   ├── runtime\             JRE
+│   └── NewFogL\             测试用启动器数据
 │
 ├── test-mods\               测试用 mod（不提交）
 │
@@ -67,4 +83,5 @@ NewFogL\
 ├── test.bat                 Java 加载器编译 + 运行
 ├── buildNewFogL.bat         C++ 启动器编译
 ├── testNewFogL.bat          C++ 启动器编译 + 运行
-└── 目录说明.txt             本文件 
+├── textNewFogL-jar.bat      Java 加载器编译 + 打包到发布目录
+└── 目录说明.txt             本文件

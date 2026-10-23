@@ -67,7 +67,11 @@ NewFogL 补充文档 3 —— 配置文件速查
 		"java": {
 			"jre17Path": "runtime\\jre-17\\bin\\java.exe",
 			"jre21Path": "runtime\\jre-21\\bin\\java.exe",
+			"gameJavaPath": "",
 			"defaultVersion": 17
+		},
+		"runtime": {
+			"autoRepairOnStartup": true
 		},
 		"ui": {
 			"language": "zh-CN",
@@ -87,7 +91,7 @@ NewFogL 补充文档 3 —— 配置文件速查
 			]
 		},
 		"launch": {
-			"launcherVisibility": "游戏启动后隐藏，游戏退出后重新打开",
+			"launcherVisibility": "始终显示启动器",
 			"processPriority": "高（优先保证游戏运行，游戏性能更佳，但可能造成其他程序卡顿）",
 			"windowSize": "全屏"
 		},
@@ -138,7 +142,9 @@ NewFogL 补充文档 3 —— 配置文件速查
 	offline.uuid				string		否		离线 UUID，首次生成后固定
 	java.jre17Path				string		是		jre-17 可执行文件路径
 	java.jre21Path				string		是		jre-21 可执行文件路径
+	java.gameJavaPath			string		是		游戏本体用 JDK；为空时回退 jre17Path
 	java.defaultVersion			int			是		默认 Java 版本
+	runtime.autoRepairOnStartup	bool		是		启动时是否校验并自动补全内置 JRE 与加载器 jar
 	ui.language					string		是		语言（固定 zh-CN）
 	ui.theme					string		是		主题（dark / light）
 	ui.windowWidth				int			是		窗口宽度

@@ -121,18 +121,23 @@ NewFogL.exe（二进制文件）
 │
 ├── [PE头]
 ├── [代码段]（Qt6 Widgets GUI，源码清单见 newfogl-launcher\CMakeLists.txt 的 SOURCES）
-│   ├── core/                             # Constants / Logger / Config / PathResolver
+│   ├── core/                             # Constants / Logger / Config / PathResolver / RuntimeDeployer / Sha1
+│   ├── auth/                             # TokenCrypto / AuthService / MicrosoftAuth / AvatarLoader
+│   ├── net/                              # HttpClient / FileDownloader
 │   ├── fs/                               # FileUtil / HardLink / FileLock / Junction
 │   ├── process/                          # ProcessLauncher / ProcessMonitor / ProcessKiller / ProcessScanner
 │   ├── ipc/                              # StateParser / LogForwarder / RulesParser
 │   ├── guardian/                         # CrashDetector / CrashAnalyzer（无 CrashDialog）
-│   ├── resource/                         # VersionChecker / ResourceExtractor
+│   ├── resource/                         # VersionChecker / ResourceExtractor / GameDownloader / ModJarReader
 │   ├── instance/                         # InstanceConfig / InstanceManager / JunctionSync
-│   ├── pack/                             # PackManifest / ManifestValidator / PackExporter / PackImporter
+│   ├── pack/                             # PackManifest / PendingMod / ManifestValidator / PackExporter / PackImporter
 │   ├── app/                              # LaunchFlow（启动流程编排层）
-│   └── ui/                               # FramelessWindow / MainWindow / Sidebar / LogPanel / VersionSelectPage
-│                                         # InstanceSettingsPage / NFButton / NFListWidget / NFSwitch / NFDialog
-│                                         # 另存有 ui/InstanceSelectPage、src/main-cmd.cpp，未纳入编译
+│   └── ui/                               # NFTheme / FramelessWindow / MainWindow / Sidebar / LogPanel
+│                                         # VersionSelectPage / InstanceSettingsPage / ModManagePage
+│                                         # ExportPage / SettingsPage / DisclaimerDialog / DisclaimerPanel
+│                                         # LoginDialog / NFButton / NFListWidget / NFSwitch / NFDialog
+│                                         # InstanceWidgets.h / MemoryGuard.h
+│                                         # 另有 src/main-cmd.cpp，未纳入编译
 │
 ├── [资源段]
 │   │

@@ -1,49 +1,99 @@
 newfogl-launcher\
 ├── CMakeLists.txt           CMake 构建配置
+├── resources\
+│   ├── runtime\             内嵌运行环境（qt_add_resources 打包进 exe，首次启动释放）
+│   │   ├── jre-17.zip       精简 JRE 17（游戏本体用）
+│   │   └── jre-21.zip       精简 JRE 21（加载器用）
+│   └── loader\
+│       └── newfog-loader.jar  Java 加载器（嵌入 exe，首次启动释放到 NewFogL\core）
+│
+├── third_party\
+│   └── nlohmann-json\include\nlohmann\json.hpp   JSON 解析（唯一实际接入的第三方库）
+│
+├── build\                   编译产物（不提交）
+│
 └── src\
-    ├── main.cpp             程序入口
+    ├── main.cpp             程序入口（QApplication + MainWindow，启动前释放 JRE）
+    ├── main-cmd.cpp         命令行/自检入口（未纳入编译）
     │
-    ├── core\                核心基础（4 个模块）
-    │   ├── Constants.h       常量定义
-    │   ├── Logger.h/.cpp     日志系统
-    │   ├── Config.h/.cpp     配置读写
-    │   └── PathResolver.h/.cpp  路径推导
+    ├── core\                核心基础（6 个模块）
+    │   ├── Constants.h      常量定义
+    │   ├── Logger.h/.cpp    日志系统
+    │   ├── Config.h/.cpp    配置读写
+    │   ├── PathResolver.h/.cpp  路径推导
+    │   ├── RuntimeDeployer.h/.cpp  内嵌 JRE 首次释放
+    │   └── Sha1.h/.cpp      SHA1 校验
+    │
+    ├── auth\                正版登录（4 个模块）
+    │   ├── TokenCrypto.h/.cpp   令牌 DPAPI 加解密
+    │   ├── AuthService.h/.cpp   登录态管理与持久化
+    │   ├── MicrosoftAuth.h/.cpp 微软 OAuth 流程
+    │   └── AvatarLoader.h/.cpp  皮肤头像加载
+    │
+    ├── net\                 网络（2 个模块）
+    │   ├── HttpClient.h/.cpp     HTTPS 请求
+    │   └── FileDownloader.h/.cpp 文件下载
     │
     ├── fs\                  文件操作（4 个模块）
-    │   ├── FileUtil.h/.cpp   复制、删除
-    │   ├── HardLink.h/.cpp   硬链接
-    │   ├── Junction.h/.cpp   Junction 创建
-    │   └── FileLock.h/.cpp   文件占用检测
+    │   ├── FileUtil.h/.cpp  复制、删除
+    │   ├── HardLink.h/.cpp  硬链接
+    │   ├── Junction.h/.cpp  Junction 创建
+    │   └── FileLock.h/.cpp  文件占用检测
     │
     ├── process\             进程管理（4 个模块）
-    │   ├── ProcessLauncher.h/.cpp  拉起进程
+    │   ├── ProcessLauncher.h/.cpp  拉起进程（含 launchLoader）
     │   ├── ProcessMonitor.h/.cpp   监控退出
     │   ├── ProcessKiller.h/.cpp    强制终止
     │   └── ProcessScanner.h/.cpp   残留进程检测
     │
     ├── ipc\                 通信（3 个模块）
-    │   ├── StdoutReader.h/.cpp     读加载器输出
-    │   ├── StateParser.h/.cpp      解析 [STATE] 行
-    │   └── LogForwarder.h/.cpp     日志转发
+    │   ├── StateParser.h/.cpp    解析 [STATE] 行
+    │   ├── LogForwarder.h/.cpp   日志转发
+    │   └── RulesParser.h/.cpp    解析 newfog-rules.json
     │
-    ├── guardian\            守护（3 个模块）
-    │   ├── CrashDetector.h/.cpp    崩溃检测
-    │   ├── CrashAnalyzer.h/.cpp    崩溃分析
-    │   └── CrashDialog.h/.cpp      崩溃提示框
+    ├── guardian\            守护（2 个模块）
+    │   ├── CrashDetector.h/.cpp  崩溃检测
+    │   └── CrashAnalyzer.h/.cpp  崩溃分析
+    │   （CrashDialog 崩溃提示框：当前版本未实现）
     │
-    ├── resource\            资源释放（2 个模块）
+    ├── resource\            资源（4 个模块）
     │   ├── ResourceExtractor.h/.cpp  解压内嵌资源
-    │   └── VersionChecker.h/.cpp     版本比对
+    │   ├── VersionChecker.h/.cpp     版本比对
+    │   ├── GameDownloader.h/.cpp     游戏文件下载
+    │   └── ModJarReader.h/.cpp       mod 描述读取
     │
     ├── instance\            实例管理（3 个模块）
-    │   ├── InstanceConfig.h         实例配置结构
-    │   ├── InstanceManager.h/.cpp   实例增删改查
-    │   └── JunctionSync.h/.cpp      Junction 同步
+    │   ├── InstanceConfig.h/.cpp     实例配置结构
+    │   ├── InstanceManager.h/.cpp    实例增删改查
+    │   └── JunctionSync.h/.cpp       Junction 同步
     │
-    ├── pack\                导出/导入（4 个模块）
-    │   ├── PackManifest.h           manifest 结构
-    │   ├── ManifestValidator.h/.cpp manifest 校验
-    │   ├── PackExporter.h/.cpp      导出 .nfp
-    │   └── PackImporter.h/.cpp      导入 .nfp
+    ├── pack\                导出/导入（5 个文件）
+    │   ├── PackManifest.h            manifest 结构
+    │   ├── PendingMod.h              占位 mod（.pending）
+    │   ├── ManifestValidator.h/.cpp  manifest 校验
+    │   ├── PackExporter.h/.cpp       导出 .nfp
+    │   └── PackImporter.h/.cpp       导入整合包
     │
-    └── ui\                  UI 层（待定）
+    ├── app\                 启动编排（1 个模块）
+    │   └── LaunchFlow.h/.cpp  串联各层完成一次启动（UI 调用的核心）
+    │
+    └── ui\                  UI 层（Qt6 自绘）
+        ├── NFTheme.h/.cpp            主题与配色
+        ├── FramelessWindow.h/.cpp    无边框窗口基类
+        ├── MainWindow.h/.cpp         主窗口（页面切换 + 启动线程）
+        ├── Sidebar.h/.cpp            左侧边栏
+        ├── LogPanel.h/.cpp           日志面板
+        ├── VersionSelectPage.h/.cpp  版本选择页
+        ├── InstanceSettingsPage.h/.cpp  实例设置页
+        ├── ModManagePage.h/.cpp      模组管理页
+        ├── ExportPage.h/.cpp         导出页
+        ├── SettingsPage.h/.cpp       设置页
+        ├── DisclaimerDialog.h/.cpp   条款对话框
+        ├── DisclaimerPanel.h/.cpp    条款面板
+        ├── LoginDialog.h/.cpp        登录对话框
+        ├── NFButton.h/.cpp           自绘按钮
+        ├── NFListWidget.h/.cpp       自绘列表
+        ├── NFSwitch.h/.cpp           自绘开关
+        ├── NFDialog.h/.cpp           自绘弹窗
+        ├── InstanceWidgets.h         实例卡片等小控件
+        └── MemoryGuard.h             内存不足提醒（头文件）

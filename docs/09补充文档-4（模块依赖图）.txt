@@ -318,6 +318,7 @@ NewFogL 补充文档 4 —— 模块依赖图
 
 	文件：
 		· PackManifest.h
+		· PendingMod.h
 		· ManifestValidator.h / .cpp
 		· PackExporter.h / .cpp
 		· PackImporter.h / .cpp
@@ -346,20 +347,27 @@ NewFogL 补充文档 4 —— 模块依赖图
 	被依赖：main.cpp
 
 	文件：
+		· NFTheme.h / .cpp
 		· FramelessWindow.h / .cpp
 		· MainWindow.h / .cpp
 		· Sidebar.h / .cpp
 		· LogPanel.h / .cpp
 		· VersionSelectPage.h / .cpp
 		· InstanceSettingsPage.h / .cpp
+		· ModManagePage.h / .cpp
+		· ExportPage.h / .cpp
+		· SettingsPage.h / .cpp
+		· DisclaimerDialog.h / .cpp
+		· DisclaimerPanel.h / .cpp
+		· LoginDialog.h / .cpp
 		· NFButton.h / .cpp
 		· NFListWidget.h / .cpp
 		· NFSwitch.h / .cpp
 		· NFDialog.h / .cpp
+		· InstanceWidgets.h
+		· MemoryGuard.h
 
 	说明：
-		· ui/InstanceSelectPage.h / .cpp 存在于源码目录，
-		  但未纳入 CMakeLists.txt，不参与编译
 		· src/main-cmd.cpp 为命令行测试入口，
 		  未纳入 CMakeLists.txt，保留备用
 

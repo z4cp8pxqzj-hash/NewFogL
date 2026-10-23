@@ -4,6 +4,9 @@ newfog-loader\
 │   │   ├── java\com\newfogl\loader\
 │   │   │   ├── Main.java            ← 程序入口
 │   │   │   │
+│   │   │   ├── bootstrap\           游戏进程内引导（1 个类）
+│   │   │   │   └── GameBootstrap.java   建立模组沙盒后进入原版主类
+│   │   │   │
 │   │   │   ├── model\               数据模型（6 个类）
 │   │   │   │   ├── LoaderTag.java
 │   │   │   │   ├── Dependency.java
@@ -26,12 +29,11 @@ newfog-loader\
 │   │   │   │   ├── NeoForgeParser.java
 │   │   │   │   └── ForbiddenCompatChecker.java
 │   │   │   │
-│   │   │   ├── preflight\           静态预检（8 个类）
+│   │   │   ├── preflight\           静态预检（7 个类）
 │   │   │   │   ├── PreFlightChecker.java
 │   │   │   │   ├── MultiVersionChecker.java
 │   │   │   │   ├── CrossLoaderChecker.java
 │   │   │   │   ├── DependencyChecker.java
-│   │   │   │   ├── LoaderMismatchChecker.java
 │   │   │   │   ├── SkinModChecker.java
 │   │   │   │   ├── DuplicateChecker.java
 │   │   │   │   └── FatalArbitrationError.java
@@ -55,11 +57,45 @@ newfog-loader\
 │   │   │   │   ├── NewFogSandboxClassLoader.java
 │   │   │   │   └── SharedLibraryResolver.java
 │   │   │   │
-│   │   │   └── launcher\            启动脚本（3 个类）
-│   │   │       ├── ScriptGenerator.java
-│   │   │       ├── JvmArgsBuilder.java
-│   │   │       └── GameProcessLauncher.java
+│   │   │   ├── launcher\            启动阶段与游戏进程（15 个类）
+│   │   │   │   ├── LaunchArguments.java      命令行参数
+│   │   │   │   ├── LoaderPaths.java          路径推导
+│   │   │   │   ├── LoaderContext.java        阶段上下文
+│   │   │   │   ├── LoaderPipeline.java       十阶段编排
+│   │   │   │   ├── StateReporter.java        [STATE] 输出
+│   │   │   │   ├── ScanStage.java            阶段 1-2
+│   │   │   │   ├── PreflightStage.java       阶段 3
+│   │   │   │   ├── ResolveStage.java         阶段 4-6
+│   │   │   │   ├── DeployStage.java          阶段 7-8
+│   │   │   │   ├── LaunchStage.java          阶段 9-10
+│   │   │   │   ├── LaunchPlanWriter.java     生成 newfog-rules.json
+│   │   │   │   ├── ScriptGenerator.java      生成启动脚本
+│   │   │   │   ├── JvmArgsBuilder.java       JVM 参数
+│   │   │   │   ├── GameOptionsInitializer.java  初始化 options.txt
+│   │   │   │   └── GameProcessLauncher.java  拉起游戏进程
+│   │   │   │
+│   │   │   ├── forge\               Forge 安装器（旧版单文件，1 个类）
+│   │   │   │   └── ForgeInstaller.java
+│   │   │   │
+│   │   │   ├── installer\           三大加载器安装器（5 个类）
+│   │   │   │   ├── LoaderKind.java
+│   │   │   │   ├── InstallerCatalog.java
+│   │   │   │   ├── InstallResult.java
+│   │   │   │   ├── LoaderInstallService.java
+│   │   │   │   └── InstallerCli.java
+│   │   │   │
+│   │   │   └── skin\                皮肤相关（空目录，预留）
 │   │   │
-│   │   └── resources\templates\     .bat 脚本模板
+│   │   └── resources\templates\     .bat 脚本模板（空目录，预留）
 │   │
 │   └── test\java\com\newfogl\loader\  单元测试
+│       ├── deploy\                  （空目录，预留）
+│       ├── preflight\               （空目录，预留）
+│       ├── resolver\                （空目录，预留）
+│       └── scanner\                 （空目录，预留）
+│
+├── build\                   编译产物（不提交）
+│   ├── classes\             编译输出
+│   └── classes\newfog-loader.jar  打包产物（另由 textNewFogL-jar.bat 复制到发布目录）
+│
+└── 目录说明.txt             本文件

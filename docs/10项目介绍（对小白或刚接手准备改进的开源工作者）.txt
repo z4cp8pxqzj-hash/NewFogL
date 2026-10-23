@@ -521,22 +521,24 @@ NewFogL 入门指南
 --------------------------------------------------------------------------------
 
 	已完成：Qt6 Widgets 图形界面（无边框窗口、主窗口、侧边栏、日志面板、
-	版本选择页、实例设置页，以及按钮／列表／开关／对话框等控件）。
+	版本选择页、实例设置页、模组管理页、导出页、设置页，以及按钮／列表／
+	开关／对话框等控件）。
 	启动逻辑集中在 app/LaunchFlow.cpp，入口为 src/main.cpp。
 
 	说明：启动器早期为控制台版本，现已迁移到 Qt GUI。
 	崩溃弹窗（CrashDialog）尚未实现，崩溃仅由 CrashDetector /
 	CrashAnalyzer 记录与分析。
 
-	未纳入编译：ui/InstanceSelectPage、src/main-cmd.cpp（保留备用）。
+	未纳入编译：src/main-cmd.cpp（保留备用）。
 
 
 --------------------------------------------------------------------------------
 9.2  加载器（Java / newfog-loader）
 --------------------------------------------------------------------------------
 
-	newfog-loader 共 42 个 .java 源文件，分 8 个包（另加入口 Main.java）：
+	newfog-loader 共 59 个 .java 源文件，分 12 个包（另加入口 Main.java）：
 
+		bootstrap(1)  GameBootstrap（游戏进程内沙盒引导）
 		model(6)      LoaderTag / Dependency / ModDescriptor /
 		              ModIdentifier / DeployManifest / ArbitrationRules
 		log(4)        NewFogLogger / LogLevel / LogModule / LogRotator
@@ -551,11 +553,18 @@ NewFogL 入门指南
 		              ModDeployer / DeployManifestWriter
 		sandbox(3)    SandboxPlanner / SharedLibraryResolver /
 		              NewFogSandboxClassLoader
-		launcher(5)   LaunchPlanWriter / ScriptGenerator / JvmArgsBuilder /
-		              GameProcessLauncher / GameOptionsInitializer
+		launcher(15)  LaunchArguments / LoaderPaths / LoaderContext / LoaderPipeline /
+		              StateReporter / ScanStage / PreflightStage / ResolveStage /
+		              DeployStage / LaunchStage / LaunchPlanWriter / ScriptGenerator /
+		              JvmArgsBuilder / GameOptionsInitializer / GameProcessLauncher
+		forge(1)      ForgeInstaller
+		installer(5)  LoaderKind / InstallerCatalog / InstallResult /
+		              LoaderInstallService / InstallerCli
+		skin(0)       空目录，预留
 
-	Main.java 实际阶段顺序：扫描 → 短编号 → 静态预检 → 依赖解析 →
-	加载器优先级 → 沙盒规划 → 指纹／缓存校验 → 部署 → 生成脚本 → 拉起进程。
+	Main 实际阶段顺序（LoaderPipeline 编排）：扫描 → 短编号 → 静态预检 →
+	依赖解析 → 加载器优先级 → 沙盒规划 → 指纹／缓存校验 → 部署 →
+	生成脚本 → 拉起进程。
 
 
 --------------------------------------------------------------------------------

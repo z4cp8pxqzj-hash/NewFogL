@@ -1,5 +1,10 @@
-tests\
-├── fs\          文件操作测试
-├── process\     进程管理测试
-├── pack\        导出/导入测试
-└── instance\    实例管理测试
+tests\                       测试代码（预留，未实现）
+├── fs\          文件操作测试（空目录）
+├── process\     进程管理测试（空目录）
+├── pack\        导出/导入测试（空目录）
+└── instance\    实例管理测试（空目录）
+
+说明：
+	· 当前项目没有单元测试框架接入，四个目录都是空占位。
+	· Java 加载器的测试目录在 newfog-loader\src\test\java\，同样为空。
+	· 现有验证依靠根目录的 test.bat（加载器）与 testNewFogL.bat（启动器）。

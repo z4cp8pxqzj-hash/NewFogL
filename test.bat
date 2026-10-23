@@ -27,19 +27,13 @@ if errorlevel 1 (
     goto ASK_INPUT
 )
 
-REM ============ 查找 JDK 21 ============
-set "JAVA_HOME21="
-for /d %%i in ("C:\Program Files\Java\jdk-21*") do (
-    if exist "%%i\bin\java.exe" set "JAVA_HOME21=%%i"
+REM ============ 只看 JAVA_HOME ============
+if not defined JAVA_HOME (
+    echo [错误] 未设置 JAVA_HOME。
+    goto ASK_INPUT
 )
-for /d %%i in ("C:\Program Files\Eclipse Adoptium\jdk-21*") do (
-    if exist "%%i\bin\java.exe" set "JAVA_HOME21=%%i"
-)
-for /d %%i in ("C:\Program Files\Microsoft\jdk-21*") do (
-    if exist "%%i\bin\java.exe" set "JAVA_HOME21=%%i"
-)
-if not defined JAVA_HOME21 (
-    echo [错误] 找不到 JDK 21。
+if not exist "%JAVA_HOME%\bin\java.exe" (
+    echo [错误] JAVA_HOME 下找不到 java.exe: %JAVA_HOME%\bin\java.exe
     goto ASK_INPUT
 )
 
@@ -63,13 +57,13 @@ echo ========================================
 echo   正在运行加载器
 echo ========================================
 echo.
-echo JDK:     %JAVA_HOME21%
+echo JDK:     %JAVA_HOME%
 echo mods:    %MODS_DIR%
 echo 实例目录: %VERSION_DIR%
 echo.
 
 REM 控制台与加载器输出同为 UTF-8，直接运行即可实时显示 [STATE] 与日志
-"%JAVA_HOME21%\bin\java" -Dfile.encoding=UTF-8 -cp "%CLASSES%" com.newfogl.loader.Main ^
+"%JAVA_HOME%\bin\java" -Dfile.encoding=UTF-8 -cp "%CLASSES%" com.newfogl.loader.Main ^
  --instance test ^
  --mods-dir "%MODS_DIR%" ^
  --cache-dir "%CACHE_DIR%" ^

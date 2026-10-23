@@ -1,5 +1,10 @@
-third_party\
-├── imgui\            UI 框架（待定）
-├── nlohmann-json\    JSON 解析
-├── zlib\             压缩
-└── minizip\          zip 读写
+third_party\                第三方库（预留）
+├── imgui\            UI 框架（空目录，未接入）
+├── nlohmann-json\    JSON 解析（空目录，未接入）
+├── zlib\             压缩（空目录，未接入）
+└── minizip\          zip 读写（空目录，未接入）
+
+说明：
+	· 实际使用的 JSON 库在 newfogl-launcher\third_party\nlohmann-json\include\nlohmann\json.hpp，
+	  由 newfogl-launcher\CMakeLists.txt 的 target_include_directories 引入。
+	· 本目录仅保留占位，后续如需统一第三方库位置再迁入。
