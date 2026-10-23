@@ -190,6 +190,7 @@ private:
     QWidget  *actionBar_;   // 操作行容器，固定高度以稳定卡片高度
     QLabel   *enableLabel_; // 「启用」文字，与开关一同显隐
     NFSwitch *enableSwitch_;
+    NFButton *btnOpenPage_; // 「打开下载页」，仅待下载占位项可见
     NFButton *btnDelete_;
 
     QLabel *dragOverlay_; // 拖拽悬停时的整页提示层，平时隐藏

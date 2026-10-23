@@ -29,6 +29,8 @@ public:
         // 获取当前项状态
         bool isSelected = option.state & QStyle::State_Selected;
         bool isHovered = option.state & QStyle::State_MouseOver;
+        // 警示态（如待下载占位）：整行标红，且选中时也保持红色
+        const bool isWarn = index.data(NFListWidget::kRoleWarn).toBool();
 
         // 1. 绘制背景
         QColor bgColor = Qt::transparent;
@@ -44,10 +46,10 @@ public:
             painter->drawRoundedRect(rect, 6, 6);
         }
 
-        // 2. 绘制左侧选中指示条
-        if (isSelected) {
+        // 2. 绘制左侧指示条：警示态常显红条，其余仅在选中时显示主色条
+        if (isSelected || isWarn) {
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(NFTheme::kAccent));
+            painter->setBrush(QColor(isWarn ? NFTheme::kDanger : NFTheme::kAccent));
             QRect indicator(rect.left(), rect.top() + 4, 3, rect.height() - 8);
             painter->drawRoundedRect(indicator, 1.5, 1.5);
         }
@@ -69,17 +71,26 @@ public:
         const QString subText = index.data(NFListWidget::kRoleSubText).toString();
         const int textWidth = qMax(0, rect.width() - textLeft - 10);
 
+        // 主文字颜色：警示红 > 选中主色 > 正文色
+        const QColor mainColor = isWarn
+            ? QColor(NFTheme::kDanger)
+            : (isSelected ? QColor(NFTheme::kAccent) : QColor(NFTheme::kTextPrimary));
+        // 第二行颜色：警示态同样标红，正常态保持灰色
+        const QColor subColor = isWarn
+            ? QColor(NFTheme::kDanger)
+            : QColor(NFTheme::kTextMuted);
+
         if (subText.isEmpty()) {
             // 单行：主文字垂直居中，与原来的表现一致
             QFont font = painter->font();
             font.setPixelSize(14);
             painter->setFont(font);
-            painter->setPen(isSelected ? QColor(NFTheme::kAccent) : QColor(NFTheme::kTextPrimary));
+            painter->setPen(mainColor);
 
             const QRect textRect(rect.left() + textLeft, rect.top(), textWidth, rect.height());
             painter->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, text);
         } else {
-            // 两行：主文字一行，灰色小字按宽度自动换行
+            // 两行：主文字一行，小字按宽度自动换行
             QFont subFont = painter->font();
             subFont.setPixelSize(kSubFontSize);
             const int subHeight = measureSubHeight(subFont, subText, textWidth);
@@ -91,13 +102,13 @@ public:
             QFont mainFont = painter->font();
             mainFont.setPixelSize(14);
             painter->setFont(mainFont);
-            painter->setPen(isSelected ? QColor(NFTheme::kAccent) : QColor(NFTheme::kTextPrimary));
+            painter->setPen(mainColor);
             painter->drawText(QRect(rect.left() + textLeft, top, textWidth, kMainLineHeight),
                               Qt::AlignVCenter | Qt::AlignLeft, text);
 
-            // 第二行：灰色小字，任意处断行（路径里没有空格，按词换行对它无效）
+            // 第二行：小字，任意处断行（路径里没有空格，按词换行对它无效）
             painter->setFont(subFont);
-            painter->setPen(QColor(NFTheme::kTextMuted));
+            painter->setPen(subColor);
             painter->drawText(QRect(rect.left() + textLeft,
                                     top + kMainLineHeight + kLineGap,
                                     textWidth, subHeight),

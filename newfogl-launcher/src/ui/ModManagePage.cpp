@@ -28,6 +28,7 @@
 #include "resource/ModJarReader.h"
 #include "core/PathResolver.h"
 #include "fs/FileUtil.h"
+#include "pack/PendingMod.h"
 
 namespace {
 
@@ -35,11 +36,14 @@ namespace {
 const QLatin1String kDisabledSuffix(".disabled");
 
 // 列表项存放的数据角色
-constexpr int kRoleFilePath = Qt::UserRole;      // 完整文件路径
-constexpr int kRoleDisabled = Qt::UserRole + 1;  // 是否处于禁用态
-constexpr int kRoleModId    = Qt::UserRole + 2;  // modid
-constexpr int kRoleVersion  = Qt::UserRole + 3;  // 版本号
-constexpr int kRoleLoader   = Qt::UserRole + 4;  // 加载器归属
+constexpr int kRoleFilePath    = Qt::UserRole;      // 完整文件路径
+constexpr int kRoleDisabled    = Qt::UserRole + 1;  // 是否处于禁用态
+constexpr int kRoleModId       = Qt::UserRole + 2;  // modid
+constexpr int kRoleVersion     = Qt::UserRole + 3;  // 版本号
+constexpr int kRoleLoader      = Qt::UserRole + 4;  // 加载器归属
+constexpr int kRolePending     = Qt::UserRole + 5;  // 是否为待下载占位项
+constexpr int kRolePendingUrl  = Qt::UserRole + 6;  // 占位项的下载 / 项目页地址
+constexpr int kRolePendingDesc = Qt::UserRole + 7;  // 占位项的详细说明
 
 constexpr int kListIconSize    = 24;  // 列表图标尺寸，需与 NFListWidget 的绘制代理一致
 constexpr int kDetailIconSize  = 56;  // 详情区图标尺寸
@@ -256,6 +260,10 @@ void ModManagePage::setupUi() {
 
     enableLabel_ = new QLabel("启用", actionBar_);
     enableSwitch_ = new NFSwitch(actionBar_);
+    btnOpenPage_ = new NFButton("打开下载页", actionBar_);
+    btnOpenPage_->setStyleType(NFButton::StyleType::Outline);
+    btnOpenPage_->setFixedHeight(32);
+    btnOpenPage_->hide(); // 只有待下载占位项才显示
     btnDelete_ = new NFButton("删除", actionBar_);
     btnDelete_->setStyleType(NFButton::StyleType::Danger);
     btnDelete_->setFixedHeight(32);
@@ -263,6 +271,7 @@ void ModManagePage::setupUi() {
     actionRow->addWidget(enableLabel_);
     actionRow->addWidget(enableSwitch_);
     actionRow->addStretch();
+    actionRow->addWidget(btnOpenPage_);
     actionRow->addWidget(btnDelete_);
 
     textLayout->addWidget(detailName_);
@@ -351,6 +360,9 @@ void ModManagePage::setupUi() {
         int failed = 0;
         int changed = 0;
         for (QListWidgetItem* item : items) {
+            // 占位文件不是 jar，不能被改名成启用状态
+            if (item->data(kRolePending).toBool()) continue;
+
             const QString oldPath = item->data(kRoleFilePath).toString();
             const bool isDisabled = oldPath.endsWith(kDisabledSuffix, Qt::CaseInsensitive);
 
@@ -423,6 +435,22 @@ void ModManagePage::setupUi() {
                          false, this);
             err.exec();
         }
+    });
+
+    // 打开下载页：占位项带着获取地址，点开交给系统浏览器
+    connect(btnOpenPage_, &NFButton::clicked, this, [this]() {
+        const QList<QListWidgetItem*> items = targetItems();
+        if (items.isEmpty()) return;
+
+        const QString url = items.first()->data(kRolePendingUrl).toString();
+        if (url.isEmpty()) {
+            NFDialog dlg("提示",
+                         "这个占位文件没有附带下载地址，请向整合包作者索取。",
+                         false, this);
+            dlg.exec();
+            return;
+        }
+        QDesktopServices::openUrl(QUrl(url));
     });
 }
 
@@ -587,6 +615,10 @@ void ModManagePage::dropEvent(QDropEvent *event) {
         const QString targetPath = dir.absoluteFilePath(targetName);
         if (QFile::copy(sourceInfo.absoluteFilePath(), targetPath)) {
             imported << targetName;
+
+            // 真文件到位后，同名占位项已无意义
+            const QString pendingPath = targetPath + ".pending";
+            if (QFileInfo::exists(pendingPath)) QFile::remove(pendingPath);
         } else {
             failed << sourceInfo.fileName();
         }
@@ -660,6 +692,51 @@ void ModManagePage::reloadMods() {
                                  .arg(meta.version.isEmpty() ? "未知" : meta.version)
                                  .arg(meta.loaderName.isEmpty() ? "未知" : meta.loaderName));
         }
+
+        // 待下载占位项：来自整合包导入，红色显示，不参与加载
+        const QFileInfoList pendingFiles = dir.entryInfoList(
+            QStringList() << "*.pending",
+            QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
+
+        for (const QFileInfo& pendingFile : pendingFiles) {
+            NewFogL::PendingMod::Info info;
+            if (!NewFogL::PendingMod::read(pendingFile.absoluteFilePath().toStdString(), info))
+                continue;
+
+            // 真文件已就位时不再展示（不改磁盘，避免扫描过程产生副作用）
+            const QString realPath =
+                pendingFile.absolutePath() + "/" + QString::fromStdString(info.fileName);
+            if (QFileInfo::exists(realPath)) continue;
+
+            QString title = QString::fromStdString(info.displayName);
+            if (title.isEmpty()) title = QString::fromStdString(info.fileName);
+            title = "【待下载】" + title;
+
+            // 第二行直接写清去哪下、怎么下
+            QStringList lines;
+            if (!info.url.empty())
+                lines << QString("直链：%1").arg(QString::fromStdString(info.url));
+            if (!info.pageUrl.empty() && info.pageUrl != info.url)
+                lines << QString("页面：%1").arg(QString::fromStdString(info.pageUrl));
+            if (lines.isEmpty())
+                lines << "获取方式：请向整合包作者索取该文件";
+            if (!info.note.empty())
+                lines << QString("说明：%1").arg(QString::fromStdString(info.note));
+            const QString subText = lines.join("\n");
+
+            auto* item = new QListWidgetItem(title, modList_);
+            item->setData(kRoleFilePath, pendingFile.absoluteFilePath());
+            item->setData(kRoleDisabled, false);
+            item->setData(kRolePending, true);
+            item->setData(kRolePendingUrl,
+                QString::fromStdString(info.pageUrl.empty() ? info.url : info.pageUrl));
+            item->setData(kRolePendingDesc, subText);
+            item->setData(NFListWidget::kRoleSubText, subText);
+            item->setData(NFListWidget::kRoleWarn, true);
+            item->setToolTip(QString("%1\n待下载文件：%2")
+                                 .arg(subText)
+                                 .arg(QString::fromStdString(info.fileName)));
+        }
     }
 
     loading_ = false;
@@ -690,11 +767,16 @@ void ModManagePage::applyFilter(const QString& keyword) {
 void ModManagePage::updateCountLabel() {
     int total = 0;
     int enabled = 0;
+    int pending = 0;
     for (int i = 0; i < modList_->count(); ++i) {
         QListWidgetItem* item = modList_->item(i);
         if (item->isHidden()) continue; // 被搜索过滤掉的不计入
 
         ++total;
+        if (item->data(kRolePending).toBool()) {
+            ++pending;
+            continue;
+        }
         if (!item->data(kRoleDisabled).toBool()) ++enabled;
     }
 
@@ -705,8 +787,11 @@ void ModManagePage::updateCountLabel() {
         return;
     }
 
-    countLabel_->setText(QString("共 %1 个 · 启用 %2 · 禁用 %3")
-                             .arg(total).arg(enabled).arg(total - enabled));
+    const int realTotal = total - pending;
+    QString text = QString("共 %1 个 · 启用 %2 · 禁用 %3")
+                       .arg(realTotal).arg(enabled).arg(realTotal - enabled);
+    if (pending > 0) text += QString(" · 待下载 %1").arg(pending);
+    countLabel_->setText(text);
 }
 
 void ModManagePage::refreshDetail() {
@@ -729,6 +814,7 @@ void ModManagePage::refreshDetail() {
             detailDesc_->clear();
             enableLabel_->setVisible(false);
             enableSwitch_->setVisible(false);
+            btnOpenPage_->setVisible(false);
             btnDelete_->setVisible(false);
             loading_ = false;
             return;
@@ -736,8 +822,11 @@ void ModManagePage::refreshDetail() {
 
         qint64 totalSize = 0;
         bool allDisabled = true;
+        bool hasRealMod = false;
         for (QListWidgetItem* item : selected) {
             totalSize += QFileInfo(item->data(kRoleFilePath).toString()).size();
+            if (item->data(kRolePending).toBool()) continue;
+            hasRealMod = true;
             if (!item->data(kRoleDisabled).toBool()) allDisabled = false;
         }
 
@@ -748,10 +837,12 @@ void ModManagePage::refreshDetail() {
                                  .arg(allDisabled ? "均为已禁用" : "含已启用项"));
         detailDesc_->setText("启用开关与删除按钮会作用于全部选中项");
 
-        enableLabel_->setVisible(true);
-        enableSwitch_->setVisible(true);
+        // 只有选中项里存在真正的 jar 时才给启用开关
+        enableLabel_->setVisible(hasRealMod);
+        enableSwitch_->setVisible(hasRealMod);
+        btnOpenPage_->setVisible(false);
         btnDelete_->setVisible(true);
-        enableSwitch_->setEnabled(true);
+        enableSwitch_->setEnabled(hasRealMod);
         btnDelete_->setEnabled(true);
         enableSwitch_->setOn(!allDisabled, false);
         loading_ = false;
@@ -761,12 +852,14 @@ void ModManagePage::refreshDetail() {
     // 单选：优先用选中的那一项，其次退回当前项
     QListWidgetItem* item = selected.isEmpty() ? modList_->currentItem() : selected.first();
     const bool hasItem = (item != nullptr) && !item->isHidden();
+    const bool isPending = hasItem && item->data(kRolePending).toBool();
 
-    // 没有选中任何 Mod：收起启用开关与删除按钮，避免"看着能用其实点不动"
-    enableLabel_->setVisible(hasItem);
-    enableSwitch_->setVisible(hasItem);
+    // 待下载占位项没有启用概念，只保留「打开下载页」与「删除」
+    enableLabel_->setVisible(hasItem && !isPending);
+    enableSwitch_->setVisible(hasItem && !isPending);
+    enableSwitch_->setEnabled(hasItem && !isPending);
+    btnOpenPage_->setVisible(isPending);
     btnDelete_->setVisible(hasItem);
-    enableSwitch_->setEnabled(hasItem);
     btnDelete_->setEnabled(hasItem);
 
     if (!hasItem) {
@@ -775,6 +868,16 @@ void ModManagePage::refreshDetail() {
         detailMeta_->setText("在列表中选择一个 Mod 查看详情，或长按左键进入多选");
         detailDesc_->clear();
         enableSwitch_->setOn(true, false);
+        loading_ = false;
+        return;
+    }
+
+    // 占位项：直接把下载说明摆在详情区
+    if (isPending) {
+        detailIcon_->clear();
+        detailName_->setText(item->text());
+        detailMeta_->setText("待下载占位文件 · 不参与游戏加载");
+        detailDesc_->setText(item->data(kRolePendingDesc).toString());
         loading_ = false;
         return;
     }
