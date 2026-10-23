@@ -2,6 +2,7 @@ package com.newfogl.loader.deploy;
 
 import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.log.NewFogLogger;
+import com.newfogl.loader.model.LoaderTag;
 import com.newfogl.loader.model.ModDescriptor;
 
 import java.io.IOException;
@@ -10,15 +11,18 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
  * ModDeployer - 部署主逻辑
  *
- * 文档依据：03 号文档（mod加载器开发文档）9.3 节
+ * 文档依据：03 号文档 9.3 节、10.1 节（沙盒隔离）
  *
  * 职责：
  *   · 清理旧的部署区
+ *   · 按加载器归属分子目录部署，避免不同加载器互相看到对方的 jar
  *   · 按规则重命名：F001_jei.jar（短编号去掉横线 + 下划线 + modId）
  *   · 调用 FileLinker 硬链接或复制
  *   · 返回部署映射列表（供 DeployManifestWriter 写清单）
@@ -29,11 +33,10 @@ import java.util.stream.Stream;
  *
  * 部署目录结构：
  *   {cacheDir}/mods-deployed/
- *       F001_jei.jar
- *       F002_geckolib.jar
- *       N001_mr_twilightforest_smithing.jar
- *       B001_jei.jar
- *       ...
+ *       forge/F001_jei.jar
+ *       neoforge/N001_mr_twilightforest_smithing.jar
+ *       fabric/B001_sodium.jar
+ *       newfog/X001_custom.jar
  *
  * 被依赖：
  *   · Main - 阶段7 部署
@@ -41,6 +44,9 @@ import java.util.stream.Stream;
 public class ModDeployer {
 
     private static final String DEPLOYED_DIR_NAME = "mods-deployed";
+    /** 四个部署子目录，清理时只动这四个 */
+    private static final Set<String> LOADER_DIRS =
+            Set.of("forge", "neoforge", "fabric", "newfog");
 
     /**
      * 一条部署映射（供清单使用）
@@ -109,19 +115,16 @@ public class ModDeployer {
      * @return 部署结果
      */
     public Result deploy(List<ModDescriptor> mods, Path cacheDir) {
-        Path deployedDir = cacheDir.resolve(DEPLOYED_DIR_NAME);
+        Path deployedRoot = cacheDir.resolve(DEPLOYED_DIR_NAME);
 
         logger.info(LogModule.Deploy, "开始部署: " + mods.size() + " 个模组");
+        prepareDirectories(deployedRoot);
 
-        // 1. 清理旧部署区
-        clearDirectory(deployedDir);
-
-        // 2. 按短编号排序（部署顺序稳定）
+        // 按短编号排序（部署顺序稳定）
         List<ModDescriptor> sorted = new ArrayList<>(mods);
         sorted.sort(Comparator.comparing(
                 m -> m.getShortId() == null ? "" : m.getShortId()));
 
-        // 3. 逐个部署
         List<Mapping> mappings = new ArrayList<>();
         int hardLinks = 0;
         int copied = 0;
@@ -132,8 +135,19 @@ public class ModDeployer {
                 continue;
             }
 
+            String loaderDir = loaderDirName(mod.getLoaderType());
+            Path targetDir = deployedRoot.resolve(loaderDir);
             String newFileName = buildNewFileName(mod);
-            Path target = deployedDir.resolve(newFileName);
+            Path target = targetDir.resolve(newFileName);
+
+            try {
+                Files.createDirectories(targetDir);
+            } catch (IOException e) {
+                failed++;
+                logger.error(LogModule.Deploy,
+                        "创建部署子目录失败: " + targetDir + "，" + e.getMessage());
+                continue;
+            }
 
             FileLinker.LinkResult result = FileLinker.linkOrCopy(mod.getJarPath(), target);
 
@@ -141,12 +155,12 @@ public class ModDeployer {
                 case HARD_LINK:
                     hardLinks++;
                     logger.debug(LogModule.Deploy,
-                            "硬链接: " + mod.getJarFileName() + " → " + newFileName);
+                            "硬链接: " + mod.getJarFileName() + " → " + loaderDir + "/" + newFileName);
                     break;
                 case COPIED:
                     copied++;
                     logger.debug(LogModule.Deploy,
-                            "复制: " + mod.getJarFileName() + " → " + newFileName);
+                            "复制: " + mod.getJarFileName() + " → " + loaderDir + "/" + newFileName);
                     break;
                 case FAILED:
                     failed++;
@@ -179,6 +193,65 @@ public class ModDeployer {
         String shortId = mod.getShortId().replace("-", "");
         String modId = mod.getModId() == null ? "unknown" : mod.getModId();
         return shortId + "_" + modId + ".jar";
+    }
+
+    /**
+     * 加载器归属 → 部署子目录名
+     *
+     * @param tag 加载器标签
+     * @return forge / neoforge / fabric / newfog
+     */
+    private String loaderDirName(LoaderTag tag) {
+        if (tag == null) {
+            return "newfog";
+        }
+        switch (tag) {
+            case FORGE:    return "forge";
+            case NEOFORGE: return "neoforge";
+            case FABRIC:   return "fabric";
+            default:       return "newfog";
+        }
+    }
+
+    /**
+     * 准备部署目录
+     *
+     * 清空四个加载器子目录，同时删除旧版布局遗留在根目录下的平铺文件，
+     * 避免升级后旧 jar 和新的同名 jar 同时被加载。
+     *
+     * @param deployedRoot 部署区根目录
+     */
+    private void prepareDirectories(Path deployedRoot) {
+        try {
+            Files.createDirectories(deployedRoot);
+        } catch (IOException e) {
+            logger.error(LogModule.Deploy, "创建部署区失败: " + e.getMessage());
+            return;
+        }
+
+        List<Path> children;
+        try (Stream<Path> stream = Files.list(deployedRoot)) {
+            children = stream.collect(Collectors.toList());
+        } catch (IOException e) {
+            logger.error(LogModule.Deploy, "读取部署区失败: " + e.getMessage());
+            return;
+        }
+
+        for (Path child : children) {
+            String name = child.getFileName().toString();
+            if (Files.isDirectory(child)) {
+                if (LOADER_DIRS.contains(name)) {
+                    clearDirectory(child);
+                }
+            } else {
+                try {
+                    Files.deleteIfExists(child);
+                    logger.debug(LogModule.Deploy, "清理旧版部署文件: " + name);
+                } catch (IOException e) {
+                    logger.warn(LogModule.Deploy, "删除旧版部署文件失败: " + name);
+                }
+            }
+        }
     }
 
     /**

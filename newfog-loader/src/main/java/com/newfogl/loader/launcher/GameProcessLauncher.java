@@ -5,12 +5,10 @@ import com.newfogl.loader.log.NewFogLogger;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -19,7 +17,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import java.util.zip.ZipFile;
 
 /**
  * GameProcessLauncher - 游戏进程拉起
@@ -27,13 +24,14 @@ import java.util.zip.ZipFile;
  * 文档依据：03 号文档 12.3 节、02 号接口文档 2.2 节
  *
  * 职责：
- *   · 用 ProcessBuilder 拉起游戏进程
- *   · classpath = 原版 jar + libraries + 加载器自身，模组由引导类装载
- *   · 主类使用 GameBootstrap，先建立模组沙盒再进入原版主类
- *   · 解压 natives、转发输出、等待退出
+ *   · 用 ProcessBuilder 拉起游戏进程并转发输出
+ *   · 沙盒路径：主类 GameBootstrap，先建立模组沙盒再进入原版主类
+ *   · 外部加载器路径：使用合并后的 mainClass 与 classpath
+ *   · 解压 natives、等待退出
  *
  * 不负责：
  *   · 模组扫描与部署（由前置阶段负责）
+ *   · 启动命令构建（由 LaunchCommandBuilder 负责）
  *   · 模组类加载细节（由 bootstrap\GameBootstrap 负责）
  *
  * 安全约束：
@@ -57,7 +55,7 @@ public class GameProcessLauncher {
     private static final String MODS_ARG = "--newfogl-mods=";
 
     /**
-     * 拉起游戏并等待退出
+     * 沙盒模式：拉起 GameBootstrap 并等待退出
      *
      * @param javaPath            游戏 Java
      * @param mcDir               .minecraft 根
@@ -71,7 +69,7 @@ public class GameProcessLauncher {
      * @param disableMultiplayer  是否标记关闭多人游戏
      * @param fullscreen          是否全屏
      * @param language            语言，null 表示不修改
-     * @param deployedModsDir     部署区目录，由引导类装载
+     * @param deployedModsDir     沙盒模组目录，由引导类装载
      * @param logger              日志器
      * @return 游戏退出码；启动失败返回 -1
      */
@@ -95,11 +93,9 @@ public class GameProcessLauncher {
             return -1;
         }
 
-        // 实例目录优先：启动器把 1.20.1.jar / 1.20.1.json 放在 versions\{实例名}\ 下
         Path clientJar = gameDir.resolve(gameVersion + ".jar");
         Path versionJson = gameDir.resolve(gameVersion + ".json");
 
-        // 兼容标准 .minecraft 布局：versions\<版本号>\<版本号>.jar
         if (!Files.exists(clientJar) || !Files.exists(versionJson)) {
             Path legacyDir = mcDir.resolve("versions/" + gameVersion);
             Path legacyJar = legacyDir.resolve(gameVersion + ".jar");
@@ -122,26 +118,23 @@ public class GameProcessLauncher {
         }
 
         try {
-            // ============ 1. 读取版本清单 ============
             String versionJsonText = Files.readString(versionJson, StandardCharsets.UTF_8);
             String assetIndex = readAssetIndex(versionJsonText);
             logger.info(LogModule.Game, "assetIndex: " + assetIndex);
 
-            // ============ 2. 准备 gameDir 与 natives ============
             Files.createDirectories(gameDir);
             Path nativesDir = gameDir.resolve("natives");
 
             GameOptionsInitializer.apply(gameDir, fullscreen, language, logger);
 
-            if (isNativesExtracted(nativesDir)) {
+            if (NativeExtractor.isExtracted(nativesDir)) {
                 logger.info(LogModule.Game, "natives 已存在，跳过解压");
             } else {
-                Files.createDirectories(nativesDir);
-                logger.info(LogModule.Game, "解压 natives 到: " + nativesDir);
-                extractNatives(librariesDir, versionJsonText, nativesDir);
+                int extracted = NativeExtractor.extractFromVersionJson(
+                        librariesDir, versionJsonText, nativesDir);
+                logger.info(LogModule.Game, "natives 解压完成: " + extracted + " 个 dll");
             }
 
-            // ============ 3. 构建 classpath：原版 + libraries + 加载器自身 ============
             List<Path> libJars = findJarsDeclaredInManifest(librariesDir, versionJsonText);
             logger.info(LogModule.Game, "classpath jar 数量: " + libJars.size()
                     + "（已从 libraries 全集中过滤）");
@@ -159,7 +152,6 @@ public class GameProcessLauncher {
                 cp.append(";").append(loaderClasspath.replace('\\', '/'));
             }
 
-            // ============ 4. 组装参数 ============
             String actualUsername = (username == null || username.isEmpty())
                     ? "Player" : username;
 
@@ -181,7 +173,6 @@ public class GameProcessLauncher {
             argLines.add(cp.toString());
             argLines.add(BOOTSTRAP_CLASS);
 
-            // 引导类先识别这个参数，再把它剔除，其余原样交给游戏
             argLines.add(MODS_ARG + (deployedModsDir == null ? "" : toSlash(deployedModsDir)));
 
             argLines.add("--username");    argLines.add(actualUsername);
@@ -197,37 +188,71 @@ public class GameProcessLauncher {
             int appended = appendExtraGameArgs(argLines, extraGameArgs, logger);
             logger.info(LogModule.Game, "外部游戏参数已附加: " + appended + " 个");
 
-            Path argsFile = gameDir.resolve("launch-args.txt");
-            StringBuilder af = new StringBuilder();
-            for (String line : argLines) {
-                af.append('"')
-                  .append(line.replace("\\", "/").replace("\"", "\\\""))
-                  .append('"')
-                  .append('\n');
-            }
-            Files.writeString(argsFile, af.toString(), StandardCharsets.UTF_8);
-            logger.info(LogModule.Game, "参数文件: " + argsFile.getFileName()
-                    + " (" + argLines.size() + " 行)");
-
-            // ============ 5. 启动进程 ============
-            // 注意：不能使用 @参数文件。Java 17 读取 @file 时按系统编码（中文 Windows 为 GBK），
-            // 而本文件按 UTF-8 写入，路径中的中文会变成乱码，导致找不到 GameBootstrap。
-            // 直接传参数列表由 ProcessBuilder 负责宽字符转换，最稳妥。
-            List<String> cmd = new ArrayList<>();
-            cmd.add(javaPath.toAbsolutePath().toString());
-            cmd.addAll(argLines);
-
-            ProcessBuilder pb = new ProcessBuilder(cmd);
-            pb.directory(gameDir.toFile());
-            pb.redirectErrorStream(true);
+            List<String> command = new ArrayList<>();
+            command.add(javaPath.toAbsolutePath().toString());
+            command.addAll(argLines);
 
             logger.info(LogModule.Game,
-                    "主类: " + BOOTSTRAP_CLASS + "，部署区: " + deployedModsDir);
+                    "主类: " + BOOTSTRAP_CLASS + "，沙盒目录: " + deployedModsDir);
+            return startAndWait(command, gameDir, "GameBootstrap", logger);
 
-            Process process = pb.start();
-            logger.info(LogModule.Game, "游戏进程已启动, PID=" + process.pid());
+        } catch (IOException e) {
+            logger.error(LogModule.Game, "拉起游戏失败: " + e.getMessage());
+            return -1;
+        }
+    }
 
-            // ============ 6. 转发输出 ============
+    /**
+     * 外部加载器模式：使用合并后的命令行拉起游戏
+     *
+     * @param javaPath 游戏 Java
+     * @param gameDir  游戏工作目录
+     * @param command  构建好的命令
+     * @param logger   日志器
+     * @return 游戏退出码；启动失败返回 -1
+     */
+    public static int launchExternal(Path javaPath,
+                                     Path gameDir,
+                                     LaunchCommandBuilder.Command command,
+                                     NewFogLogger logger) {
+        if (javaPath == null || !Files.exists(javaPath)) {
+            logger.error(LogModule.Game, "Java 可执行文件不存在: " + javaPath);
+            return -1;
+        }
+        if (command == null) {
+            logger.error(LogModule.Game, "启动命令为空，无法拉起游戏");
+            return -1;
+        }
+
+        logger.info(LogModule.Game, "主类: " + command.mainClass);
+        logger.info(LogModule.Game, "classpath 条目基准目录: "
+                + (command.classpath.isEmpty() ? "空" : command.classpath.split(";").length + " 项"));
+        return startAndWait(command.toCommandLine(javaPath.toAbsolutePath()),
+                gameDir, command.mainClass, logger);
+    }
+
+    /**
+     * 启动进程并等待退出
+     *
+     * @param command 完整命令行
+     * @param workDir 工作目录
+     * @param label   日志标识
+     * @param logger  日志器
+     * @return 退出码；启动失败返回 -1
+     */
+    private static int startAndWait(List<String> command,
+                                    Path workDir,
+                                    String label,
+                                    NewFogLogger logger) {
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.directory(workDir.toFile());
+        builder.redirectErrorStream(true);
+
+        try {
+            Process process = builder.start();
+            logger.info(LogModule.Game, "游戏进程已启动, PID=" + process.pid()
+                    + "，入口: " + label);
+
             Thread reader = new Thread(() -> {
                 try (BufferedReader br = new BufferedReader(
                         new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
@@ -242,7 +267,6 @@ public class GameProcessLauncher {
             reader.setDaemon(true);
             reader.start();
 
-            // ============ 7. 等待结束 ============
             int exitCode = process.waitFor();
             reader.join(2000);
 
@@ -262,19 +286,20 @@ public class GameProcessLauncher {
     /**
      * 追加外部游戏参数
      *
-     * 安全约束：
-     *   · 跳过会覆盖身份与目录的关键参数
-     *   · 单个参数过长或总数过多时停止追加并记日志
+     * @param target  目标参数列表
+     * @param extra   外部参数
+     * @param logger  日志器
+     * @return 实际追加数量
      */
-    private static int appendExtraGameArgs(List<String> argLines,
-                                           List<String> extraArgs,
-                                           NewFogLogger logger) {
-        if (extraArgs == null || extraArgs.isEmpty()) {
+    public static int appendExtraGameArgs(List<String> target,
+                                          List<String> extra,
+                                          NewFogLogger logger) {
+        if (extra == null || extra.isEmpty()) {
             return 0;
         }
 
         int appended = 0;
-        for (String arg : extraArgs) {
+        for (String arg : extra) {
             if (arg == null || arg.isEmpty()) continue;
 
             if (appended >= MAX_EXTRA_ARGS) {
@@ -295,7 +320,7 @@ public class GameProcessLauncher {
                 continue;
             }
 
-            argLines.add(arg);
+            target.add(arg);
             ++appended;
         }
         return appended;
@@ -303,21 +328,6 @@ public class GameProcessLauncher {
 
     private static String toSlash(Path p) {
         return p.toAbsolutePath().toString().replace('\\', '/');
-    }
-
-    /**
-     * 判断是否为不适用于当前平台的 natives jar
-     *
-     * @param fileName jar 文件名
-     * @return arm64 / x86 的 Windows natives 返回 true
-     *
-     * 说明：
-     *   · 本项目只发布 64 位版本；这些 jar 里含有同名 DLL，
-     *     一起解压会互相覆盖，导致游戏加载到错误架构的原生库
-     */
-    private static boolean isWrongArchNative(String fileName) {
-        String n = fileName.toLowerCase();
-        return n.contains("natives-windows-arm64") || n.contains("natives-windows-x86");
     }
 
     private static List<Path> findJarsDeclaredInManifest(Path librariesDir,
@@ -328,7 +338,11 @@ public class GameProcessLauncher {
             List<Path> all = stream
                     .filter(Files::isRegularFile)
                     .filter(p -> p.getFileName().toString().endsWith(".jar"))
-                    .filter(p -> !isWrongArchNative(p.getFileName().toString()))
+                    .filter(p -> {
+                        String n = p.getFileName().toString().toLowerCase();
+                        return !n.contains("natives-windows-arm64")
+                                && !n.contains("natives-windows-x86");
+                    })
                     .collect(Collectors.toList());
 
             for (Path jar : all) {
@@ -339,60 +353,6 @@ public class GameProcessLauncher {
             }
         }
         return result;
-    }
-
-    private static boolean isNativesExtracted(Path nativesDir) {
-        if (!Files.exists(nativesDir)) return false;
-        try (Stream<Path> stream = Files.list(nativesDir)) {
-            return stream.anyMatch(p ->
-                    p.getFileName().toString().toLowerCase().endsWith(".dll"));
-        } catch (IOException e) {
-            return false;
-        }
-    }
-
-    private static void extractNatives(Path librariesDir,
-                                       String versionJsonText,
-                                       Path nativesDir) throws IOException {
-        List<Path> nativeJars = new ArrayList<>();
-
-        try (Stream<Path> stream = Files.walk(librariesDir)) {
-            List<Path> all = stream
-                    .filter(Files::isRegularFile)
-                    .filter(p -> {
-                        String n = p.getFileName().toString().toLowerCase();
-                        return n.endsWith(".jar")
-                                && n.contains("natives")
-                                && n.contains("windows")
-                                && !isWrongArchNative(n);
-                    })
-                    .collect(Collectors.toList());
-
-            for (Path jar : all) {
-                String rel = librariesDir.relativize(jar).toString().replace('\\', '/');
-                if (versionJsonText.contains("\"" + rel + "\"")) {
-                    nativeJars.add(jar);
-                }
-            }
-        }
-
-        for (Path jar : nativeJars) {
-            try (ZipFile zip = new ZipFile(jar.toFile())) {
-                zip.stream()
-                        .filter(e -> !e.isDirectory())
-                        .filter(e -> e.getName().toLowerCase().endsWith(".dll"))
-                        .forEach(entry -> {
-                            try (InputStream in = zip.getInputStream(entry)) {
-                                String simpleName = Path.of(entry.getName())
-                                        .getFileName().toString();
-                                Path target = nativesDir.resolve(simpleName);
-                                Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
-                            } catch (IOException e) {
-                                // 单个 dll 失败，跳过
-                            }
-                        });
-            }
-        }
     }
 
     private static String readAssetIndex(String versionJsonText) {

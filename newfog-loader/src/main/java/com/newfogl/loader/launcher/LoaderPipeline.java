@@ -12,17 +12,18 @@ import java.util.List;
  * 文档依据：03 号文档 14.1 节、02 号接口文档 4.5 节
  *
  * 职责：
- *   · 按文档顺序调用五个阶段类
+ *   · 按文档顺序调用各阶段类
  *   · 在每个阶段开始与结束时输出 [STATE] 行
  *   · 把阶段失败翻译成文档规定的退出码，并输出 [STATE] ABORT
  *
  * 不负责：
- *   · 各阶段内部算法（由五个 Stage 类负责）
+ *   · 各阶段内部算法（由各 Stage 类负责）
  *   · 进程退出（由 Main 负责）
  *
  * 退出码：
  *   · 0 成功、1 预检失败、2 依赖解析失败、3 部署失败、
- *     4 沙盒失败、5 内部错误、6 参数错误、7 游戏拉起失败
+ *     4 沙盒失败、5 内部错误、6 参数错误、7 游戏拉起失败、
+ *     8 外部加载器安装失败
  */
 public final class LoaderPipeline {
 
@@ -33,6 +34,7 @@ public final class LoaderPipeline {
     private static final int EXIT_SANDBOX_FAILED = 4;
     private static final int EXIT_INTERNAL_ERROR = 5;
     private static final int EXIT_LAUNCH_FAILED = 7;
+    private static final int EXIT_INSTALL_FAILED = 8;
 
     private LoaderPipeline() {
     }
@@ -70,9 +72,15 @@ public final class LoaderPipeline {
             DeployStage.Deployed deployed = DeployStage.deploy(context, mods);
             StateReporter.state("DEPLOY_DONE", String.valueOf(deployed.fileCount));
 
+            // ---------- 阶段 8.5：外部加载器静默安装 ----------
+            StateReporter.state("INSTALL_START", "");
+            InstallStage.Result install = InstallStage.install(context);
+            StateReporter.state("INSTALL_DONE",
+                    install.installed ? install.versionId : "SKIP");
+
             // ---------- 阶段 9-10：启动计划与拉起游戏 ----------
             LaunchStage.Result launched = LaunchStage.launch(
-                    context, mods, sandbox, resolved, deployed);
+                    context, mods, sandbox, resolved, deployed, install);
 
             return launched.gameExitCode;
 
@@ -88,6 +96,10 @@ public final class LoaderPipeline {
             StateReporter.state("ABORT", safe(e.getMessage()));
             context.logger.error(LogModule.Deploy, "部署失败: " + e.getMessage());
             return e.sandboxPhase ? EXIT_SANDBOX_FAILED : EXIT_DEPLOY_FAILED;
+        } catch (InstallStage.InstallException e) {
+            StateReporter.state("ABORT", safe(e.getMessage()));
+            context.logger.error(LogModule.Launcher, "外部加载器安装失败: " + e.getMessage());
+            return EXIT_INSTALL_FAILED;
         } catch (LaunchStage.LaunchException e) {
             StateReporter.state("ABORT", safe(e.getMessage()));
             context.logger.error(LogModule.Game, "拉起游戏失败: " + e.getMessage());

@@ -116,11 +116,11 @@ public final class DeployStage {
         }
     }
 
-    private static int countFiles(Path dir) {
+       private static int countFiles(Path dir) {
         if (dir == null || !Files.isDirectory(dir)) {
             return 0;
         }
-        try (Stream<Path> stream = Files.list(dir)) {
+        try (Stream<Path> stream = Files.walk(dir)) {
             return (int) stream.filter(Files::isRegularFile).count();
         } catch (IOException e) {
             return 0;

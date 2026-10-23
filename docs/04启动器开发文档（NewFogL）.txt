@@ -828,12 +828,14 @@ ProcessLauncher.cpp 关键实现：
 		INTERNAL_ERROR,
 		PARAM_ERROR,
 		GAME_LAUNCH_FAILED,
+		INSTALL_FAILED,
 		UNKNOWN
 	};
 
 	// 退出码 → 崩溃类型的映射（detect 内部 switch）：
 	//   0→NONE  1→PREFLIGHT_FAILED  2→RESOLVE_FAILED  3→DEPLOY_FAILED
 	//   4→SANDBOX_FAILED  5→INTERNAL_ERROR  6→PARAM_ERROR  7→GAME_LAUNCH_FAILED
+	//   8→INSTALL_FAILED
 	//   其他→UNKNOWN
 	// exitCode 用 unsigned long（与 ProcessResult::exitCode 一致）
 	static CrashType detect(unsigned long exitCode);
