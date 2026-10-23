@@ -5,18 +5,24 @@
 #include <QPushButton>
 #include <QComboBox>
 #include <QSettings>
+#include <QThread>
+#include <QPointer>
+#include <QPixmap>
 #include "instance/InstanceManager.h"
 #include "core/Config.h"
 #include "core/PathResolver.h"
+#include "auth/AvatarLoader.h"
 #include "NFSwitch.h"
 #include "NFButton.h"
+#include "NFDialog.h"
 #include "NFTheme.h"
 
 /**
  * Sidebar.cpp - 启动器左侧边栏实现
  *
  * 说明：
- *   · 登录徽标改成可点击的 NFButton，点击发 loginRequested
+ *   · 登录徽标可点击：未登录发起登录，已登录弹出退出确认
+ *   · 登录后展示头像与玩家名，头像由皮肤纹理裁剪生成
  *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
  *
  * @author NewFogL
@@ -27,12 +33,6 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent) {
     setupUi();
     setupStyle();
 
-    auto instances = NewFogL::InstanceManager::loadAll();
-    for (const auto& inst : instances) {
-        if (inst.instanceName.find("__smoke") != std::string::npos) continue;
-        comboInstances_->addItem(QString::fromStdString(inst.instanceName));
-    }
-
     updateButtonTexts();
     refreshLoginState();
 }
@@ -40,19 +40,10 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent) {
 void Sidebar::setCurrentInstance(const QString& instanceName) {
     currentInstanceName_ = instanceName;
 
+    // 记住上次选中的实例，下次启动由实例选择页恢复
     if (!instanceName.isEmpty()) {
-        int idx = comboInstances_->findText(instanceName);
-        if (idx >= 0) {
-            comboInstances_->setCurrentIndex(idx);
-        } else {
-            comboInstances_->addItem(instanceName);
-            comboInstances_->setCurrentIndex(comboInstances_->count() - 1);
-        }
-
         QSettings settings("NewFogL", "Launcher");
         settings.setValue("lastInstance", instanceName);
-    } else {
-        comboInstances_->setCurrentIndex(-1);
     }
 
     updateButtonTexts();
@@ -64,19 +55,35 @@ void Sidebar::setLaunchEnabled(bool enabled) {
 }
 
 void Sidebar::updateButtonTexts() {
-    if (!launchAllowed_) {
+    if (launching_) {
+        btnLaunch_->setText("正在启动...");
+        btnLaunch_->setEnabled(false);
+        btnLaunch_->setToolTip(QString());
+    } else if (!launchAllowed_) {
         btnLaunch_->setText("请先阅读并同意声明");
         btnLaunch_->setEnabled(false);
+        btnLaunch_->setToolTip(QString());
     } else if (currentInstanceName_.isEmpty()) {
         btnLaunch_->setText("请选择实例");
         btnLaunch_->setEnabled(false);
+        btnLaunch_->setToolTip(QString());
     } else {
-        btnLaunch_->setText("启动 " + currentInstanceName_);
+        // 长实例名会超出按钮宽度，超出部分用省略号，完整名放进提示
+        const int avail = qMax(60, btnLaunch_->width() - 24);
+        const QString shown = btnLaunch_->fontMetrics().elidedText(
+            currentInstanceName_, Qt::ElideRight, avail);
+        btnLaunch_->setText("启动 " + shown);
+        btnLaunch_->setToolTip(currentInstanceName_);
         btnLaunch_->setEnabled(true);
     }
 
     btnSetVer_->setEnabled(!currentInstanceName_.isEmpty());
     btnSetVer_->setText("实例设置");
+}
+
+void Sidebar::setLaunching(bool launching) {
+    launching_ = launching;
+    updateButtonTexts();
 }
 
 void Sidebar::refreshLoginState() {
@@ -89,6 +96,10 @@ void Sidebar::refreshLoginState() {
         btnLogin_->setText("未登录");
         btnLogin_->setStyleType(NFButton::StyleType::Normal);
         userNameLabel_->setText("未登录");
+        if (avatarLabel_) {
+            avatarLabel_->clear();
+            avatarLabel_->hide();
+        }
         return;
     }
 
@@ -98,9 +109,46 @@ void Sidebar::refreshLoginState() {
         if (!account || acc.isDefault) account = &acc;
     }
 
+    if (!account) return;
+
     btnLogin_->setText("正版登录");
     btnLogin_->setStyleType(NFButton::StyleType::Primary);
     userNameLabel_->setText(QString::fromStdString(account->username));
+
+    if (avatarLabel_) avatarLabel_->show();
+    loadAvatarAsync(account->uuid, account->skinUrl);
+}
+
+void Sidebar::loadAvatarAsync(const std::string& uuid, const std::string& skinUrl) {
+    if (uuid.empty() || !avatarLabel_) return;
+
+    // 线程持有弱引用：窗口提前销毁时回调直接放弃，避免访问已释放对象
+    QPointer<Sidebar> self(this);
+
+    QThread* thread = QThread::create([self, uuid, skinUrl]() {
+        std::string error;
+        const NewFogL::AvatarImages images =
+            NewFogL::AvatarLoader::loadAvatar(uuid, skinUrl, error);
+        if (images.face.isNull() || !self) return;
+
+        QMetaObject::invokeMethod(self, [self, images]() {
+            if (!self || !self->faceLabel_ || !self->hairLabel_) return;
+
+            // 最近邻放大，保留像素边缘
+            self->faceLabel_->setPixmap(QPixmap::fromImage(images.face.scaled(
+                48, 48, Qt::IgnoreAspectRatio, Qt::FastTransformation)));
+
+            if (images.hair.isNull()) {
+                self->hairLabel_->clear();
+            } else {
+                self->hairLabel_->setPixmap(QPixmap::fromImage(images.hair.scaled(
+                    56, 56, Qt::IgnoreAspectRatio, Qt::FastTransformation)));
+            }
+        }, Qt::QueuedConnection);
+    });
+
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
 }
 
 void Sidebar::setupUi() {
@@ -117,7 +165,35 @@ void Sidebar::setupUi() {
     btnLogin_->setFixedSize(84, 26);
     btnLogin_->setFontSize(12);
     connect(btnLogin_, &NFButton::clicked, this, [this]() {
-        emit loginRequested();
+        NewFogL::GlobalConfig cfg =
+            NewFogL::Config::loadGlobal(NewFogL::PathResolver::getConfigPath());
+
+        // 未登录：走登录流程
+        if (!NewFogL::Config::hasLoggedInAccount(cfg)) {
+            emit loginRequested();
+            return;
+        }
+
+        // 已登录：确认后清除本地凭证与头像缓存
+        NFDialog dlg("退出登录",
+                     "确定退出当前正版账号吗？\n本地保存的登录凭证会被删除，"
+                     "需要重新登录才能再次使用正版相关功能。",
+                     false, this, "退出登录", "取消");
+        if (dlg.exec() != QDialog::Accepted) return;
+
+        for (const auto& acc : cfg.accounts) {
+            if (acc.type == "microsoft") {
+                NewFogL::AvatarLoader::clearCache(acc.uuid);
+            }
+        }
+
+        // 读改写放进同一把锁，避免与登录线程的保存互相覆盖
+        NewFogL::Config::updateGlobal(NewFogL::PathResolver::getConfigPath(),
+            [](NewFogL::GlobalConfig& c) {
+                c.accounts.clear();
+            });
+
+        refreshLoginState();
     });
 
     loginLayout->addWidget(btnLogin_);
@@ -126,11 +202,31 @@ void Sidebar::setupUi() {
 
     // 2. 玩家信息区
     auto *nameLayout = new QVBoxLayout();
+    nameLayout->setSpacing(6);
+
+    // 头像容器必须完全透明：皮肤像素本身就是成品，不再叠底色与圆角
+    avatarLabel_ = new QLabel(this);
+    avatarLabel_->setObjectName("userAvatar");
+    avatarLabel_->setFixedSize(64, 64);
+    avatarLabel_->setAttribute(Qt::WA_TranslucentBackground);
+
+    // 脸层与头发层分开放，头发层比脸层大 8px，和 PCL 的叠法一致
+    faceLabel_ = new QLabel(avatarLabel_);
+    faceLabel_->setGeometry(8, 8, 48, 48);
+    faceLabel_->setAttribute(Qt::WA_TranslucentBackground);
+
+    hairLabel_ = new QLabel(avatarLabel_);
+    hairLabel_->setGeometry(4, 4, 56, 56);
+    hairLabel_->setAttribute(Qt::WA_TranslucentBackground);
+
+    avatarLabel_->hide();
+
     userNameLabel_ = new QLabel("未登录", this);
     userNameLabel_->setAlignment(Qt::AlignCenter);
     userNameLabel_->setObjectName("userName");
 
     nameLayout->addStretch();
+    nameLayout->addWidget(avatarLabel_, 0, Qt::AlignHCenter);
     nameLayout->addWidget(userNameLabel_);
     nameLayout->addStretch();
     layout->addLayout(nameLayout, 1);
@@ -138,9 +234,6 @@ void Sidebar::setupUi() {
     // 3. 底部按钮区
     auto *bottomLayout = new QVBoxLayout();
     bottomLayout->setSpacing(12);
-
-    comboInstances_ = new QComboBox(this);
-    comboInstances_->hide();
 
     btnLaunch_ = new QPushButton("请选择实例", this);
     auto *btnSelectVer = new QPushButton("实例选择", this);
@@ -164,7 +257,6 @@ void Sidebar::setupUi() {
         }
     });
 
-    bottomLayout->addWidget(comboInstances_);
     bottomLayout->addWidget(btnLaunch_);
     bottomLayout->addWidget(btnSelectVer);
     bottomLayout->addWidget(btnSetVer_);
@@ -181,14 +273,13 @@ void Sidebar::setupUi() {
 void Sidebar::setupStyle() {
     this->setStyleSheet(NFTheme::styleSheet(R"(
         Sidebar {
-            background-color: @bgPanel;
+            background-color: @sidebarBg;
             border-right: 1px solid @borderSoft;
             border-bottom-left-radius: 8px;
         }
-        QLabel#userName {
-            color: @textPrimary;
-            font-size: 16px;
-            font-weight: bold;
+        QLabel#userAvatar {
+            background: transparent;
+            border: none;
         }
 
         QPushButton#btnLaunch {
