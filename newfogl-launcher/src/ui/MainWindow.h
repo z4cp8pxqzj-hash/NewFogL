@@ -15,6 +15,7 @@ class VersionSelectPage;
 class InstanceSettingsPage;
 class SettingsPage;
 class DisclaimerPanel;
+class QTimer;
 
 /**
  * MainWindow.h - 启动器主窗口
@@ -27,6 +28,7 @@ class DisclaimerPanel;
  *   · 新建实例后接管游戏文件下载并展示进度
  *   · 关闭时把窗口大小写回配置
  *   · 尺寸变化时重建圆角遮罩
+ *   · 运行期间定时复查内存，低于阈值时提示用户
  *
  * 不负责：
  *   · 无边框拖动与缩放（由 FramelessWindow 负责）
@@ -37,6 +39,7 @@ class DisclaimerPanel;
  *   · FramelessWindow / Sidebar / LogPanel / VersionSelectPage / InstanceSettingsPage
  *   · SettingsPage / DisclaimerPanel / LoginDialog
  *   · LaunchFlow / GameDownloader / Config / PathResolver
+ *   · MemoryGuard - 内存检查
  *
  * 被依赖：
  *   · main.cpp - 程序入口
@@ -156,6 +159,13 @@ private:
      */
     void updateWindowControls();
 
+    /**
+     * 运行期间定时复查内存
+     *
+     * 只在"从安全跌到不足"的那一刻提示一次，内存恢复后才允许再次提示
+     */
+    void checkMemoryRealtime();
+
     QWidget *mainContainer_;   // 承载标题栏与内容区的圆角容器
     QWidget *titleBar_;        // 渐变标题栏
     QWidget *contentArea_;     // 侧边栏 + 右侧页面栈
@@ -190,4 +200,7 @@ private:
     QString backgroundFitMode_;       // 背景适应方式
 
     QWidget *veil_ = nullptr;         // 当前正在播放的切页幕布，避免连续点击叠多层
+
+    QTimer *memoryTimer_ = nullptr;   // 运行时内存复查定时器
+    bool    memoryWarned_ = false;    // 是否已就低内存提醒过，避免反复弹窗
 };

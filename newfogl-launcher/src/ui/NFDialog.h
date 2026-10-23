@@ -15,6 +15,8 @@ class NFButton;
  *   · 抛弃系统原生弹窗，利用 QPainter 绘制圆角背景和标题
  *   · 支持提示信息和简单的文本输入
  *   · 允许自定义确定/取消按钮文字（默认"确定"/"取消"）
+ *   · 支持把确定按钮标成危险红
+ *   · 支持确定按钮延迟若干秒才可点击，用于防止误触不可逆操作
  *
  * @author NewFogL
  * @since 1.0.0
@@ -26,19 +28,23 @@ public:
     /**
      * 构造函数
      *
-     * @param title      弹窗标题
-     * @param message    弹窗正文提示
-     * @param isInput    是否包含输入框
-     * @param parent     父窗口
-     * @param okText     确定按钮文字
-     * @param cancelText 取消按钮文字
+     * @param title          弹窗标题
+     * @param message        弹窗正文提示
+     * @param isInput        是否包含输入框
+     * @param parent         父窗口
+     * @param okText         确定按钮文字
+     * @param cancelText     取消按钮文字
+     * @param okDanger       确定按钮是否使用危险红样式
+     * @param okDelaySeconds 确定按钮延迟多少秒后才可点击；0 表示立即可点
      */
     NFDialog(const QString& title,
              const QString& message,
              bool isInput = false,
              QWidget *parent = nullptr,
              const QString& okText = "确定",
-             const QString& cancelText = "取消");
+             const QString& cancelText = "取消",
+             bool okDanger = false,
+             int okDelaySeconds = 0);
 
     /**
      * 获取输入框的文本

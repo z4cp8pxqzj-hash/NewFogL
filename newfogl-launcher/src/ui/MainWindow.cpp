@@ -5,6 +5,7 @@
 #include "InstanceSettingsPage.h"
 #include "SettingsPage.h"
 #include "DisclaimerPanel.h"
+#include "MemoryGuard.h"
 #include <QPointer>
 #include <QPainter>
 #include <QFileInfo>
@@ -84,6 +85,7 @@ double easeOutBack(double t) {
  *   · startGameDownload：后台下载游戏文件，进度同步到状态条
  *   · animatePageSwitch：幕布合上→背后切页→按 PCL 参数斜向掀开
  *   · 读取并回写窗口大小
+ *   · 运行期间定时复查内存，低于阈值时提示用户
  *
  * 不负责：
  *   · 具体启动流程（由 app/LaunchFlow 负责）
@@ -96,6 +98,7 @@ double easeOutBack(double t) {
  *   · Sidebar / LogPanel / VersionSelectPage / InstanceSettingsPage
  *   · SettingsPage / DisclaimerPanel / LoginDialog
  *   · NFTheme - 全局配色
+ *   · MemoryGuard - 内存检查
  *
  * 被依赖：
  *   · main.cpp
@@ -129,6 +132,13 @@ MainWindow::MainWindow(QWidget *parent) : FramelessWindow(parent) {
     // 背景相关设置统一由 reloadBackgroundSettings 读取，避免两处各读一半
     reloadBackgroundSettings();
     updateWindowControls();
+
+    // 实时内存检查：30 秒一次，用粗粒度定时器减少唤醒次数；
+    // 只在跌破阈值时提醒一次，恢复后才允许再次提示
+    memoryTimer_ = new QTimer(this);
+    memoryTimer_->setTimerType(Qt::VeryCoarseTimer);
+    connect(memoryTimer_, &QTimer::timeout, this, [this]() { checkMemoryRealtime(); });
+    memoryTimer_->start(30000);
 }
 
 void MainWindow::paintEvent(QPaintEvent *event) {
@@ -178,6 +188,7 @@ void MainWindow::paintEvent(QPaintEvent *event) {
         painter.fillRect(rect(), overlay);
     }
 }
+
 void MainWindow::closeEvent(QCloseEvent *event) {
     // 最大化时记录还原后的尺寸，避免下次启动直接铺满
     const QSize size = isMaximized() ? normalGeometry().size() : this->size();
@@ -190,6 +201,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 
     FramelessWindow::closeEvent(event);
 }
+
 void MainWindow::resizeEvent(QResizeEvent *event) {
     FramelessWindow::resizeEvent(event);
 
@@ -200,6 +212,7 @@ void MainWindow::resizeEvent(QResizeEvent *event) {
     backgroundCacheDirty_ = true;
     rebuildBackgroundCache();
 }
+
 void MainWindow::changeEvent(QEvent *event) {
     FramelessWindow::changeEvent(event);
     if (event->type() == QEvent::WindowStateChange) updateWindowControls();
@@ -267,6 +280,32 @@ void MainWindow::updateWindowControls() {
     btnMax_->setText(isMaximized() ? "▣" : "□");
     btnMax_->setToolTip(isMaximized() ? "还原" : "最大化");
     btnMax_->setAccessibleName(btnMax_->toolTip());
+}
+
+void MainWindow::checkMemoryRealtime() {
+    // 正在启动或下载时不打断用户：中途退出会把游戏进程一起带走
+    if (launching_) return;
+
+    NewFogL::MemoryStatus status;
+    if (!NewFogL::queryMemoryStatus(status)) return;
+
+    if (!NewFogL::isLowMemory(status)) {
+        if (memoryWarned_) {
+            memoryWarned_ = false;
+            logPanel_->appendLog("内存已恢复到安全水平。");
+        }
+        return;
+    }
+
+    // 已经提醒过就等内存恢复，不重复弹窗
+    if (memoryWarned_) return;
+    memoryWarned_ = true;
+
+    // 选择退出就关闭启动器；选择继续则继续运行，直到内存恢复后才可能再次提示
+    if (!NewFogL::ensureEnoughMemory(this)) {
+        logPanel_->appendLog("内存不足，按用户选择退出启动器。");
+        close();
+    }
 }
 
 void MainWindow::setupUi() {

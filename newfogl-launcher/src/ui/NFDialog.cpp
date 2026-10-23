@@ -1,6 +1,7 @@
 #include "NFDialog.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QTimer>
 #include <QPainter>
 #include <QMouseEvent>
 #include <QGraphicsDropShadowEffect>
@@ -13,6 +14,7 @@
  * 说明：
  *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
  *   · 按钮文字由构造参数决定，默认"确定"/"取消"
+ *   · 确定按钮可标成危险红，并可延迟若干秒才允许点击（带倒计时）
  *
  * @author NewFogL
  * @since 1.0.0
@@ -22,7 +24,9 @@ NFDialog::NFDialog(const QString& title,
                    bool isInput,
                    QWidget *parent,
                    const QString& okText,
-                   const QString& cancelText)
+                   const QString& cancelText,
+                   bool okDanger,
+                   int okDelaySeconds)
     : QDialog(parent),
       title_(title),
       message_(message),
@@ -69,10 +73,36 @@ NFDialog::NFDialog(const QString& title,
     btnCancel->setFixedSize(75, 32);
     connect(btnCancel, &NFButton::clicked, this, &QDialog::reject);
 
+    // 延迟点击时按钮文字会多出 " (2)" 这类后缀，宽度要留够
     auto *btnOk = new NFButton(okText_, this);
-    btnOk->setStyleType(NFButton::StyleType::Primary);
-    btnOk->setFixedSize(75, 32);
+    btnOk->setStyleType(okDanger ? NFButton::StyleType::Danger
+                                 : NFButton::StyleType::Primary);
+    btnOk->setFixedSize(okDelaySeconds > 0 ? 110 : 75, 32);
     connect(btnOk, &NFButton::clicked, this, &QDialog::accept);
+
+    // 5. 延迟可点：先锁住确定按钮，每秒刷新倒计时，结束后自动解锁
+    if (okDelaySeconds > 0) {
+        btnOk->setEnabled(false);
+
+        int remaining = okDelaySeconds;
+        btnOk->setText(QString("%1 (%2)").arg(okText_).arg(remaining));
+
+        auto *timer = new QTimer(this);
+        timer->setInterval(1000);
+        connect(timer, &QTimer::timeout, this,
+            [this, btnOk, timer, remaining]() mutable {
+                --remaining;
+                if (remaining > 0) {
+                    btnOk->setText(QString("%1 (%2)").arg(okText_).arg(remaining));
+                    return;
+                }
+
+                timer->stop();
+                btnOk->setText(okText_);
+                btnOk->setEnabled(true);
+            });
+        timer->start();
+    }
 
     btnLayout->addWidget(btnCancel);
     btnLayout->addSpacing(10);
