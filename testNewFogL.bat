@@ -1,74 +1,69 @@
 @echo off
-chcp 65001 >nul
-title NewFogL Launcher Test
+chcp 936 >nul
+title NewFogL 启动器测试
 
 :MAIN
+cd /d "%~dp0"
 cls
 echo ========================================
-echo   NewFogL Build + Run
+echo   NewFogL 编译 + 运行
 echo ========================================
 echo.
 
-REM ============ Check for a running launcher window ============
-REM Zombie processes left by crashes have no window, so ignore them
+REM ============ 检查是否还有启动器窗口在运行 ============
+REM 崩溃留下的僵尸进程没有窗口，直接忽略
 :CHECK_RUNNING
 set "RUNCOUNT=0"
 for /f "usebackq delims=" %%A in (`powershell -NoProfile -Command "try { (Get-Process -Name NewFogL -ErrorAction Stop | Where-Object { $_.MainWindowHandle -ne 0 } | Measure-Object).Count } catch { 0 }"`) do set "RUNCOUNT=%%A"
 if "%RUNCOUNT%"=="0" goto BUILD
 
-echo [WARN] NewFogL is still running and will lock the output exe.
-set "killChoice="
-set /p "killChoice=Type run to kill it and rebuild, or out to exit: "
-
-if /i "%killChoice%"=="out" exit /b 0
-if /i "%killChoice%"=="run" (
+echo [警告] NewFogL 仍在运行，会占用要重新生成的 exe。
+choice /c RQ /n /m "[R] 结束进程并重新编译    [Q] 退出 "
+if errorlevel 2 exit /b 0
+if errorlevel 1 (
     taskkill /f /im NewFogL.exe >nul 2>nul
-    echo [INFO] Killing NewFogL, waiting for it to exit...
+    echo [信息] 正在结束 NewFogL，等待进程退出...
     ping -n 3 127.0.0.1 >nul
     goto CHECK_RUNNING
 )
-
-echo [WARN] Invalid input, try again.
-echo.
 goto CHECK_RUNNING
 
 :BUILD
-REM ============ Build ============
-call "%~dp0buildNewFogL.bat" nopause
+cd /d "%~dp0"
+REM ============ 编译 ============
+call "buildNewFogL.bat" nopause
 if errorlevel 1 (
     echo.
-    echo [FAIL] Build failed, cannot run.
+    echo [失败] 编译失败。
     goto ASK_INPUT
 )
 
-REM ============ Locate exe ============
-set "EXE=%~dp0newfogl-launcher\build\Release\NewFogL.exe"
+REM ============ 定位 exe ============
+set "EXE=newfogl-launcher\build\Release\NewFogL.exe"
 if not exist "%EXE%" (
-    echo [ERROR] Not found: %EXE%
+    echo [错误] 找不到文件: %EXE%
     goto ASK_INPUT
 )
 
-REM ============ Run in the same console ============
+REM ============ 在当前控制台运行 ============
 echo.
 echo ========================================
-echo   Running NewFogL
+echo   正在运行 NewFogL
 echo ========================================
 echo.
 
-cd /d "%~dp0newfogl-launcher"
-
-REM /b keeps the same console so chcp 65001 applies to the app output
+REM 用 /b 保持同一个控制台，chcp 936 让后续提示正常显示
 start /b "" "%EXE%"
 
-REM Give the window time to appear before the first check
+REM 给窗口一点出现时间，再做第一次检查
 ping -n 3 127.0.0.1 >nul
 
-echo [INFO] NewFogL started.
-echo   [R] Rebuild and run    [O] Quit
-echo   (Exit notice appears automatically when the launcher closes)
+echo [信息] NewFogL 已启动。
+echo   按 R 重新编译并运行，按 Q 退出
+echo   （启动器关闭后会自动提示退出）
 echo.
 
-REM ============ Poll once per second ============
+REM ============ 每秒轮询一次 ============
 :WAIT_RUNNING
 set "RUNCOUNT=0"
 for /f "usebackq delims=" %%A in (`powershell -NoProfile -Command "try { (Get-Process -Name NewFogL -ErrorAction Stop | Where-Object { $_.MainWindowHandle -ne 0 } | Measure-Object).Count } catch { 0 }"`) do set "RUNCOUNT=%%A"
@@ -76,14 +71,14 @@ for /f "usebackq delims=" %%A in (`powershell -NoProfile -Command "try { (Get-Pr
 if "%RUNCOUNT%"=="0" (
     echo.
     echo ========================================
-    echo   NewFogL.exe has exited
+    echo   NewFogL.exe 已退出
     echo ========================================
     echo.
     goto ASK_INPUT
 )
 
-REM choice times out after 1 second; X means no key pressed
-choice /c ROX /n /t 1 /d X >nul
+REM choice 每次等待 1 秒，X 表示这段时间没有按键
+choice /c RQX /n /t 1 /d X >nul
 if errorlevel 3 goto WAIT_RUNNING
 if errorlevel 2 exit /b 0
 if errorlevel 1 (
@@ -93,16 +88,11 @@ if errorlevel 1 (
 goto WAIT_RUNNING
 
 :ASK_INPUT
-set "choice="
-set /p "choice=Type run to rebuild and run, or out to exit: "
-
-if /i "%choice%"=="run" (
+echo.
+choice /c RQ /n /m "[R] 重新编译并运行    [Q] 退出 "
+if errorlevel 2 exit /b 0
+if errorlevel 1 (
     taskkill /f /im NewFogL.exe >nul 2>nul
     goto MAIN
 )
-if /i "%choice%"=="out" exit /b 0
-
-echo.
-echo [WARN] Invalid input, try again.
-echo.
 goto ASK_INPUT

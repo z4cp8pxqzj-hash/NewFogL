@@ -1,23 +1,23 @@
 @echo off
-chcp 65001 >nul
-title NewFogL ç¼–è¯‘
+chcp 936 >nul
+title NewFogL ±àÒë
 
 echo ========================================
-echo   NewFogL ç¼–è¯‘
+echo   NewFogL ±àÒë
 echo ========================================
 echo.
 
-REM è‡ªåŠ¨æŸ¥æ‰¾ JDK
+REM ×Ô¶¯²éÕÒ JDK
 set "JAVA_HOME="
 
-REM å…ˆæ£€æŸ¥ç¯å¢ƒå˜é‡
+REM ÏÈ¼ì²é»·¾³±äÁ¿
 if defined JAVA_HOME (
     if exist "%JAVA_HOME%\bin\javac.exe" goto :found
 )
-REM åªæœ JDK 21ï¼Œä¸æœå…¶ä»–ç‰ˆæœ¬
+REM Ö»ËÑ JDK 21£¬²»ËÑÆäËû°æ±¾
 set "JAVA_HOME="
 
-REM Eclipse Adoptium çš„ JDK 21
+REM Eclipse Adoptium µÄ JDK 21
 for /d %%i in ("C:\Program Files\Eclipse Adoptium\jdk-21*") do (
     if exist "%%i\bin\javac.exe" (
         set "JAVA_HOME=%%i"
@@ -25,7 +25,7 @@ for /d %%i in ("C:\Program Files\Eclipse Adoptium\jdk-21*") do (
     )
 )
 
-REM Oracle / OpenJDK å®˜æ–¹å®‰è£…è·¯å¾„
+REM Oracle / OpenJDK ¹Ù·½°²×°Â·¾¶
 for /d %%i in ("C:\Program Files\Java\jdk-21*") do (
     if exist "%%i\bin\javac.exe" (
         set "JAVA_HOME=%%i"
@@ -57,41 +57,44 @@ for /d %%i in ("C:\Program Files\Amazon Corretto\jdk21*") do (
     )
 )
 
-echo [é”™è¯¯] æ‰¾ä¸åˆ° JDK 21
+echo [´íÎó] ÕÒ²»µ½ JDK 21
 echo.
-echo è¯·æ£€æŸ¥ï¼š
-echo 1. æ˜¯å¦å®‰è£…äº† JDK 21ï¼ˆä¸æ˜¯ JDK 17ï¼‰
-echo 2. å®‰è£…è·¯å¾„æ˜¯å¦åœ¨ä»¥ä¸‹ç›®å½•ä¹‹ä¸€ï¼š
+echo Çë¼ì²é£º
+echo 1. ÊÇ·ñ°²×°ÁË JDK 21£¨²»ÊÇ JDK 17£©
+echo 2. °²×°Â·¾¶ÊÇ·ñÔÚÒÔÏÂÄ¿Â¼Ö®Ò»£º
 echo    - C:\Program Files\Eclipse Adoptium\jdk-21*
 echo    - C:\Program Files\Java\jdk-21*
 echo    - C:\Program Files\Microsoft\jdk-21*
 echo    - C:\Program Files\Zulu\zulu-21*
 echo    - C:\Program Files\Amazon Corretto\jdk21*
 echo.
-echo ä¸‹è½½åœ°å€: https://adoptium.net/temurin/releases/?version=21
+echo ÏÂÔØµØÖ·: https://adoptium.net/temurin/releases/?version=21
 echo.
 pause
 exit /b 1
 
 :found
-echo [ä¿¡æ¯] ä½¿ç”¨ JDK: %JAVA_HOME%
+echo [ĞÅÏ¢] Ê¹ÓÃ JDK: %JAVA_HOME%
 echo.
 
-REM ç¼–è¯‘ç›®æ ‡
+REM ±àÒëÄ¿±ê
 set "SRC_DIR=newfog-loader\src\main\java"
 set "OUT_DIR=newfog-loader\build\classes"
 
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
 
-echo [ä¿¡æ¯] ç¼–è¯‘ç›®å½•: %SRC_DIR%
-echo [ä¿¡æ¯] è¾“å‡ºç›®å½•: %OUT_DIR%
+echo [ĞÅÏ¢] ±àÒëÄ¿Â¼: %SRC_DIR%
+echo [ĞÅÏ¢] Êä³öÄ¿Â¼: %OUT_DIR%
+echo [ĞÅÏ¢] ÕıÔÚ±àÒë Java Ô´ÎÄ¼ş...
+for /f %%c in ('dir /s /b "%SRC_DIR%\*.java" ^| find /c /v ""') do echo [ĞÅÏ¢] Ô´ÎÄ¼şÊıÁ¿: %%c
+for /f "delims=" %%f in ('dir /s /b "%SRC_DIR%\*.java"') do echo   ±àÒë %%~nxf
 echo.
 
-REM æŸ¥æ‰¾æ‰€æœ‰ .java æ–‡ä»¶å¹¶ç¼–è¯‘
+REM ²éÕÒËùÓĞ .java ÎÄ¼ş²¢±àÒë
 dir /s /b "%SRC_DIR%\*.java" > "%TEMP%\newfogl-sources.txt" 2>nul
 
 if not exist "%TEMP%\newfogl-sources.txt" (
-    echo [é”™è¯¯] æ‰¾ä¸åˆ°ä»»ä½• .java æ–‡ä»¶
+    echo [´íÎó] ÕÒ²»µ½ÈÎºÎ .java ÎÄ¼ş
     pause
     exit /b 1
 )
@@ -100,17 +103,17 @@ if not exist "%TEMP%\newfogl-sources.txt" (
 
 if errorlevel 1 (
     echo.
-    echo [å¤±è´¥] ç¼–è¯‘å‡ºé”™
+    echo [Ê§°Ü] ±àÒë³ö´í
     pause
     exit /b 1
 )
 
 echo.
 echo ========================================
-echo   ç¼–è¯‘æˆåŠŸ
+echo   ±àÒë³É¹¦
 echo ========================================
 echo.
-echo è¾“å‡ºç›®å½•: %OUT_DIR%
+echo Êä³öÄ¿Â¼: %OUT_DIR%
 echo.
 
 if not "%~1"=="nopause" pause

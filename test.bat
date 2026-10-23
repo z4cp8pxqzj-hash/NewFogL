@@ -1,77 +1,94 @@
 @echo off
-chcp 65001 >nul
-title NewFogL æµ‹è¯•
-
-echo ========================================
-echo   NewFogL ç¼–è¯‘ + è¿è¡Œ
-echo ========================================
-echo.
-
-REM ============ è°ƒç”¨ build.bat ç¼–è¯‘ ============
-call "%~dp0build.bat" nopause
-
-if errorlevel 1 (
-    echo.
-    echo [å¤±è´¥] ç¼–è¯‘å¤±è´¥ï¼Œæ— æ³•è¿è¡Œ
-    pause
-    exit /b 1
-)
-
-REM ============ æ‰¾ JDK 21 ============
-set "JAVA_HOME="
-
-for /d %%i in ("C:\Program Files\Java\jdk-21*") do (
-    if exist "%%i\bin\java.exe" set "JAVA_HOME=%%i"
-)
-for /d %%i in ("C:\Program Files\Eclipse Adoptium\jdk-21*") do (
-    if exist "%%i\bin\java.exe" set "JAVA_HOME=%%i"
-)
-for /d %%i in ("C:\Program Files\Microsoft\jdk-21*") do (
-    if exist "%%i\bin\java.exe" set "JAVA_HOME=%%i"
-)
-
-if not defined JAVA_HOME (
-    echo [é”™è¯¯] æ‰¾ä¸åˆ° JDK 21
-    pause
-    exit /b 1
-)
-
-REM ============ æ£€æŸ¥ç¼–è¯‘äº§ç‰© ============
-set "CLASSES=%~dp0newfog-loader\build\classes"
-
-if not exist "%CLASSES%\com\newfogl\loader\Main.class" (
-    echo [é”™è¯¯] æ‰¾ä¸åˆ° Main.class
-    echo è¯·å…ˆè¿è¡Œ build.bat
-    pause
-    exit /b 1
-)
-
-REM ============ mod ç›®å½• ============
-set "MODS_DIR=%~dp0test-mods"
-
-if not exist "%MODS_DIR%" (
-    echo [é”™è¯¯] æ‰¾ä¸åˆ° test-mods ç›®å½•
-    echo è¯·ç¡®è®¤ %MODS_DIR%
-    pause
-    exit /b 1
-)
-
-REM ============ è¿è¡Œ ============
-echo.
-echo ========================================
-echo   è¿è¡Œ Main
-echo ========================================
-echo.
-echo JDK:      %JAVA_HOME%
-echo mods ç›®å½•: %MODS_DIR%
-echo.
+chcp 936 >nul
+title NewFogL ¼ÓÔØÆ÷²âÊÔ
 
 cd /d "%~dp0"
-"%JAVA_HOME%\bin\java" -Dfile.encoding=UTF-8 -cp "newfog-loader\build\classes" com.newfogl.loader.Main "%MODS_DIR%"
+
+set "MODS_DIR=test-mods"
+set "CLASSES=newfog-loader\build\classes"
+set "CACHE_DIR=newfog-loader\build\cache"
+set "VERSION_DIR=test-mc\versions\test"
+set "CONFIG_FILE=%VERSION_DIR%\instance.json"
+set "LOG_FILE=newfog-loader\build\logs\runtime.log"
+
+:START
+cd /d "%~dp0"
+cls
+echo ========================================
+echo   NewFogL ¼ÓÔØÆ÷ ±àÒë + ÔËÐÐ
+echo ========================================
+echo.
+
+REM ============ µ÷ÓÃ build.bat ±àÒë ============
+call "build.bat" nopause
+if errorlevel 1 (
+    echo.
+    echo [Ê§°Ü] ±àÒëÊ§°Ü¡£
+    goto ASK_INPUT
+)
+
+REM ============ ²éÕÒ JDK 21 ============
+set "JAVA_HOME21="
+for /d %%i in ("C:\Program Files\Java\jdk-21*") do (
+    if exist "%%i\bin\java.exe" set "JAVA_HOME21=%%i"
+)
+for /d %%i in ("C:\Program Files\Eclipse Adoptium\jdk-21*") do (
+    if exist "%%i\bin\java.exe" set "JAVA_HOME21=%%i"
+)
+for /d %%i in ("C:\Program Files\Microsoft\jdk-21*") do (
+    if exist "%%i\bin\java.exe" set "JAVA_HOME21=%%i"
+)
+if not defined JAVA_HOME21 (
+    echo [´íÎó] ÕÒ²»µ½ JDK 21¡£
+    goto ASK_INPUT
+)
+
+if not exist "%CLASSES%\com\newfogl\loader\Main.class" (
+    echo [´íÎó] ÕÒ²»µ½ Main.class¡£
+    goto ASK_INPUT
+)
+if not exist "%MODS_DIR%" (
+    echo [´íÎó] ÕÒ²»µ½ test-mods Ä¿Â¼¡£
+    goto ASK_INPUT
+)
+
+REM ============ ×¼±¸²âÊÔÂ·¾¶ ============
+if not exist "%VERSION_DIR%" mkdir "%VERSION_DIR%"
+if not exist "%CACHE_DIR%" mkdir "%CACHE_DIR%"
+if not exist "newfog-loader\build\logs" mkdir "newfog-loader\build\logs"
+
+REM ============ ÔËÐÐ ============
+echo.
+echo ========================================
+echo   ÕýÔÚÔËÐÐ¼ÓÔØÆ÷
+echo ========================================
+echo.
+echo JDK:     %JAVA_HOME21%
+echo mods:    %MODS_DIR%
+echo ÊµÀýÄ¿Â¼: %VERSION_DIR%
+echo.
+
+REM ¼ÓÔØÆ÷Êä³öÊÇ UTF-8£ºÔËÐÐÆÚ¼ä°Ñ¿ØÖÆÌ¨ÇÐµ½ 65001£¬Ö±½ÓÊµÊ±ÏÔÊ¾£»
+REM ½áÊøºóÁ¢¿ÌÇÐ»Ø 936£¬ºóÃæµÄÖÐÎÄÌáÊ¾ÈÔÈ»Õý³£
+chcp 65001 >nul
+"%JAVA_HOME21%\bin\java" -Dfile.encoding=UTF-8 -cp "%CLASSES%" com.newfogl.loader.Main ^
+ --instance test ^
+ --mods-dir "%MODS_DIR%" ^
+ --cache-dir "%CACHE_DIR%" ^
+ --versions-dir "%VERSION_DIR%" ^
+ --config "%CONFIG_FILE%" ^
+ --log-file "%LOG_FILE%"
+set "RC=%ERRORLEVEL%"
+chcp 936 >nul
 
 echo.
 echo ========================================
-echo   è¿è¡Œç»“æŸ
+echo   ÔËÐÐ½áÊø£¬ÍË³öÂë: %RC%
 echo ========================================
+
+:ASK_INPUT
 echo.
-pause
+choice /c RQ /n /m "[R] ÖØÐÂ±àÒë²¢ÔËÐÐ    [Q] ÍË³ö "
+if errorlevel 2 exit /b 0
+if errorlevel 1 goto START
+goto ASK_INPUT
