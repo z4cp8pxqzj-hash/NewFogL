@@ -53,7 +53,7 @@ public final class ForgeInstaller {
      * @param javaPath     Java 可执行文件（Java 17 或 21 均可）
      * @param installerJar Forge 安装器 jar
      * @param mcDir        .minecraft 根目录
-     * @param versionId    版本目录名，如 1.20.1-forge-47.4.26
+     * @param versionId    版本目录名，如 1.20.1-forge-47.4.28
      * @param markerFile   安装标记文件
      * @return 安装成功或已安装返回 true
      */

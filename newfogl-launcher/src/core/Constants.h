@@ -30,9 +30,9 @@ namespace NewFogL {
     constexpr const char* GAME_VERSION = "1.20.1";
 
     // ============ 三大加载器版本 ============
-    constexpr const char* FORGE_VERSION = "47.4.26";
-    constexpr const char* NEOFORGE_VERSION = "47.1.100";
-    constexpr const char* FABRIC_LOADER_VERSION = "0.15.11";
+    constexpr const char* FORGE_VERSION = "47.4.28";
+    constexpr const char* NEOFORGE_VERSION = "47.1.106";
+    constexpr const char* FABRIC_LOADER_VERSION = "0.20.1";
     constexpr const char* FABRIC_API_VERSION = "0.92.12+1.20.1";
 
     // ============ 目录名（相对 .minecraft） ============
