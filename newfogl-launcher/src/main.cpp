@@ -6,9 +6,11 @@
 #include "core/Config.h"
 #include "core/Logger.h"
 #include "core/PathResolver.h"
+#include "core/RuntimeDeployer.h"
 #include "ui/DisclaimerDialog.h"
 #include "ui/MainWindow.h"
 #include "ui/MemoryGuard.h"
+#include "ui/NFDialog.h"
 
 // 静态 Qt 下插件不会自动注册，必须显式导入：
 // 平台插件决定窗口能不能起来，样式插件决定 Widgets 用不用原生 Windows 外观
@@ -62,6 +64,17 @@ int main(int argc, char *argv[]) {
 
     // 背景图片目录：用户把图片放进来，设置页扫描
     QDir().mkpath(QString::fromStdString(NewFogL::PathResolver::getBackgroundsDir()));
+
+    // 首次运行：把内置的 jre-17 / jre-21 释放到 <exe目录>\runtime
+    {
+        std::string runtimeError;
+        if (!NewFogL::RuntimeDeployer::ensureDeployed(runtimeError)) {
+            NFDialog dlg("运行环境缺失",
+                         QString::fromStdString(runtimeError), false, nullptr);
+            dlg.exec();
+            return 5;
+        }
+    }
 
     // 内存不足时先让用户决定：退出，或承担写入失败的风险继续
     if (!NewFogL::ensureEnoughMemory()) {

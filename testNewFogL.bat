@@ -1,28 +1,28 @@
 @echo off
-chcp 936 >nul
-title NewFogL Æô¶¯Æ÷²âÊÔ
+chcp 65001 >nul
+title NewFogL å¯åŠ¨å™¨æµ‹è¯•
 
 :MAIN
 cd /d "%~dp0"
 cls
 echo ========================================
-echo   NewFogL ±àÒë + ÔËÐÐ
+echo   NewFogL ç¼–è¯‘ + è¿è¡Œ
 echo ========================================
 echo.
 
-REM ============ ¼ì²éÊÇ·ñ»¹ÓÐÆô¶¯Æ÷´°¿ÚÔÚÔËÐÐ ============
-REM ±ÀÀ£ÁôÏÂµÄ½©Ê¬½ø³ÌÃ»ÓÐ´°¿Ú£¬Ö±½ÓºöÂÔ
+REM ============ æ£€æŸ¥æ˜¯å¦è¿˜æœ‰å¯åŠ¨å™¨çª—å£åœ¨è¿è¡Œ ============
+REM å´©æºƒç•™ä¸‹çš„åƒµå°¸è¿›ç¨‹æ²¡æœ‰çª—å£ï¼Œç›´æŽ¥å¿½ç•¥
 :CHECK_RUNNING
 set "RUNCOUNT=0"
 for /f "usebackq delims=" %%A in (`powershell -NoProfile -Command "try { (Get-Process -Name NewFogL -ErrorAction Stop | Where-Object { $_.MainWindowHandle -ne 0 } | Measure-Object).Count } catch { 0 }"`) do set "RUNCOUNT=%%A"
 if "%RUNCOUNT%"=="0" goto BUILD
 
-echo [¾¯¸æ] NewFogL ÈÔÔÚÔËÐÐ£¬»áÕ¼ÓÃÒªÖØÐÂÉú³ÉµÄ exe¡£
-choice /c RQ /n /m "[R] ½áÊø½ø³Ì²¢ÖØÐÂ±àÒë    [Q] ÍË³ö "
+echo [è­¦å‘Š] NewFogL ä»åœ¨è¿è¡Œï¼Œä¼šå ç”¨è¦é‡æ–°ç”Ÿæˆçš„ exeã€‚
+choice /c RQ /n /m "[R] ç»“æŸè¿›ç¨‹å¹¶é‡æ–°ç¼–è¯‘    [Q] é€€å‡º "
 if errorlevel 2 exit /b 0
 if errorlevel 1 (
     taskkill /f /im NewFogL.exe >nul 2>nul
-    echo [ÐÅÏ¢] ÕýÔÚ½áÊø NewFogL£¬µÈ´ý½ø³ÌÍË³ö...
+    echo [ä¿¡æ¯] æ­£åœ¨ç»“æŸ NewFogLï¼Œç­‰å¾…è¿›ç¨‹é€€å‡º...
     ping -n 3 127.0.0.1 >nul
     goto CHECK_RUNNING
 )
@@ -30,40 +30,39 @@ goto CHECK_RUNNING
 
 :BUILD
 cd /d "%~dp0"
-REM ============ ±àÒë ============
+REM ============ ç¼–è¯‘ ============
 call "buildNewFogL.bat" nopause
 if errorlevel 1 (
     echo.
-    echo [Ê§°Ü] ±àÒëÊ§°Ü¡£
+    echo [å¤±è´¥] ç¼–è¯‘å¤±è´¥ã€‚
     goto ASK_INPUT
 )
 
-REM ============ ¶¨Î» exe ============
+REM ============ å®šä½ exe ============
 set "EXE=newfogl-launcher\build\Release\NewFogL.exe"
 if not exist "%EXE%" (
-    echo [´íÎó] ÕÒ²»µ½ÎÄ¼þ: %EXE%
+    echo [é”™è¯¯] æ‰¾ä¸åˆ°æ–‡ä»¶: %EXE%
     goto ASK_INPUT
 )
 
-REM ============ ÔÚµ±Ç°¿ØÖÆÌ¨ÔËÐÐ ============
+REM ============ åœ¨å½“å‰æŽ§åˆ¶å°è¿è¡Œ ============
 echo.
 echo ========================================
-echo   ÕýÔÚÔËÐÐ NewFogL
+echo   æ­£åœ¨è¿è¡Œ NewFogL
 echo ========================================
 echo.
 
-REM ÓÃ /b ±£³ÖÍ¬Ò»¸ö¿ØÖÆÌ¨£¬chcp 936 ÈÃºóÐøÌáÊ¾Õý³£ÏÔÊ¾
 start /b "" "%EXE%"
 
-REM ¸ø´°¿ÚÒ»µã³öÏÖÊ±¼ä£¬ÔÙ×öµÚÒ»´Î¼ì²é
+REM ç»™çª—å£ä¸€ç‚¹å‡ºçŽ°æ—¶é—´ï¼Œå†åšç¬¬ä¸€æ¬¡æ£€æŸ¥
 ping -n 3 127.0.0.1 >nul
 
-echo [ÐÅÏ¢] NewFogL ÒÑÆô¶¯¡£
-echo   °´ R ÖØÐÂ±àÒë²¢ÔËÐÐ£¬°´ Q ÍË³ö
-echo   £¨Æô¶¯Æ÷¹Ø±Õºó»á×Ô¶¯ÌáÊ¾ÍË³ö£©
+echo [ä¿¡æ¯] NewFogL å·²å¯åŠ¨ã€‚
+echo   æŒ‰ R é‡æ–°ç¼–è¯‘å¹¶è¿è¡Œï¼ŒæŒ‰ Q é€€å‡º
+echo   ï¼ˆå¯åŠ¨å™¨å…³é—­åŽä¼šè‡ªåŠ¨æç¤ºé€€å‡ºï¼‰
 echo.
 
-REM ============ Ã¿ÃëÂÖÑ¯Ò»´Î ============
+REM ============ æ¯ç§’è½®è¯¢ä¸€æ¬¡ ============
 :WAIT_RUNNING
 set "RUNCOUNT=0"
 for /f "usebackq delims=" %%A in (`powershell -NoProfile -Command "try { (Get-Process -Name NewFogL -ErrorAction Stop | Where-Object { $_.MainWindowHandle -ne 0 } | Measure-Object).Count } catch { 0 }"`) do set "RUNCOUNT=%%A"
@@ -71,13 +70,13 @@ for /f "usebackq delims=" %%A in (`powershell -NoProfile -Command "try { (Get-Pr
 if "%RUNCOUNT%"=="0" (
     echo.
     echo ========================================
-    echo   NewFogL.exe ÒÑÍË³ö
+    echo   NewFogL.exe å·²é€€å‡º
     echo ========================================
     echo.
     goto ASK_INPUT
 )
 
-REM choice Ã¿´ÎµÈ´ý 1 Ãë£¬X ±íÊ¾Õâ¶ÎÊ±¼äÃ»ÓÐ°´¼ü
+REM choice æ¯æ¬¡ç­‰å¾… 1 ç§’ï¼ŒX è¡¨ç¤ºè¿™æ®µæ—¶é—´æ²¡æœ‰æŒ‰é”®
 choice /c RQX /n /t 1 /d X >nul
 if errorlevel 3 goto WAIT_RUNNING
 if errorlevel 2 exit /b 0
@@ -89,7 +88,7 @@ goto WAIT_RUNNING
 
 :ASK_INPUT
 echo.
-choice /c RQ /n /m "[R] ÖØÐÂ±àÒë²¢ÔËÐÐ    [Q] ÍË³ö "
+choice /c RQ /n /m "[R] é‡æ–°ç¼–è¯‘å¹¶è¿è¡Œ    [Q] é€€å‡º "
 if errorlevel 2 exit /b 0
 if errorlevel 1 (
     taskkill /f /im NewFogL.exe >nul 2>nul

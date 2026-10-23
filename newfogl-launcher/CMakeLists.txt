@@ -30,6 +30,8 @@ set(SOURCES
     src/core/Logger.cpp
     src/core/PathResolver.h
     src/core/PathResolver.cpp
+    src/core/RuntimeDeployer.h
+    src/core/RuntimeDeployer.cpp
     src/core/Config.h
     src/core/Config.cpp
     src/core/Sha1.h
@@ -145,6 +147,25 @@ set(SOURCES
 )
 
 add_executable(NewFogL ${SOURCES})
+
+# 内置运行环境：压缩包存在才嵌入，避免开发时因缺文件配置失败
+set(NF_RUNTIME_ZIPS "")
+foreach(zip_name jre-17.zip jre-21.zip)
+    set(zip_path "${CMAKE_CURRENT_SOURCE_DIR}/resources/runtime/${zip_name}")
+    if(EXISTS "${zip_path}")
+        list(APPEND NF_RUNTIME_ZIPS "${zip_path}")
+    endif()
+endforeach()
+
+if(NF_RUNTIME_ZIPS)
+    qt_add_resources(NewFogL "nfruntime"
+        PREFIX "/runtime"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources/runtime"
+        FILES ${NF_RUNTIME_ZIPS})
+    message(STATUS "内置运行环境: ${NF_RUNTIME_ZIPS}")
+else()
+    message(STATUS "未找到 runtime 压缩包，跳过内置（可用 tools/prepare-runtime.ps1 生成）")
+endif()
 
 target_include_directories(NewFogL PRIVATE
     src
