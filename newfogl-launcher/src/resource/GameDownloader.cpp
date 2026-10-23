@@ -1,7 +1,12 @@
 #include "resource/GameDownloader.h"
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <thread>
+#include <unordered_set>
 #include <vector>
 #include <algorithm>
 
@@ -386,41 +391,136 @@ namespace NewFogL {
             }
         }
 
+        // 去重：不同库可能声明同一个 artifact 路径，并发写会产生 .part 冲突
+        {
+            std::vector<DownloadTask> unique;
+            unique.reserve(tasks.size());
+            std::unordered_set<std::string> seen;
+            for (const auto& task : tasks) {
+                if (seen.insert(task.savePath).second) {
+                    unique.push_back(task);
+                }
+            }
+            tasks.swap(unique);
+        }
+
         // 统计总量
         for (const auto& task : tasks) {
             totalBytes += task.size;
         }
         const int filesTotal = extraFiles + static_cast<int>(tasks.size());
 
+        // 并发线程数：取配置值，限制在 1~8，且不超过任务数
+        int threadCount = cfg.download.maxThreads;
+        if (threadCount < 1) threadCount = 1;
+        if (threadCount > 8) threadCount = 8;
+        if (static_cast<std::size_t>(threadCount) > tasks.size()) {
+            threadCount = static_cast<int>(tasks.size());
+        }
+
         Logger::instance().info(kLogModule,
             "待下载文件: " + std::to_string(filesTotal)
-            + "，预计字节: " + std::to_string(totalBytes));
+            + "，预计字节: " + std::to_string(totalBytes)
+            + "，并发线程: " + std::to_string(threadCount));
 
-        // 6. 逐个下载
-        long long baseBytes = indexBytes;
-        for (std::size_t i = 0; i < tasks.size(); ++i) {
-            long long fileDone = 0;
-
-            auto onFileProgress = [&](const DownloadProgress& p) {
-                fileDone = p.bytesDone;
-                if (!progress) return;
-
-                GameDownloadProgress gp;
-                gp.filesDone   = extraFiles + static_cast<int>(i);
-                gp.filesTotal  = filesTotal;
-                gp.bytesDone   = baseBytes + fileDone;
-                gp.bytesTotal  = totalBytes + indexBytes;
-                gp.currentFile = tasks[i].savePath;
-                progress(gp);
-            };
-
-            std::string fileError;
-            if (!FileDownloader::download(tasks[i], onFileProgress, fileError)) {
-                error = "下载失败: " + tasks[i].url + "（" + fileError + "）";
-                return false;
+        if (tasks.empty()) {
+            if (progress) {
+                GameDownloadProgress done;
+                done.filesDone   = filesTotal;
+                done.filesTotal  = filesTotal;
+                done.bytesDone   = indexBytes;
+                done.bytesTotal  = indexBytes;
+                progress(done);
             }
+            Logger::instance().info(kLogModule, "原版核心下载完成: " + instanceName);
+            return true;
+        }
 
-            baseBytes += (tasks[i].size > 0) ? tasks[i].size : fileDone;
+        // 6. 并发下载：任务队列 + 原子计数 + 首个错误即中止
+        std::atomic<std::size_t> nextIndex{0};
+        std::atomic<long long>   bytesDone{indexBytes};
+        std::atomic<int>         filesDone{extraFiles};
+        std::atomic<bool>        aborted{false};
+
+        std::mutex errorMutex;
+        std::string firstError;
+
+        // 进度回调加锁串行化，并按 100ms 节流，避免几千个资源把 UI 刷爆
+        std::mutex progressMutex;
+        auto lastReport = std::chrono::steady_clock::now()
+                        - std::chrono::seconds(1);
+
+        auto reportProgress = [&](const std::string& currentFile, bool force) {
+            if (!progress) return;
+
+            std::lock_guard<std::mutex> lock(progressMutex);
+            const auto now = std::chrono::steady_clock::now();
+            if (!force
+                && now - lastReport < std::chrono::milliseconds(100)) {
+                return;
+            }
+            lastReport = now;
+
+            GameDownloadProgress gp;
+            gp.filesDone   = filesDone.load();
+            gp.filesTotal  = filesTotal;
+            gp.bytesDone   = bytesDone.load();
+            gp.bytesTotal  = totalBytes + indexBytes;
+            gp.currentFile = currentFile;
+            progress(gp);
+        };
+
+        auto worker = [&]() {
+            while (!aborted.load(std::memory_order_relaxed)) {
+                const std::size_t i = nextIndex.fetch_add(1);
+                if (i >= tasks.size()) break;
+
+                long long reported = 0;
+                auto onFileProgress = [&](const DownloadProgress& p) {
+                    const long long delta = p.bytesDone - reported;
+                    if (delta > 0) {
+                        reported = p.bytesDone;
+                        bytesDone.fetch_add(delta, std::memory_order_relaxed);
+                    }
+                    reportProgress(tasks[i].savePath, false);
+                };
+
+                std::string fileError;
+                if (!FileDownloader::download(tasks[i], onFileProgress, fileError)) {
+                    {
+                        std::lock_guard<std::mutex> lock(errorMutex);
+                        if (firstError.empty()) {
+                            firstError = "下载失败: " + tasks[i].url
+                                       + "（" + fileError + "）";
+                        }
+                    }
+                    aborted.store(true);
+                    break;
+                }
+
+                // 已存在被跳过的文件可能只回调一次，这里补齐未上报的字节数
+                const long long expected = tasks[i].size;
+                if (expected > reported) {
+                    bytesDone.fetch_add(expected - reported, std::memory_order_relaxed);
+                }
+
+                filesDone.fetch_add(1);
+                reportProgress(tasks[i].savePath, true);
+            }
+        };
+
+        std::vector<std::thread> workers;
+        workers.reserve(static_cast<std::size_t>(threadCount));
+        for (int i = 0; i < threadCount; ++i) {
+            workers.emplace_back(worker);
+        }
+        for (auto& t : workers) {
+            t.join();
+        }
+
+        if (!firstError.empty()) {
+            error = firstError;
+            return false;
         }
 
         if (progress) {
