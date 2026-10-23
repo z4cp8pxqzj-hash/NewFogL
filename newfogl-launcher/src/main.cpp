@@ -8,6 +8,7 @@
 #include "core/PathResolver.h"
 #include "ui/DisclaimerDialog.h"
 #include "ui/MainWindow.h"
+#include "ui/MemoryGuard.h"
 
 // 静态 Qt 下插件不会自动注册，必须显式导入：
 // 平台插件决定窗口能不能起来，样式插件决定 Widgets 用不用原生 Windows 外观
@@ -59,6 +60,11 @@ int main(int argc, char *argv[]) {
 
     // 背景图片目录：用户把图片放进来，设置页扫描
     QDir().mkpath(QString::fromStdString(NewFogL::PathResolver::getBackgroundsDir()));
+
+    // 内存不足时先让用户决定：退出，或承担写入失败的风险继续
+    if (!NewFogL::ensureEnoughMemory()) {
+        return 0;
+    }
 
     NewFogL::GlobalConfig cfg;
     if (QFileInfo::exists(configFile)) {
