@@ -20,6 +20,7 @@
  *   · 应用类型为“个人 Microsoft 帐户”，端点固定用 consumers
  *   · Xbox Live / XSTS 的错误码会翻译成可读提示
  *   · 登录成功后 Minecraft 令牌与微软刷新令牌都经 DPAPI 加密
+ *   · 玩家档案里的皮肤地址一并保存，供 Sidebar 生成头像
  *
  * @author NewFogL
  * @since 1.0.0
@@ -293,6 +294,15 @@ namespace NewFogL {
             const nlohmann::json j = nlohmann::json::parse(profile.body);
             result.username = j.value("name", "");
             result.uuid     = j.value("id", "");
+
+            // 档案里的 skins 数组按顺序给出账号皮肤纹理，取第一个即可
+            // 统一改用 https，避免明文下载纹理
+            if (j.contains("skins") && j["skins"].is_array() && !j["skins"].empty()) {
+                result.skinUrl = j["skins"][0].value("url", "");
+                if (result.skinUrl.rfind("http://", 0) == 0) {
+                    result.skinUrl.replace(0, 7, "https://");
+                }
+            }
         } catch (const std::exception&) {
             result.message = "玩家档案无法解析。";
             return result;
@@ -321,38 +331,39 @@ namespace NewFogL {
         std::error_code ec;
         std::filesystem::create_directories(p.parent_path(), ec);
 
-        GlobalConfig cfg = Config::loadGlobal(configPath);
+        // 读改写放进同一把锁，避免与设置页保存互相覆盖
+        Config::updateGlobal(configPath, [&result](GlobalConfig& cfg) {
+            bool replaced = false;
+            for (auto& acc : cfg.accounts) {
+                if (acc.type != "microsoft") continue;
+                if (acc.uuid == result.uuid || acc.username == result.username) {
+                    acc.username     = result.username;
+                    acc.uuid         = result.uuid;
+                    acc.skinUrl      = result.skinUrl;
+                    acc.accessToken  = TokenCrypto::protect(result.accessToken);
+                    acc.refreshToken = TokenCrypto::protect(result.refreshToken);
+                    acc.isDefault    = true;
+                    replaced = true;
+                } else {
+                    acc.isDefault = false;
+                }
+            }
 
-        bool replaced = false;
-        for (auto& acc : cfg.accounts) {
-            if (acc.type != "microsoft") continue;
-            if (acc.uuid == result.uuid || acc.username == result.username) {
+            if (!replaced) {
+                for (auto& acc : cfg.accounts) acc.isDefault = false;
+
+                Account acc;
+                acc.id           = result.uuid;
+                acc.type         = "microsoft";
                 acc.username     = result.username;
                 acc.uuid         = result.uuid;
+                acc.skinUrl      = result.skinUrl;
                 acc.accessToken  = TokenCrypto::protect(result.accessToken);
                 acc.refreshToken = TokenCrypto::protect(result.refreshToken);
                 acc.isDefault    = true;
-                replaced = true;
-            } else {
-                acc.isDefault = false;
+                cfg.accounts.push_back(acc);
             }
-        }
-
-        if (!replaced) {
-            for (auto& acc : cfg.accounts) acc.isDefault = false;
-
-            Account acc;
-            acc.id           = result.uuid;
-            acc.type         = "microsoft";
-            acc.username     = result.username;
-            acc.uuid         = result.uuid;
-            acc.accessToken  = TokenCrypto::protect(result.accessToken);
-            acc.refreshToken = TokenCrypto::protect(result.refreshToken);
-            acc.isDefault    = true;
-            cfg.accounts.push_back(acc);
-        }
-
-        Config::saveGlobal(configPath, cfg);
+        });
         error.clear();
         return true;
     }

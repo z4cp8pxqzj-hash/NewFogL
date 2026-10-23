@@ -121,6 +121,11 @@ namespace NewFogL {
             return false;
         }
 
+        // 禁止 HTTPS 重定向降级到 HTTP，避免下载内容被中间人替换
+        DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY,
+                         &redirectPolicy, sizeof(redirectPolicy));
+
         if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
             error = "WinHttpSendRequest 失败: " + task.url;
@@ -169,6 +174,11 @@ namespace NewFogL {
         long long done = 0;
         std::vector<char> buffer(kChunkSize);
 
+        // 实际接收量上限：防止服务端无视 Content-Length 无限推流写满磁盘
+        const long long maxBytes = task.size > 0
+            ? task.size + 1024LL * 1024
+            : 2LL * 1024 * 1024 * 1024;
+
         while (true) {
             DWORD available = 0;
             if (!WinHttpQueryDataAvailable(request.h, &available)) {
@@ -191,6 +201,13 @@ namespace NewFogL {
 
             out.write(buffer.data(), static_cast<std::streamsize>(read));
             done += read;
+
+            if (done > maxBytes) {
+                out.close();
+                std::filesystem::remove(std::filesystem::path(toWide(partPath)), ec);
+                error = "接收数据超过预期大小: " + task.url;
+                return false;
+            }
 
             if (progress) {
                 progress(DownloadProgress{ done, total });

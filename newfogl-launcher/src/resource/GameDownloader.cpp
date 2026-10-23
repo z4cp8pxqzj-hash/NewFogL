@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <vector>
+#include <algorithm>
 
 #include <windows.h>
 
@@ -127,13 +128,40 @@ namespace NewFogL {
         }
 
         /**
+         * 检查路径中是否含有上跳段（..）
+         *
+         * @param path 待检查路径
+         * @return 含有上跳段返回 true
+         *
+         * 注意事项：
+         *   · 库与资源的相对路径来自远端 JSON，可能被篡改；
+         *     含 .. 的路径会写到实例目录之外，必须丢弃
+         */
+        bool hasPathEscape(const std::string& path) {
+            std::string normalized = path;
+            std::replace(normalized.begin(), normalized.end(), '\\', '/');
+
+            size_t start = 0;
+            while (start <= normalized.size()) {
+                size_t end = normalized.find('/', start);
+                if (end == std::string::npos) end = normalized.size();
+
+                if (normalized.compare(start, end - start, "..") == 0) {
+                    return true;
+                }
+                start = end + 1;
+            }
+            return false;
+        }
+
+        /**
          * 追加一个下载任务
          *
-         * @param tasks   任务列表
-         * @param url     下载地址
-         * @param path    保存路径
-         * @param sha1    预期 SHA-1
-         * @param size    预期大小
+         * @param tasks 任务列表
+         * @param url   下载地址
+         * @param path  保存路径
+         * @param sha1  期望的 SHA-1
+         * @param size  文件大小
          */
         void addTask(std::vector<DownloadTask>& tasks,
                      const std::string& url,
@@ -141,6 +169,9 @@ namespace NewFogL {
                      const std::string& sha1,
                      long long size) {
             if (url.empty() || path.empty()) return;
+
+            // 远端元数据不可信：路径含上跳段时直接丢弃
+            if (hasPathEscape(path)) return;
 
             DownloadTask task;
             task.url      = url;

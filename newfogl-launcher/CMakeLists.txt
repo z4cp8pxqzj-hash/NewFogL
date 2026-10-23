@@ -42,11 +42,13 @@ set(SOURCES
     src/auth/MicrosoftAuth.h
     src/auth/MicrosoftAuth.cpp
 
-    src/net/HttpClient.h
+       src/net/HttpClient.h
     src/net/HttpClient.cpp
     src/net/FileDownloader.h
     src/net/FileDownloader.cpp
 
+    src/resource/GameDownloader.h
+    src/resource/GameDownloader.cpp
     src/fs/FileUtil.h
     src/fs/FileUtil.cpp
     src/fs/HardLink.h
@@ -136,6 +138,9 @@ set(SOURCES
     src/ui/DisclaimerPanel.cpp
     src/ui/LoginDialog.h
     src/ui/LoginDialog.cpp
+    src/auth/AvatarLoader.h
+    src/auth/AvatarLoader.cpp
+    src/ui/InstanceWidgets.h
 
 )
 

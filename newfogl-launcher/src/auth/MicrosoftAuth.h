@@ -14,6 +14,7 @@
  *
  * 不负责：
  *   · 登录界面（由 LoginDialog 负责）
+ *   · 头像生成（由 AvatarLoader 负责）
  *   · 令牌的后续校验与刷新（由 AuthService 负责）
  *
  * 依赖：
@@ -24,6 +25,7 @@
  *
  * 被依赖：
  *   · ui/LoginDialog - 登录窗口
+ *   · ui/Sidebar - 退出登录时清理账号
  *
  * 说明：
  *   · 应用注册为“个人 Microsoft 帐户”，端点必须用 consumers；
@@ -54,6 +56,7 @@ namespace NewFogL {
         bool        ok = false;
         std::string username;      // 玩家名
         std::string uuid;          // 玩家 UUID
+        std::string skinUrl;       // 皮肤纹理地址，可为空
         std::string accessToken;   // Minecraft 访问令牌
         std::string refreshToken;  // 微软刷新令牌
         std::string message;       // 失败原因或成功说明

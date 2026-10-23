@@ -1,4 +1,6 @@
 #include "LoginDialog.h"
+#include <thread>
+#include <QApplication>
 
 #include <QClipboard>
 #include <QCloseEvent>
@@ -40,10 +42,8 @@ LoginDialog::LoginDialog(QWidget* parent) : QDialog(parent) {
 }
 
 LoginDialog::~LoginDialog() {
-    cancelled_ = true;
-    if (worker_ && worker_->isRunning()) {
-        worker_->wait(3000);
-    }
+    // 只置取消标志：工作线程不访问本对象，窗口可以安全销毁
+    stopPolling();
 }
 
 void LoginDialog::setupUi() {
@@ -163,32 +163,35 @@ void LoginDialog::startDeviceFlow() {
 }
 
 void LoginDialog::startPolling() {
-    cancelled_ = false;
+    auto cancelled = std::make_shared<std::atomic<bool>>(false);
+    cancelled_ = cancelled;
 
-    worker_ = QThread::create([this]() {
+    const NewFogL::DeviceCodeInfo info = code_;
+    QPointer<LoginDialog> guard(this);
+
+    // 线程只捕获共享状态与弱引用，不直接持有本对象；
+    // 窗口提前销毁时，回调在 GUI 线程判断 guard 为空后直接丢弃
+    std::thread([guard, info, cancelled]() {
         NewFogL::LoginResult result =
             NewFogL::MicrosoftAuth::pollAndLogin(
-                code_, [this]() { return cancelled_.load(); });
+                info, [cancelled]() { return cancelled->load(); });
 
         if (result.ok) {
             std::string saveError;
             NewFogL::MicrosoftAuth::saveAccount(result, saveError);
         }
 
-        QMetaObject::invokeMethod(this,
-            [this, result]() { onLoginFinished(result); },
-            Qt::QueuedConnection);
-    });
-
-    connect(worker_, &QThread::finished, worker_, &QObject::deleteLater);
-    worker_->start();
+        // 应用可能已退出：qApp 为空时直接丢弃结果，避免向空对象投递事件
+        if (qApp) {
+            QMetaObject::invokeMethod(qApp, [guard, result]() {
+                if (guard) guard->onLoginFinished(result);
+            }, Qt::QueuedConnection);
+        }
+    }).detach();
 }
 
 void LoginDialog::stopPolling() {
-    cancelled_ = true;
-    if (worker_ && worker_->isRunning()) {
-        worker_->wait(2000);
-    }
+    if (cancelled_) cancelled_->store(true);
 }
 
 void LoginDialog::setStatus(const QString& text) {

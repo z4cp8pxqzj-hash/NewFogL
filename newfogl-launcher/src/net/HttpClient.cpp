@@ -117,6 +117,11 @@ namespace NewFogL {
             return resp;
         }
 
+        // 禁止 HTTPS 重定向降级到 HTTP，避免响应被中间人替换
+        DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        WinHttpSetOption(requestHandle.h, WINHTTP_OPTION_REDIRECT_POLICY,
+                         &redirectPolicy, sizeof(redirectPolicy));
+
         WinHttpAddRequestHeaders(requestHandle.h, L"Accept: application/json",
                                  static_cast<DWORD>(-1), WINHTTP_ADDREQ_FLAG_ADD);
 
@@ -156,6 +161,10 @@ namespace NewFogL {
                             WINHTTP_NO_HEADER_INDEX);
         resp.statusCode = static_cast<int>(status);
 
+        // 响应体上限：异常或恶意响应不应耗尽进程内存
+        constexpr size_t kMaxBodySize = 16ULL * 1024 * 1024;
+        size_t totalRead = 0;
+
         DWORD available = 0;
         do {
             available = 0;
@@ -172,6 +181,15 @@ namespace NewFogL {
                 break;
             }
             chunk.resize(read);
+
+            totalRead += read;
+            if (totalRead > kMaxBodySize) {
+                resp.error = "响应体超过大小上限";
+                resp.body.clear();
+                resp.statusCode = 0;
+                break;
+            }
+
             resp.body += chunk;
         } while (available > 0);
 

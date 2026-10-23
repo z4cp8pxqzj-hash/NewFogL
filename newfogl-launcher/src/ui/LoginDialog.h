@@ -3,11 +3,11 @@
 #include <QDialog>
 #include <QPointer>
 #include <atomic>
+#include <memory>
 
 #include "auth/MicrosoftAuth.h"
 
 class QLabel;
-class QThread;
 class NFButton;
 
 /**
@@ -83,8 +83,9 @@ private:
     void onLoginFinished(const NewFogL::LoginResult& result);
 
     NewFogL::DeviceCodeInfo code_;
-    std::atomic<bool>      cancelled_{false};
-    QPointer<QThread>      worker_;
+
+    // 取消标志由 UI 与工作线程共享；线程不持有本对象指针
+    std::shared_ptr<std::atomic<bool>> cancelled_;
 
     QLabel*    codeLabel_   = nullptr;
     QLabel*    statusLabel_ = nullptr;
