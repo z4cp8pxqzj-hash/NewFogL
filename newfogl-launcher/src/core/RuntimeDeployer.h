@@ -3,44 +3,96 @@
 #include <string>
 
 /**
- * RuntimeDeployer.h - 内置运行环境释放
+ * RuntimeDeployer.h - 内置资源释放与校验
  *
  * 文档依据：01 架构文档 目录结构、04 号文档 启动流程
  *
  * 职责：
- *   · 首次运行时把内嵌的 jre-17.zip、jre-21.zip 释放到 <exe目录>\runtime
- *   · 已存在 bin\java.exe 时直接跳过，避免重复解压
+ *   · 把内嵌的 jre-17.zip、jre-21.zip 释放到 <exe目录>\runtime
+ *   · 把内嵌的 newfog-loader.jar 释放到 <exe目录>\NewFogL\core
+ *   · 校验自带环境：JRE 是否可执行、加载器 jar 是否与内置版本一致
+ *   · 缺失或校验失败时整体补全，补全后复检
  *
  * 不负责：
  *   · 生成压缩包（由 tools\prepare-runtime.ps1 完成）
+ *   · 生成加载器 jar（由 textNewFogL-jar.bat 完成）
  *   · Java 版本选择（由启动流程按用途决定）
  *
  * 依赖：
- *   · PathResolver::getRuntimeDir
- *   · ProcessLauncher（调用 tar.exe 解压）
+ *   · PathResolver::getRuntimeDir / getNewFogLDir
+ *   · ProcessLauncher（tar.exe 解压、java -version 校验）
+ *   · Sha1（判断加载器 jar 是否需要更新）
  *   · Logger
  *
  * 被依赖：
- *   · main.cpp
+ *   · main.cpp - 启动时自动校验/补全
+ *   · ui/SettingsPage - 手动校验并补全
  *
  * @author NewFogL
  * @since 1.0.0
  */
 namespace NewFogL {
 
+/**
+ * 自带环境校验结果
+ */
+struct EnvironmentStatus {
+    bool jre17Ok  = false;
+    bool jre21Ok  = false;
+    bool loaderOk = false;
+
+    /**
+     * @return 三项全部通过返回 true
+     */
+    bool allOk() const { return jre17Ok && jre21Ok && loaderOk; }
+
+    /**
+     * @return 中文描述；全部通过时返回"自带环境完整"
+     */
+    std::string summary() const;
+};
+
 class RuntimeDeployer {
 public:
+    /**
+     * 校验自带环境，不修改任何文件
+     *
+     * 校验内容：
+     *   · jre-17 / jre-21：bin\java.exe、bin\server\jvm.dll、lib\modules 存在
+     *     且 `java -version` 能以 0 退出
+     *   · 加载器 jar：存在且 SHA-1 与内嵌版本一致
+     *
+     * @return 各项校验结果
+     */
+    static EnvironmentStatus verify();
+
     /**
      * 确保 jre-17 与 jre-21 已部署
      *
      * @param error 失败原因
      * @return 成功或无需部署返回 true
-     *
-     * 注意事项：
-     *   · 先解压到 <name>.tmp，确认 java.exe 存在后再整体改名，避免半成品
-     *   · 未内置压缩包时只记录警告并放行，方便开发期直接用外部 runtime
      */
     static bool ensureDeployed(std::string& error);
+
+    /**
+     * 确保加载器 jar 已释放到 <exe目录>\NewFogL\core\newfog-loader.jar
+     *
+     * @param error 失败原因
+     * @return 成功或无需释放返回 true
+     */
+    static bool ensureLoaderDeployed(std::string& error);
+
+    /**
+     * 校验并补全自带环境
+     *
+     * @param error 失败原因
+     * @return 补全后校验通过返回 true
+     *
+     * 说明：
+     *   · 只重建校验不通过的项，完整项不动
+     *   · 补全后会再校验一次，避免"看似写入成功但实际不可用"
+     */
+    static bool repairAll(std::string& error);
 };
 
 }

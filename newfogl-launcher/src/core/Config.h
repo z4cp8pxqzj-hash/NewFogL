@@ -16,8 +16,12 @@
 namespace NewFogL {
 
     struct JavaConfig {
+        // 内置 jre-17 路径；空表示 <exe>\runtime\jre-17\bin\java.exe
         std::string jre17Path;
+        // 内置 jre-21 路径；空表示 <exe>\runtime\jre-21\bin\java.exe
         std::string jre21Path;
+        // 用户指定的完整 JDK（javaw/java 所在 exe）；非空时游戏本体优先用它
+        std::string gameJavaPath;
         int         defaultVersion = 17;
     };
 
@@ -68,7 +72,7 @@ namespace NewFogL {
      * 字段存的是下拉框选项原文，读取时按文本回填，避免再做一层枚举映射
      */
     struct LaunchConfig {
-        std::string launcherVisibility = "游戏启动后隐藏，游戏退出后重新打开";
+        std::string launcherVisibility = "始终显示启动器";
         std::string processPriority    = "高（优先保证游戏运行，游戏性能更佳，但可能造成其他程序卡顿）";
         std::string windowSize         = "全屏";
     };
@@ -114,6 +118,16 @@ namespace NewFogL {
         bool autoChinese = true;
     };
 
+    /**
+     * 自带运行环境维护
+     *
+     * autoRepairOnStartup 为 true 时，每次启动先校验内置 JRE 与加载器 jar，
+     * 缺失或校验失败就自动补全；为 false 时只记录日志，不自动改写磁盘
+     */
+    struct RuntimeConfig {
+        bool autoRepairOnStartup = true;
+    };
+
     struct GlobalConfig {
         std::string              version = "1.0.0";
         // 首次运行提示是否已展示过；写进配置后不再重复弹窗
@@ -121,6 +135,7 @@ namespace NewFogL {
         std::vector<Account>     accounts;
         OfflineConfig            offline;
         JavaConfig               java;
+        RuntimeConfig            runtime;
         UiConfig                 ui;
         DownloadConfig           download;
         LoggingConfig            logging;

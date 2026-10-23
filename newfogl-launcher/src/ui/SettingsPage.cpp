@@ -19,14 +19,19 @@
 #include <QStyle>
 #include <QStyleOptionSlider>
 #include <QTimer>
+#include <QThread>
+#include <QPointer>
+#include <QMetaObject>
 #include <QVBoxLayout>
 #include <windows.h>
 
 #include "NFButton.h"
+#include "NFDialog.h"
 #include "NFTheme.h"
 #include "DisclaimerDialog.h"
 #include "core/Config.h"
 #include "core/PathResolver.h"
+#include "core/RuntimeDeployer.h"
 
 // ---------------------------------------------------------------------------
 // MemSlider - 支持"点哪跳哪"的横向滑块
@@ -232,6 +237,7 @@ void SettingsPage::setupUi() {
     layout->addWidget(createLaunchOptionsCard());
     layout->addWidget(createMemoryCard());
     layout->addWidget(createAdvancedCard());
+    layout->addWidget(createRuntimeCard());
     layout->addWidget(createBackgroundCard());
     layout->addWidget(createAccessibilityCard());
     layout->addStretch();
@@ -258,6 +264,7 @@ void SettingsPage::setupUi() {
     connect(chkDisableUnsafeAgent_, &QCheckBox::toggled, this, saveGlobal);
     connect(chkHighPerformanceGpu_, &QCheckBox::toggled, this, saveGlobal);
     connect(chkAutoChinese_, &QCheckBox::toggled, this, saveGlobal);
+    connect(chkAutoRepairEnv_, &QCheckBox::toggled, this, saveGlobal);
 
     // 背景相关的四项改动后立即通知主窗口重绘，其余设置等下次启动生效
     auto saveBackground = [this]() {
@@ -292,9 +299,9 @@ QWidget* SettingsPage::createLaunchOptionsCard() {
     form->addWidget(new QLabel("启动器可见性"), 0, 0);
     visibilityCombo_ = new QComboBox();
     visibilityCombo_->addItems(QStringList()
+        << "始终显示启动器"
         << "游戏启动后隐藏，游戏退出后重新打开"
-        << "游戏启动后隐藏"
-        << "始终显示启动器");
+        << "游戏启动后隐藏");
     form->addWidget(visibilityCombo_, 0, 1);
 
     form->addWidget(new QLabel("进程优先级"), 1, 0);
@@ -594,6 +601,110 @@ QWidget* SettingsPage::createBackgroundCard() {
     return card;
 }
 
+/**
+ * 创建"自带运行环境"卡片
+ *
+ * 职责：
+ *   · 开关：启动时自动校验并补全
+ *   · 按钮：立即校验并补全（后台线程执行，避免卡界面）
+ *   · 结果：校验/补全结论显示在按钮右侧
+ */
+QWidget* SettingsPage::createRuntimeCard() {
+    auto *card = new QWidget();
+    card->setObjectName("settingCard");
+    auto *layout = new QVBoxLayout(card);
+    layout->setContentsMargins(15, 15, 15, 15);
+    layout->setSpacing(10);
+
+    auto *title = new QLabel("自带运行环境");
+    title->setObjectName("cardTitle");
+    layout->addWidget(title);
+
+    auto *desc = new QLabel(
+        "内置 JRE 17 / JRE 21 与加载器 jar。校验包含关键文件检查、"
+        "java -version 可执行性检查与加载器 jar 的 SHA-1 比对。");
+    desc->setObjectName("hintLabel");
+    desc->setWordWrap(true);
+    layout->addWidget(desc);
+
+    auto *form = new QGridLayout();
+    form->setHorizontalSpacing(15);
+    form->setColumnMinimumWidth(0, 100);
+
+    form->addWidget(new QLabel("启动时"), 0, 0);
+    chkAutoRepairEnv_ = new QCheckBox("自动校验并补全自带环境");
+    chkAutoRepairEnv_->setChecked(true);
+    form->addWidget(chkAutoRepairEnv_, 0, 1);
+
+    layout->addLayout(form);
+
+    auto *actionRow = new QHBoxLayout();
+    actionRow->setSpacing(12);
+
+    btnRepairEnv_ = new NFButton("立即校验并补全", card);
+    btnRepairEnv_->setStyleType(NFButton::StyleType::Outline);
+    btnRepairEnv_->setFixedSize(130, 32);
+
+    envStatusLabel_ = new QLabel("尚未校验", card);
+    envStatusLabel_->setObjectName("hintLabel");
+    envStatusLabel_->setWordWrap(true);
+
+    actionRow->addWidget(btnRepairEnv_);
+    actionRow->addWidget(envStatusLabel_, 1);
+    layout->addLayout(actionRow);
+
+    connect(btnRepairEnv_, &NFButton::clicked, this, [this]() {
+        if (envRepairing_) return;
+
+        envRepairing_ = true;
+        btnRepairEnv_->setEnabled(false);
+        envStatusLabel_->setText("正在校验自带环境...");
+
+        QPointer<SettingsPage> self(this);
+        QThread *thread = QThread::create([self]() {
+            std::string error;
+            NewFogL::EnvironmentStatus status = NewFogL::RuntimeDeployer::verify();
+            bool ok = status.allOk();
+            bool repaired = false;
+
+            if (!ok) {
+                repaired = true;
+                ok = NewFogL::RuntimeDeployer::repairAll(error);
+                if (ok) {
+                    status = NewFogL::RuntimeDeployer::verify();
+                    ok = status.allOk();
+                }
+            }
+
+            QString detail;
+            if (ok) {
+                detail = repaired ? "校验发现缺失，已补全并通过复检。"
+                                  : "校验通过，自带环境完整。";
+            } else {
+                const std::string reason = error.empty() ? status.summary() : error;
+                detail = "校验/补全失败：" + QString::fromStdString(reason);
+            }
+
+            QMetaObject::invokeMethod(self, [self, ok, detail]() {
+                if (!self) return;
+
+                self->envRepairing_ = false;
+                if (self->btnRepairEnv_) self->btnRepairEnv_->setEnabled(true);
+                if (self->envStatusLabel_) self->envStatusLabel_->setText(detail);
+
+                NFDialog dlg(ok ? "自带环境正常" : "自带环境异常",
+                             detail, false, self);
+                dlg.exec();
+            }, Qt::QueuedConnection);
+        });
+
+        connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+        thread->start();
+    });
+
+    return card;
+}
+
 QWidget* SettingsPage::createAccessibilityCard() {
     auto *card = new QWidget();
     card->setObjectName("settingCard");
@@ -653,6 +764,7 @@ void SettingsPage::loadGlobalSettings() {
     chkColorOverlay_->setChecked(cfg.background.colorOverlay);
 
     chkAutoChinese_->setChecked(cfg.accessibility.autoChinese);
+    chkAutoRepairEnv_->setChecked(cfg.runtime.autoRepairOnStartup);
 
     loading_ = false;
     refreshMemoryBars();
@@ -689,6 +801,7 @@ void SettingsPage::saveGlobalSettings() {
     cfg.background.colorOverlay = chkColorOverlay_->isChecked();
 
     cfg.accessibility.autoChinese = chkAutoChinese_->isChecked();
+    cfg.runtime.autoRepairOnStartup = chkAutoRepairEnv_->isChecked();
 
     NewFogL::Config::saveGlobal(path.toStdString(), cfg);
 }

@@ -122,7 +122,14 @@ namespace NewFogL {
             const auto& jv = j["java"];
             cfg.java.jre17Path      = getString(jv, "jre17Path", "");
             cfg.java.jre21Path      = getString(jv, "jre21Path", "");
+            cfg.java.gameJavaPath   = getString(jv, "gameJavaPath", "");
             cfg.java.defaultVersion = getInt(jv, "defaultVersion", 17);
+        }
+
+        if (j.contains("runtime") && j["runtime"].is_object()) {
+            cfg.runtime.autoRepairOnStartup =
+                getBool(j["runtime"], "autoRepairOnStartup",
+                        cfg.runtime.autoRepairOnStartup);
         }
 
         if (j.contains("ui") && j["ui"].is_object()) {
@@ -247,7 +254,12 @@ namespace NewFogL {
         j["java"] = {
             {"jre17Path",      config.java.jre17Path},
             {"jre21Path",      config.java.jre21Path},
+            {"gameJavaPath",   config.java.gameJavaPath},
             {"defaultVersion", config.java.defaultVersion}
+        };
+
+        j["runtime"] = {
+            {"autoRepairOnStartup", config.runtime.autoRepairOnStartup}
         };
 
         j["ui"] = {

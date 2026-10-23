@@ -17,6 +17,7 @@ class NFButton;
  *   · 全局启动选项：启动器可见性、进程优先级、窗口大小、实验性功能
  *   · 内存分配：自动配置 / 自定义滑块 / 启动前内存优化，并展示系统内存条
  *   · 高级选项：内存管理、JVM 与显卡相关的三个开关
+ *   · 自带运行环境：启动时自动校验补全开关 + 手动校验并补全按钮
  *   · 背景图片：自适应方式、不透明度、模糊、叠加彩色背景与三个操作按钮
  *   · 辅助功能：游戏语言自动设置为中文
  *   · 打开时从 NewFogL-config.json 读取全部全局设置，改动后写回
@@ -84,6 +85,7 @@ private:
     QWidget* createLaunchOptionsCard();
     QWidget* createMemoryCard();
     QWidget* createAdvancedCard();
+    QWidget* createRuntimeCard();
     QWidget* createBackgroundCard();
     QWidget* createAccessibilityCard();
 
@@ -129,6 +131,12 @@ private:
     QCheckBox *chkDisableLaunchWrapper_ = nullptr;
     QCheckBox *chkDisableUnsafeAgent_   = nullptr;
     QCheckBox *chkHighPerformanceGpu_   = nullptr;
+
+    // ---- 自带运行环境 ----
+    QCheckBox *chkAutoRepairEnv_ = nullptr;   // 启动时自动校验并补全
+    class NFButton *btnRepairEnv_ = nullptr;  // 立即校验并补全
+    QLabel    *envStatusLabel_   = nullptr;   // 手动校验结果
+    bool       envRepairing_     = false;     // 防止重复点击
 
     // ---- 背景图片 ----
     QComboBox *fitCombo_        = nullptr;

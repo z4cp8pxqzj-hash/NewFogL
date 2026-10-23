@@ -167,6 +167,18 @@ else()
     message(STATUS "未找到 runtime 压缩包，跳过内置（可用 tools/prepare-runtime.ps1 生成）")
 endif()
 
+# 内置加载器：把 newfog-loader.jar 打进 exe，首次启动由 RuntimeDeployer 释放到 NewFogL\core
+set(NF_LOADER_JAR "${CMAKE_CURRENT_SOURCE_DIR}/resources/loader/newfog-loader.jar")
+if(EXISTS "${NF_LOADER_JAR}")
+    qt_add_resources(NewFogL "nfloader"
+        PREFIX "/loader"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources/loader"
+        FILES "${NF_LOADER_JAR}")
+    message(STATUS "内置加载器: ${NF_LOADER_JAR}")
+else()
+    message(STATUS "未找到加载器 jar，跳过内置（可用 textNewFogL-jar.bat 生成）")
+endif()
+
 target_include_directories(NewFogL PRIVATE
     src
     third_party/nlohmann-json/include

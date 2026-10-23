@@ -65,28 +65,39 @@ int main(int argc, char *argv[]) {
     // 背景图片目录：用户把图片放进来，设置页扫描
     QDir().mkpath(QString::fromStdString(NewFogL::PathResolver::getBackgroundsDir()));
 
-    // 首次运行：把内置的 jre-17 / jre-21 释放到 <exe目录>\runtime
-    {
-        std::string runtimeError;
-        if (!NewFogL::RuntimeDeployer::ensureDeployed(runtimeError)) {
-            NFDialog dlg("运行环境缺失",
-                         QString::fromStdString(runtimeError), false, nullptr);
-            dlg.exec();
-            return 5;
-        }
-    }
-
-    // 内存不足时先让用户决定：退出，或承担写入失败的风险继续
-    if (!NewFogL::ensureEnoughMemory()) {
-        return 0;
-    }
-
+    // 先读配置：自带环境维护开关需要尽早生效
     NewFogL::GlobalConfig cfg;
     if (QFileInfo::exists(configFile)) {
         cfg = NewFogL::Config::loadGlobal(configPath);
     } else {
         // 首次运行：先落一份默认配置，之后读到的就是完整的默认值
         NewFogL::Config::saveGlobal(configPath, cfg);
+    }
+
+    // 自带环境：按设置校验内置 JRE 与加载器 jar，需要时自动补全
+    // 文档依据：04 号文档 第十四部分
+    {
+        if (cfg.runtime.autoRepairOnStartup) {
+            std::string envError;
+            if (!NewFogL::RuntimeDeployer::repairAll(envError)) {
+                NFDialog dlg("自带环境异常",
+                             QString::fromStdString(envError), false, nullptr);
+                dlg.exec();
+                return 5;
+            }
+        } else {
+            const NewFogL::EnvironmentStatus status =
+                NewFogL::RuntimeDeployer::verify();
+            if (!status.allOk()) {
+                NewFogL::Logger::instance().warn("Runtime",
+                    "自带环境不完整，已按设置跳过自动补全:\n" + status.summary());
+            }
+        }
+    }
+
+    // 内存不足时先让用户决定：退出，或承担写入失败的风险继续
+    if (!NewFogL::ensureEnoughMemory()) {
+        return 0;
     }
 
     // 首次运行条款窗：只弹一次，同意后把标记写回配置
