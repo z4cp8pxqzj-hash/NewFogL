@@ -529,6 +529,7 @@ PathResolver.h：
 			static std::string getImportsDir();
 			static std::string getLogsDir();
 			static std::string getScriptsDir();
+			static std::string getBackgroundsDir();
 
 			// 特定实例的目录
 			static std::string getInstanceDir(const std::string& name);
@@ -1853,6 +1854,8 @@ ProcessLauncher.cpp 关键实现：
 		· 新增第十八部分“登录凭据使用限制”：明确 Azure 应用注册仅授权
 		  NewFogL 官方发行版使用，禁止第三方启动器与衍生项目复用该应用 ID
 		· 原第十八部分“待补充”顺延为第十九部分，变更记录顺延为第二十部分
+		· 新增背景图片目录 NewFogL\background 与 PathResolver::getBackgroundsDir()；
+		  设置页可打开目录、扫描图片并写入配置 imageName，主窗口按不透明度绘制背景
 		· Minecraft 1.20.1 核心（1.20.1.jar / 1.20.1.json）不再内嵌，
 		  改由启动器从官方源（piston-meta.mojang.com）下载到 versions\{实例名}\
 		· 第四部分 resources/ 目录树移除 minecraft/1.20.1/

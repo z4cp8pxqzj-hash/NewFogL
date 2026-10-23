@@ -90,6 +90,9 @@ NewFogL 架构文档（完整版）
 │   ├── imports\
 │   │   └── (解压中的临时文件)
 │   │
+│   ├── background\
+│   │   └── (用户放入的背景图片：png / jpg / jpeg / bmp / webp)
+│   │
 │   └── logs\
 │       ├── launcher.log
 │       ├── pack-export.log

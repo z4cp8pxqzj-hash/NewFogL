@@ -2,7 +2,7 @@
 NewFogL 补充文档 3 —— 配置文件速查
 ================================================================================
 
-文档版本：1.2.0
+文档版本：1.2.1
 目的：集中列出项目所有 JSON 配置文件，方便查阅和交叉引用
 
 
@@ -46,18 +46,24 @@ NewFogL 补充文档 3 —— 配置文件速查
 
 	{
 		"version": "1.0.0",
+		"firstRunTipShown": false,
 		"accounts": [
 			{
 				"id": "acc-001",
 				"type": "microsoft",
 				"username": "Steve",
 				"uuid": "069a79f4-44e9-4726-a5be-fca90e38aaf5",
-				"accessToken": "",
-				"refreshToken": "",
+				"accessToken": "dpapi:...",
+				"refreshToken": "dpapi:...",
 				"expiresAt": "2026-11-15T12:00:00Z",
-				"isDefault": true
+				"isDefault": true,
+				"skinUrl": "https://textures.minecraft.net/texture/..."
 			}
 		],
+		"offline": {
+			"username": "newfogl",
+			"uuid": ""
+		},
 		"java": {
 			"jre17Path": "runtime\\jre-17\\bin\\java.exe",
 			"jre21Path": "runtime\\jre-21\\bin\\java.exe",
@@ -79,6 +85,33 @@ NewFogL 补充文档 3 —— 配置文件速查
 				"Scanner", "PreFlight", "Resolver",
 				"Arbiter", "Deploy", "Launcher", "Game"
 			]
+		},
+		"launch": {
+			"launcherVisibility": "游戏启动后隐藏，游戏退出后重新打开",
+			"processPriority": "高（优先保证游戏运行，游戏性能更佳，但可能造成其他程序卡顿）",
+			"windowSize": "全屏"
+		},
+		"memory": {
+			"autoMode": true,
+			"allocMB": 4096,
+			"optimizeBeforeLaunch": false
+		},
+		"advanced": {
+			"gcMode": "尽量使用分代 ZGC",
+			"disableLaunchWrapper": true,
+			"disableUnsafeAgent": true,
+			"highPerformanceGpu": true,
+			"experimentalFeatures": false
+		},
+		"background": {
+			"fitMode": "自动",
+			"opacity": 100,
+			"blur": 0,
+			"colorOverlay": false,
+			"imageName": ""
+		},
+		"accessibility": {
+			"autoChinese": true
 		}
 	}
 
@@ -90,15 +123,19 @@ NewFogL 补充文档 3 —— 配置文件速查
 	字段						类型		必填	说明
 	------------------------	--------	----	----------------------------
 	version						string		是		配置版本号
+	firstRunTipShown			bool		是		首次运行条款窗是否已展示
 	accounts					array		是		账号列表，未登录时为空数组
 	accounts[].id				string		是		账号唯一标识
 	accounts[].type				string		是		固定 microsoft（仅支持正版登录）
 	accounts[].username			string		是		玩家名
 	accounts[].uuid				string		是		玩家 UUID
-	accounts[].accessToken		string		否		正版登录令牌
-	accounts[].refreshToken		string		否		正版刷新令牌
+	accounts[].accessToken		string		否		DPAPI 加密后的正版登录令牌
+	accounts[].refreshToken		string		否		DPAPI 加密后的微软刷新令牌
 	accounts[].expiresAt		string		否		令牌过期时间
 	accounts[].isDefault		bool		是		是否默认账号
+	accounts[].skinUrl			string		否		皮肤纹理地址，用于生成头像
+	offline.username			string		是		离线玩家默认名（newfogl）
+	offline.uuid				string		否		离线 UUID，首次生成后固定
 	java.jre17Path				string		是		jre-17 可执行文件路径
 	java.jre21Path				string		是		jre-21 可执行文件路径
 	java.defaultVersion			int			是		默认 Java 版本
@@ -110,6 +147,23 @@ NewFogL 补充文档 3 —— 配置文件速查
 	download.maxThreads			int			是		最大下载线程数
 	logging.debugEnabled		bool		是		DEBUG 是否输出
 	logging.consoleFilter		array		是		控制台输出的模块白名单
+	launch.launcherVisibility	string		是		启动器可见性选项原文
+	launch.processPriority		string		是		进程优先级选项原文
+	launch.windowSize			string		是		游戏窗口大小选项原文
+	memory.autoMode				bool		是		是否自动分配内存
+	memory.allocMB				int			是		自定义分配内存（MB）
+	memory.optimizeBeforeLaunch	bool		是		启动前是否优化内存
+	advanced.gcMode				string		是		垃圾回收器选项原文
+	advanced.disableLaunchWrapper	bool	是		是否禁用 LaunchWrapper
+	advanced.disableUnsafeAgent	bool		是		是否禁用 Unsafe Agent
+	advanced.highPerformanceGpu	bool		是		是否启用高性能 GPU
+	advanced.experimentalFeatures	bool	是		实验性功能条款是否已同意
+	background.fitMode			string		是		背景自适应方式
+	background.opacity			int			是		背景不透明度 0-100
+	background.blur				int			是		背景模糊强度
+	background.colorOverlay		bool		是		是否叠加彩色背景
+	background.imageName		string		否		当前背景图文件名，相对 NewFogL\background
+	accessibility.autoChinese	bool		是		是否自动切换中文
 
 
 ================================================================================
@@ -490,7 +544,14 @@ NewFogL 补充文档 3 —— 配置文件速查
 第十部分  变更记录
 ================================================================================
 
-	1.2.0（本次修订）
+	1.2.1（本次修订）
+	· 2.3 / 2.4 节：补全 GlobalConfig 的全部字段，新增 firstRunTipShown、
+	  offline、launch、memory、advanced、background、accessibility，
+	  以及 accounts[].skinUrl。
+	· 2.4 节：令牌字段说明改为 DPAPI 加密后的密文，并注明非 dpapi: 前缀视为无效。
+	· 2.4 节：新增 background.imageName，指向 NewFogL\background 下的背景图文件名。
+
+	1.2.0
 	· 2.4 节：accounts[].type 由 "microsoft / offline" 改为固定 "microsoft"，
 	  移除离线账号类型（启动器只保留正版登录）。
 	· 2.4 节：accounts 说明改为"未登录时为空数组"。
