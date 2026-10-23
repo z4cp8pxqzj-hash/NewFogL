@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -23,47 +24,77 @@ import java.util.zip.ZipFile;
 /**
  * GameProcessLauncher - 游戏进程拉起
  *
- * 文档依据：03 号文档（mod加载器开发文档）12.3 节
+ * 文档依据：03 号文档 12.3 节、02 号接口文档 2.2 节
  *
  * 职责：
- *   · 用 ProcessBuilder 拉起 Java 17 游戏进程
- *   · 从 test-mc 的 libraries 构建 classpath
- *   · 解压 natives（LWJGL 的 .dll）到临时目录
- *   · 转发游戏 stdout/stderr 到日志（Game 模块）
+ *   · 用 ProcessBuilder 拉起游戏进程
+ *   · 从 libraries 与部署区构建 classpath
+ *   · 解压 natives（LWJGL 的 .dll）
+ *   · 转发游戏 stdout/stderr 到日志
  *   · 等待进程退出，返回退出码
  *
- * classpath 过滤：
- *   · 只包含 1.20.1.json 里声明的 jar
- *   · 排除 PCL 装的 NeoForge/Forge 库（Java 21 编译，Java 17 加载会崩）
+ * 不负责：
+ *   · 启动计划与脚本生成（由 LaunchStage 负责）
+ *   · 模组扫描与部署（由前置阶段负责）
  *
- * 参数传递：
- *   · 写入 launch-args.txt，用 Java 9+ 的 @argfile 引用
- *   · 绕开 Windows 命令行 32767 字符上限
- *
- * 被依赖：
- *   · Main - 阶段10 拉起游戏
+ * 安全约束：
+ *   · 游戏参数会做白名单过滤，禁止覆盖用户名、UUID、令牌、目录等关键参数
+ *   · 参数数量与长度设上限，避免构造超长参数文件
  */
 public class GameProcessLauncher {
 
     private static final Pattern ASSET_INDEX_PATTERN =
             Pattern.compile("\"assetIndex\"\\s*:\\s*\\{[^}]*\"id\"\\s*:\\s*\"([^\"]+)\"");
 
+    /** 不允许由外部游戏参数覆盖的关键参数 */
+    private static final Set<String> RESERVED_GAME_ARGS = Set.of(
+            "--username", "--version", "--gameDir", "--assetsDir",
+            "--assetIndex", "--uuid", "--accessToken", "--userType", "--versionType");
+
+    private static final int MAX_EXTRA_ARGS = 256;
+    private static final int MAX_ARG_LENGTH = 4096;
+
+    /**
+     * 拉起游戏并等待退出
+     *
+     * @param javaPath            游戏 Java
+     * @param mcDir               .minecraft 根
+     * @param gameDir             游戏工作目录
+     * @param assetsDir           assets 目录
+     * @param gameVersion         游戏版本，如 1.20.1
+     * @param jvmArgs             JVM 参数
+     * @param username            玩家名
+     * @param userUuid            玩家 UUID，空则按离线规则推导
+     * @param extraGameArgs       外部游戏参数（启动器或整合包提供）
+     * @param disableMultiplayer  是否标记关闭多人游戏
+     * @param fullscreen          是否全屏
+     * @param language            语言，null 表示不修改
+     * @param extraClasspath      额外 classpath（部署区模组 jar）
+     * @param logger              日志器
+     * @return 游戏退出码；启动失败返回 -1
+     */
     public static int launch(Path javaPath,
                              Path mcDir,
                              Path gameDir,
                              Path assetsDir,
+                             String gameVersion,
                              List<String> jvmArgs,
                              String username,
+                             String userUuid,
+                             List<String> extraGameArgs,
+                             boolean disableMultiplayer,
                              boolean fullscreen,
                              String language,
+                             List<Path> extraClasspath,
                              NewFogLogger logger) {
 
         if (javaPath == null || !Files.exists(javaPath)) {
             logger.error(LogModule.Game, "Java 可执行文件不存在: " + javaPath);
             return -1;
         }
-        Path clientJar = mcDir.resolve("versions/1.20.1/1.20.1.jar");
-        Path versionJson = mcDir.resolve("versions/1.20.1/1.20.1.json");
+
+        Path clientJar = mcDir.resolve("versions/" + gameVersion + "/" + gameVersion + ".jar");
+        Path versionJson = mcDir.resolve("versions/" + gameVersion + "/" + gameVersion + ".json");
         Path librariesDir = mcDir.resolve("libraries");
 
         if (!Files.exists(clientJar) || !Files.exists(versionJson)) {
@@ -81,11 +112,10 @@ public class GameProcessLauncher {
             String assetIndex = readAssetIndex(versionJsonText);
             logger.info(LogModule.Game, "assetIndex: " + assetIndex);
 
-            // ============ 2. 准备 gameDir 和 natives ============
+            // ============ 2. 准备 gameDir 与 natives ============
             Files.createDirectories(gameDir);
             Path nativesDir = gameDir.resolve("natives");
 
-            // 写入 options.txt（全屏 / 语言）
             GameOptionsInitializer.apply(gameDir, fullscreen, language, logger);
 
             if (isNativesExtracted(nativesDir)) {
@@ -96,7 +126,7 @@ public class GameProcessLauncher {
                 extractNatives(librariesDir, versionJsonText, nativesDir);
             }
 
-            // ============ 3. 过滤 classpath ============
+            // ============ 3. 构建 classpath：原版 + libraries + 部署区模组 ============
             List<Path> libJars = findJarsDeclaredInManifest(librariesDir, versionJsonText);
             logger.info(LogModule.Game, "classpath jar 数量: " + libJars.size()
                     + "（已从 libraries 全集中过滤）");
@@ -107,22 +137,41 @@ public class GameProcessLauncher {
                 cp.append(";").append(toSlash(jar));
             }
 
+            int modJarCount = 0;
+            if (extraClasspath != null) {
+                for (Path jar : extraClasspath) {
+                    if (jar == null || !Files.isRegularFile(jar)) continue;
+                    cp.append(";").append(toSlash(jar));
+                    ++modJarCount;
+                }
+            }
+            logger.info(LogModule.Game, "部署区模组进入 classpath: " + modJarCount + " 个");
+
             // ============ 4. 组装参数 ============
             String actualUsername = (username == null || username.isEmpty())
                     ? "Player" : username;
-            String uuid = UUID.nameUUIDFromBytes(
-                    ("OfflinePlayer:" + actualUsername).getBytes(StandardCharsets.UTF_8))
-                    .toString().replace("-", "");
+
+            // 启动器给了 UUID 就用它，只有离线时才自行推导，保证存档识别稳定
+            String uuid = (userUuid == null || userUuid.isEmpty())
+                    ? UUID.nameUUIDFromBytes(("OfflinePlayer:" + actualUsername)
+                        .getBytes(StandardCharsets.UTF_8)).toString().replace("-", "")
+                    : userUuid.replace("-", "");
 
             List<String> argLines = new ArrayList<>();
             if (jvmArgs != null) argLines.addAll(jvmArgs);
+            if (disableMultiplayer) {
+                // 游戏侧还没有接入拦截，先把标记传给未来的加载钩子
+                argLines.add("-Dnewfogl.disableMultiplayer=true");
+                logger.warn(LogModule.Game,
+                        "已设置 -Dnewfogl.disableMultiplayer=true，游戏侧拦截待接入");
+            }
 
             argLines.add("-Djava.library.path=" + toSlash(nativesDir));
             argLines.add("-cp");
             argLines.add(cp.toString());
             argLines.add("net.minecraft.client.main.Main");
             argLines.add("--username");    argLines.add(actualUsername);
-            argLines.add("--version");     argLines.add("1.20.1");
+            argLines.add("--version");     argLines.add(gameVersion);
             argLines.add("--gameDir");     argLines.add(toSlash(gameDir));
             argLines.add("--assetsDir");   argLines.add(toSlash(assetsDir));
             argLines.add("--assetIndex");  argLines.add(assetIndex);
@@ -130,6 +179,9 @@ public class GameProcessLauncher {
             argLines.add("--accessToken"); argLines.add("0");
             argLines.add("--userType");    argLines.add("legacy");
             argLines.add("--versionType"); argLines.add("NewFogL");
+
+            int appended = appendExtraGameArgs(argLines, extraGameArgs, logger);
+            logger.info(LogModule.Game, "外部游戏参数已附加: " + appended + " 个");
 
             Path argsFile = gameDir.resolve("launch-args.txt");
             StringBuilder af = new StringBuilder();
@@ -164,7 +216,7 @@ public class GameProcessLauncher {
                         logger.info(LogModule.Game, line);
                     }
                 } catch (IOException e) {
-                    // 忽略
+                    // 进程退出时流会断开，属于正常情况
                 }
             });
             reader.setDaemon(true);
@@ -185,6 +237,53 @@ public class GameProcessLauncher {
             logger.error(LogModule.Game, "等待游戏进程被中断");
             return -1;
         }
+    }
+
+    /**
+     * 追加外部游戏参数
+     *
+     * @param argLines  参数列表（会被修改）
+     * @param extraArgs 外部参数
+     * @param logger    日志器
+     * @return 实际追加的数量
+     *
+     * 安全约束：
+     *   · 跳过会覆盖身份与目录的关键参数
+     *   · 单个参数过长或总数过多时停止追加并记日志
+     */
+    private static int appendExtraGameArgs(List<String> argLines,
+                                           List<String> extraArgs,
+                                           NewFogLogger logger) {
+        if (extraArgs == null || extraArgs.isEmpty()) {
+            return 0;
+        }
+
+        int appended = 0;
+        for (String arg : extraArgs) {
+            if (arg == null || arg.isEmpty()) continue;
+
+            if (appended >= MAX_EXTRA_ARGS) {
+                logger.warn(LogModule.Game, "外部游戏参数过多，已截断");
+                break;
+            }
+            if (arg.length() > MAX_ARG_LENGTH) {
+                logger.warn(LogModule.Game, "外部游戏参数过长，已跳过");
+                continue;
+            }
+
+            String key = arg;
+            int eq = key.indexOf('=');
+            if (eq > 0) key = key.substring(0, eq);
+
+            if (RESERVED_GAME_ARGS.contains(key)) {
+                logger.warn(LogModule.Game, "拒绝覆盖关键游戏参数: " + arg);
+                continue;
+            }
+
+            argLines.add(arg);
+            ++appended;
+        }
+        return appended;
     }
 
     private static String toSlash(Path p) {
