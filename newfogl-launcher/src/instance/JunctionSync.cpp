@@ -107,19 +107,21 @@ namespace NewFogL {
         }
 
         // ---- 2. 检查目标目录状态 ----
-        if (FileUtil::exists(targetDir)) {
-            if (Junction::isJunction(targetDir)) {
-                // 已经是个传送门
-                if (Junction::isJunctionPointingTo(targetDir, sourceDir)) {
-                    // 指向正确，跳过
-                    return true;
-                } else {
-                    // 指向错误，拆了重建
-                    Logger::instance().debug(kLogModule,
-                        "Junction 指向错误，正在重建: " + targetDir);
-                    RemoveDirectoryW(utf8ToWide(targetDir).c_str());
-                }
-            } else if (FileUtil::isDirectory(targetDir)) {
+        // 注意：悬空的 Junction（指回已改名/已删除的旧缓存）用文件系统 API 判断
+        // "存在"会返回 false，因此必须先按 reparse point 判断，否则会漏掉重建，
+        // 最后在创建时撞上"目标路径已存在"
+        if (Junction::isJunction(targetDir)) {
+            if (Junction::isJunctionPointingTo(targetDir, sourceDir)) {
+                // 指向正确，跳过
+                return true;
+            }
+
+            // 指向错误或目标已不存在，拆了重建
+            Logger::instance().debug(kLogModule,
+                "Junction 指向错误或目标缺失，正在重建: " + targetDir);
+            RemoveDirectoryW(utf8ToWide(targetDir).c_str());
+        } else if (FileUtil::exists(targetDir)) {
+            if (FileUtil::isDirectory(targetDir)) {
                 // 是个真实的普通目录（包含老数据）
                 Logger::instance().info(kLogModule,
                     "检测到普通目录，正在迁移数据: " + targetDir);

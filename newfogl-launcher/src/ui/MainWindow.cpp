@@ -29,6 +29,8 @@
 #include <QRegion>
 #include <QResizeEvent>
 #include <QEvent>
+#include <QDesktopServices>
+#include <QUrl>
 
 namespace {
 
@@ -598,6 +600,25 @@ void MainWindow::handleLaunch(const QString& instanceName) {
                     // 最新阶段同步到状态条，长文本截断避免撑宽
                     self->logPanel_->setLaunchProgress(-1, qmsg.left(40));
                     self->logPanel_->appendLog(qmsg);
+                }, Qt::QueuedConnection);
+            }, [self](const std::string&) {
+                // 运行环境缺失：切回 UI 线程弹窗，引导换完整 JDK
+                // 文档依据：04 号文档 13.2 节
+                if (!self) return;
+                QMetaObject::invokeMethod(self, [self]() {
+                    if (!self) return;
+                    self->logPanel_->appendLog(
+                        "[环境] 检测到运行环境缺失，可能是精简 JRE 缺少必要模块。");
+                    NFDialog dialog(
+                        "运行环境缺失",
+                        "当前 Java 环境无法加载游戏所需模块。\n"
+                        "建议安装完整 JDK 17（Temurin），装好后在配置文件 "
+                        "java.gameJavaPath 填入其 bin\\java.exe 路径。",
+                        false, self, "打开下载页", "知道了");
+                    if (dialog.exec() == QDialog::Accepted) {
+                        QDesktopServices::openUrl(
+                            QUrl("https://adoptium.net/temurin/releases/?version=17"));
+                    }
                 }, Qt::QueuedConnection);
             });
         } catch (...) {

@@ -92,6 +92,7 @@ namespace NewFogL {
          * @param allocMB            内存分配（MB）；小于等于 0 时不追加 -Xmx
          * @param jvmArgs            额外的 JVM 参数，位于 -jar 之前
          * @param gameArgs           额外的游戏参数，追加在命令行末尾
+         * @param gameJavaPath       游戏本体所用 java.exe；为空则不追加 --game-java
          * @return 执行结果
          *
          * 注意事项：
@@ -114,7 +115,8 @@ namespace NewFogL {
             bool disableMultiplayer = false,
             int allocMB = 0,
             const std::string& jvmArgs = "",
-            const std::string& gameArgs = "");
+            const std::string& gameArgs = "",
+            const std::string& gameJavaPath = "");
     };
 
 }

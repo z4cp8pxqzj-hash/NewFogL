@@ -243,14 +243,15 @@ namespace NewFogL {
         bool disableMultiplayer,
         int allocMB,
         const std::string& jvmArgs,
-        const std::string& gameArgs) {
+        const std::string& gameArgs,
+        const std::string& gameJavaPath) {
 
         // 先校验所有进入命令行的值，防止引号截断造成参数注入
         ProcessResult guard;
         const std::string* values[] = {
             &jre21Path, &loaderJarPath, &instanceName, &modsDir,
             &cacheDir, &versionsDir, &configPath, &logFilePath,
-            &playerName, &playerUuid, &jvmArgs, &gameArgs
+            &playerName, &playerUuid, &jvmArgs, &gameArgs, &gameJavaPath
         };
         for (const std::string* value : values) {
             if (hasUnsafeArgChar(*value)) {
@@ -291,6 +292,11 @@ namespace NewFogL {
         // 多人游戏在启动器层面直接关闭，具体拦截由加载器/Mod 实现
         if (disableMultiplayer) {
             cmd += " --disable-multiplayer";
+        }
+
+        // 游戏本体所用 Java：用户指定完整 JDK 时优先，加载器据此拉起 MC
+        if (!gameJavaPath.empty()) {
+            cmd += " --game-java \"" + gameJavaPath + "\"";
         }
 
         // 游戏参数追加在末尾，由加载器原样传给游戏

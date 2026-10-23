@@ -76,8 +76,23 @@ private:
      */
     static QString randomTip();
 
+    /**
+     * 滚动到日志底部
+     *
+     * 说明：
+     *   · 追加文本时文档布局可能还没完成，滚动条最大值是旧值，
+     *     因此立即滚一次，并在下一轮事件循环再补一次
+     */
+    void scrollToBottom();
+
     QPlainTextEdit *logArea_;     // 核心日志展示控件
     QPushButton *btnClear_;       // 清除日志按钮
+
+    // 是否跟随最新日志：用户往上翻看历史时置 false，回到底部后恢复
+    bool stickToBottom_ = true;
+
+    // 是否已排入一次延迟贴底，避免高频日志堆积大量 0ms 定时器
+    bool pendingScroll_ = false;
 
     QWidget      *launchPanel_;   // 启动状态区
     QLabel       *launchTitle_;   // "正在启动游戏"

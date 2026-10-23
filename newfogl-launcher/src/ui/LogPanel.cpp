@@ -3,6 +3,7 @@
 #include <QHBoxLayout>
 #include <QScrollBar>
 #include <QProgressBar>
+#include <QTimer>
 #include <QRandomGenerator>
 #include "NFTheme.h"
 
@@ -91,22 +92,52 @@ void LogPanel::setupUi() {
     logArea_->appendPlainText("日志面板就绪...");
     mainLayout->addWidget(logArea_);
 
-    // 绑定清除事件
-    connect(btnClear_, &QPushButton::clicked, logArea_, &QPlainTextEdit::clear);
+    // 绑定清除事件：清空后重新跟随最新日志
+    connect(btnClear_, &QPushButton::clicked, this, [this]() {
+        logArea_->clear();
+        stickToBottom_ = true;
+    });
+
+    // 用户手动滚动时记录是否还贴着底部；回到底部附近就恢复跟随
+    connect(logArea_->verticalScrollBar(), &QScrollBar::valueChanged,
+            this, [this](int value) {
+                QScrollBar *bar = logArea_->verticalScrollBar();
+                stickToBottom_ = value >= bar->maximum() - 4;
+            });
+
+    // 内容或视口变化导致滚动范围更新时，跟随状态下重新贴到底部；
+    // 这一步解决"追加时最大值还是旧值，导致停在半中间"的问题
+    connect(logArea_->verticalScrollBar(), &QScrollBar::rangeChanged,
+            this, [this](int, int max) {
+                if (stickToBottom_) {
+                    logArea_->verticalScrollBar()->setValue(max);
+                }
+            });
 }
 
 void LogPanel::appendLog(const QString& text) {
-    QScrollBar* bar = logArea_->verticalScrollBar();
-
-    // 只有原本就贴在底部时才自动跟随；
-    // 用户往上翻着看旧日志时不能把视图硬拽回底部
-    const bool atBottom = bar->value() >= bar->maximum() - 4;
-
     logArea_->appendPlainText(text);
 
-    if (atBottom) {
-        bar->setValue(bar->maximum());
+    if (stickToBottom_) {
+        scrollToBottom();
     }
+}
+
+void LogPanel::scrollToBottom() {
+    QScrollBar *bar = logArea_->verticalScrollBar();
+    bar->setValue(bar->maximum());
+
+    // 刚追加文本时 QPlainTextEdit 的布局可能还没完成，下一轮事件循环再贴一次；
+    // 高频日志只排一次，避免堆积大量 0ms 定时器
+    if (pendingScroll_) return;
+    pendingScroll_ = true;
+
+    QTimer::singleShot(0, this, [this]() {
+        pendingScroll_ = false;
+        if (!stickToBottom_) return;
+        QScrollBar *inner = logArea_->verticalScrollBar();
+        inner->setValue(inner->maximum());
+    });
 }
 
 void LogPanel::setLaunching(bool running, const QString& instanceName) {

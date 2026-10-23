@@ -250,6 +250,32 @@ namespace NewFogL {
         }
 
         /**
+         * 判断一行输出是否代表"运行环境缺失"
+         *
+         * 文档依据：04 号文档 13.2 节
+         *
+         * @param line 加载器/游戏的一行输出
+         * @return 命中返回 true
+         *
+         * 说明：
+         *   · [NEWFOG_ENV] 是引导类主动打出的标记，优先认它
+         *   · 其余关键词兜底，覆盖精简 JRE 缺模块、JDK 版本过低等情况
+         */
+        bool looksLikeEnvMissing(const std::string& line) {
+            static const char* kKeywords[] = {
+                "[NEWFOG_ENV]",
+                "NoClassDefFoundError",
+                "ClassNotFoundException",
+                "UnsupportedClassVersionError",
+                "java.lang.module.FindException"
+            };
+            for (const char* keyword : kKeywords) {
+                if (line.find(keyword) != std::string::npos) return true;
+            }
+            return false;
+        }
+
+        /**
          * 把全局设置里的 GC 模式翻译成 JVM 参数
          *
          * @param global 全局配置
@@ -268,7 +294,8 @@ namespace NewFogL {
     }
 
     int LaunchFlow::run(const std::string& instanceName,
-                        std::function<void(const std::string&)> onOutput) {
+                        std::function<void(const std::string&)> onOutput,
+                        std::function<void(const std::string&)> onEnvMissing) {
 
         // 统一的内部状态上报函数，同时写日志和回调给 UI
         auto report = [&](const std::string& msg) {
@@ -322,7 +349,29 @@ namespace NewFogL {
         JunctionSync::syncAll(instanceName);
 
         // 4. 解析路径
-        std::string jre21Path = PathResolver::getRuntimeDir() + "\\jre-21\\bin\\java.exe";
+        // 文档依据：04 号文档 13.1 节（Java 选择）
+        // 加载器固定跑 jre-21；游戏本体（MC 1.20.1）默认跑 jre-17，用户填了完整 JDK 则优先用
+        const std::string jre17Path = global.java.jre17Path.empty()
+            ? PathResolver::getRuntimeDir() + "\\jre-17\\bin\\java.exe"
+            : global.java.jre17Path;
+        const std::string jre21Path = global.java.jre21Path.empty()
+            ? PathResolver::getRuntimeDir() + "\\jre-21\\bin\\java.exe"
+            : global.java.jre21Path;
+        const std::string gameJavaPath = global.java.gameJavaPath.empty()
+            ? jre17Path
+            : global.java.gameJavaPath;
+
+        // 首次启动把内置 JRE 的实际路径写回配置，之后用户可自行替换成完整 JDK
+        if (global.java.jre17Path.empty() || global.java.jre21Path.empty()) {
+            Config::updateGlobal(PathResolver::getConfigPath(), [&](GlobalConfig& c) {
+                if (c.java.jre17Path.empty()) c.java.jre17Path = jre17Path;
+                if (c.java.jre21Path.empty()) c.java.jre21Path = jre21Path;
+            });
+        }
+
+        report("加载器 Java: " + jre21Path);
+        report("游戏 Java: " + gameJavaPath);
+
         std::string loaderJar = PathResolver::getNewFogLDir() + "\\core\\newfog-loader.jar";
         std::string modsDir   = PathResolver::getInstanceModsDir(instanceName);
         std::string cacheDir  = PathResolver::getInstanceCacheDir(instanceName);
@@ -376,10 +425,21 @@ namespace NewFogL {
         // 6. 拉起加载器
         report("正在拉起加载器: " + loaderJar);
 
+        // 运行环境缺失只提示一次，避免每行异常都弹窗
+        bool envMissingReported = false;
+
         ProcessResult result = ProcessLauncher::launchLoader(
             jre21Path, loaderJar, instanceName,
             modsDir, cacheDir, versionsDir, configPath, logFilePath,
             [&](const std::string& line) {
+                // 6.0 运行环境缺失：精简 JRE 缺模块或 JDK 版本过低
+                // 文档依据：04 号文档 13.2 节
+                if (!envMissingReported && looksLikeEnvMissing(line)) {
+                    envMissingReported = true;
+                    if (onOutput) onOutput("[Launcher] 检测到运行环境缺失");
+                    if (onEnvMissing) onEnvMissing(line);
+                }
+
                 // 6.1 解析 [STATE] 行
                 // 文档依据：04 号文档 10.2 节
                 std::string param;
@@ -404,7 +464,14 @@ namespace NewFogL {
                 }
             },
             playerName, playerUuid, true /* 禁用多人游戏 */,
-            allocMB, jvmArgs, gameArgs);
+            allocMB, jvmArgs, gameArgs, gameJavaPath);
+
+        // 关键词可能跨行出现，进程结束后再补一次检查
+        if (!envMissingReported && looksLikeEnvMissing(result.output)) {
+            envMissingReported = true;
+            report("检测到运行环境缺失");
+            if (onEnvMissing) onEnvMissing(std::string());
+        }
 
         // 7. 处理加载器退出结果
         // 文档依据：04 号文档 8.1 / 8.2 节

@@ -39,14 +39,17 @@ namespace NewFogL {
          *
          * @param instanceName 要启动的实例名
          * @param onOutput     日志输出回调，会实时把加载器的 stdout 与内部状态喂给调用方
+         * @param onEnvMissing 运行环境缺失回调，命中缺类关键词时触发一次，可为空
          * @return 进程退出码（0 表示成功）
          *
          * 注意事项：
          *   · 当前没有 UI 时，回调为空，内部会直接丢掉状态信息
+         *   · onEnvMissing 在读取加载器输出的子线程中执行，UI 层需自行切回主线程
          *   · 此函数是阻塞的，UI 层调用时必须在子线程中执行
          */
-        static int run(const std::string& instanceName, 
-                       std::function<void(const std::string&)> onOutput = nullptr);
+        static int run(const std::string& instanceName,
+                       std::function<void(const std::string&)> onOutput = nullptr,
+                       std::function<void(const std::string&)> onEnvMissing = nullptr);
     };
 
 }
