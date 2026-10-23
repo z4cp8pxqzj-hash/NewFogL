@@ -227,10 +227,10 @@ void ExportPage::setupUi() {
 
     // Mod 及其子项
     auto *rowMod         = createOption("checkOptionsMod", "Mod", "模组", true, 0);
-    auto *rowDisabledMod = createOption(QString(), "已禁用的 Mod", QString(), false, kSubIndent);
-    auto *rowImportant   = createOption(QString(), "整合包重要数据", "脚本文件、内置资源包、数据包等", true, kSubIndent);
-    auto *rowModSettings = createOption(QString(), "Mod 设置", QString(), true, kSubIndent);
-    taczRow_             = createOption("checkOptionsTacz", "TaCZ 枪包", QString(), true, kSubIndent);
+    auto *rowDisabledMod = createOption(QString(), "已禁用的 Mod（暂不生效）", QString(), false, kSubIndent);
+    auto *rowImportant   = createOption(QString(), "整合包重要数据（暂不生效）", "脚本文件、内置资源包、数据包等", true, kSubIndent);
+    auto *rowModSettings = createOption(QString(), "Mod 设置（暂不生效）", QString(), true, kSubIndent);
+    taczRow_             = createOption("checkOptionsTacz", "TaCZ 枪包（暂不生效）", QString(), true, kSubIndent);
     boxDisabledMod_ = rowDisabledMod->findChild<QCheckBox*>();
     boxImportant_   = rowImportant->findChild<QCheckBox*>();
     boxModSettings_ = rowModSettings->findChild<QCheckBox*>();
@@ -267,7 +267,7 @@ void ExportPage::setupUi() {
 
     // 光影包及其子项
     auto *rowShaderPacks    = createOption("checkOptionsShaderPacks", "光影包", QString(), true, 0);
-    auto *rowShaderSettings = createOption(QString(), "光影包设置", "已选光影包的自定义设置", true, kSubIndent);
+    auto *rowShaderSettings = createOption(QString(), "光影包设置（暂不生效）", "已选光影包的自定义设置", true, kSubIndent);
     boxShaderPacks_    = rowShaderPacks->findChild<QCheckBox*>();
     boxShaderSettings_ = rowShaderSettings->findChild<QCheckBox*>();
     auto *panShaderPacks    = new QWidget(cardOptions);
@@ -283,7 +283,7 @@ void ExportPage::setupUi() {
     bindSubOptions(rowShaderPacks, { rowShaderSettings, panShaderPacks });
 
     auto *rowScreenshots = createOption(QString(), "截图", QString(), false, 0);
-    auto *rowSchematics  = createOption(QString(), "导出的结构", "schematics 文件夹", false, 0);
+    auto *rowSchematics  = createOption(QString(), "导出的结构（暂不生效）", "schematics 文件夹", false, 0);
     optionsLayout->addWidget(rowScreenshots);
     optionsLayout->addWidget(rowSchematics);
     boxScreenshots_ = rowScreenshots->findChild<QCheckBox*>();
@@ -306,14 +306,15 @@ void ExportPage::setupUi() {
     // 协议：默认勾选且禁用，等同于必须携带 Licence 文件
     optionsLayout->addWidget(createOption(QString(), "协议", "Licence 文件", true, 0, false));
 
-    auto *rowJava = createOption("checkOptionsJava", "版本文件夹中的 Java", QString(), true, 0);
+    auto *rowJava = createOption("checkOptionsJava", "版本文件夹中的 Java（暂不生效）", QString(), true, 0);
     optionsLayout->addWidget(rowJava);
     boxJava_ = rowJava->findChild<QCheckBox*>();
 
     // 写清当前真正支持的导出范围，避免用户勾了不生效的项
     auto *scopeHint = createHint(
         "当前版本实际导出范围：Mod、配置、游戏设置（options.txt）、存档、"
-        "资源包、光影包、截图。其余选项会随导出器扩展逐步接上。");
+        "资源包、光影包、截图。标有「暂不生效」的选项暂不参与打包，"
+        "会随导出器扩展逐步放开。");
     optionsLayout->addWidget(scopeHint);
 
     layout->addWidget(cardOptions);

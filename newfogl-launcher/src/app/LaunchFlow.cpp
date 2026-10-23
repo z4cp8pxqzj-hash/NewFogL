@@ -11,6 +11,7 @@
 #include "core/Logger.h"
 #include "core/PathResolver.h"
 #include "core/Config.h"
+#include "fs/FileUtil.h"
 #include "instance/InstanceManager.h"
 #include "instance/JunctionSync.h"
 #include "process/ProcessLauncher.h"
@@ -192,6 +193,63 @@ namespace NewFogL {
         }
 
         /**
+         * 把实例的 options.txt 语言改成简体中文
+         *
+         * @param instanceDir 实例目录（options.txt 所在的版本目录）
+         *
+         * 说明：
+         *   · 逐行改写，保留用户其它设置，只替换或追加 lang 行
+         *   · 文件不存在时新建，只写 lang 一行，游戏首次启动会补齐其余项
+         */
+        void applyChineseLanguage(const std::string& instanceDir) {
+            const std::string path = instanceDir + "\\options.txt";
+            const std::string content = FileUtil::readFile(path);
+
+            std::string out;
+            bool replaced = false;
+            std::size_t start = 0;
+
+            while (start <= content.size()) {
+                std::size_t end = content.find('\n', start);
+                if (end == std::string::npos) end = content.size();
+
+                std::string line = content.substr(start, end - start);
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+
+                if (line.rfind("lang:", 0) == 0) {
+                    out += "lang:zh_cn";
+                    replaced = true;
+                } else {
+                    out += line;
+                }
+
+                if (end < content.size()) out += '\n';
+                if (end == content.size()) break;
+                start = end + 1;
+            }
+
+            if (!replaced) {
+                if (!out.empty() && out.back() != '\n') out += '\n';
+                out += "lang:zh_cn\n";
+            }
+
+            FileUtil::writeFile(path, out);
+        }
+
+        /**
+         * 回收启动器自身的工作集
+         *
+         * 说明：
+         *   · 对应全局设置里的"启动游戏前进行内存优化"
+         *   · 只影响本进程，不触碰系统里其它程序，失败也不影响启动
+         */
+        void trimWorkingSet() {
+            SetProcessWorkingSetSize(GetCurrentProcess(),
+                                     static_cast<SIZE_T>(-1),
+                                     static_cast<SIZE_T>(-1));
+        }
+
+        /**
          * 把全局设置里的 GC 模式翻译成 JVM 参数
          *
          * @param global 全局配置
@@ -294,6 +352,18 @@ namespace NewFogL {
         }
         if (!gameArgs.empty()) {
             report("游戏参数: " + gameArgs);
+        }
+
+        // 全局设置：启动前回收自身工作集
+        if (global.memory.optimizeBeforeLaunch) {
+            trimWorkingSet();
+            report("启动前内存优化已完成");
+        }
+
+        // 全局设置：游戏语言自动设为简体中文
+        if (global.accessibility.autoChinese) {
+            applyChineseLanguage(versionsDir);
+            report("已确保游戏语言为简体中文");
         }
 
         // 5. 准备 IPC 工具

@@ -55,18 +55,6 @@ struct Info {
 };
 
 /**
- * 判断文件名是否为占位文件
- *
- * @param fileName 仅文件名，不含目录
- * @return 是占位文件返回 true
- */
-inline bool isPlaceholderName(const std::string& fileName) {
-    const std::string suffix = kSuffix;
-    if (fileName.size() <= suffix.size()) return false;
-    return fileName.compare(fileName.size() - suffix.size(), suffix.size(), suffix) == 0;
-}
-
-/**
  * 取得占位文件路径
  *
  * @param modsDir     实例 mods 目录

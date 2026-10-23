@@ -693,6 +693,15 @@ QWidget* InstanceSettingsPage::createSettingsPage() {
         });
 
     c1->addLayout(form1);
+
+    // 该项存了但启动流程固定使用 jre-21，界面上说清楚，避免误以为能切换
+    auto *javaHint = new QLabel(
+        "当前版本固定使用 runtime\\jre-21 运行加载器，这个下拉项暂未生效，"
+        "保留用于后续接入多版本 Java。");
+    javaHint->setWordWrap(true);
+    javaHint->setStyleSheet(NFTheme::styleSheet(
+        "color: @textMuted; font-size: 12px; background: transparent;"));
+    c1->addWidget(javaHint);
     layout->addWidget(card1);
 
     // ---- 内存分配 ----
