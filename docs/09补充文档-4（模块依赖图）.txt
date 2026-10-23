@@ -32,14 +32,16 @@ NewFogL 补充文档 4 —— 模块依赖图
 
 	加载器（Java 侧）：
 		第1层：model（数据模型，被所有层依赖）
+		第1层：util（通用工具，无依赖，被 launcher 依赖）
 		第2层：log（日志，被所有层依赖）
 		第3层：scanner（扫描器，依赖 model + log）
 		第4层：preflight（预检，依赖 model + log + scanner）
 		第5层：resolver（解析，依赖 model + log + preflight）
 		第6层：deploy（部署，依赖 model + log + resolver）
 		第7层：sandbox（沙盒，依赖 model + log + resolver）
-		第8层：launcher（启动，依赖 model + log + 以上全部）
-		第9层：Main（入口，依赖所有层）
+		第8层：installer（三大加载器安装，依赖 log）
+		第9层：launcher（启动，依赖 model + log + util + 以上全部）
+		第10层：Main（入口，依赖所有层）
 
 	启动器（C++ 侧）：
 		第1层：core（基础，无依赖）
@@ -173,14 +175,49 @@ NewFogL 补充文档 4 —— 模块依赖图
 
 
 --------------------------------------------------------------------------------
-2.8  launcher 包（第8层）
+2.8  installer 包（第8层）
 --------------------------------------------------------------------------------
 
-	依赖：model、log、所有前置层
+	依赖：log
+
+	被依赖：launcher
+
+	职责：三大加载器安装器清单、执行、静默安装与合并
+
+	类清单：
+		· LoaderKind
+		· InstallerCatalog
+		· InstallResult
+		· LoaderInstallService
+		· SilentLoaderInstaller
+		· InstallerCli
+
+
+--------------------------------------------------------------------------------
+2.9  util 包（第1层，与 model 同层）
+--------------------------------------------------------------------------------
+
+	依赖：无
+
+	被依赖：launcher
+
+	类清单：
+		· Json（版本 json 只读解析）
+
+
+--------------------------------------------------------------------------------
+2.10  launcher 包（第9层）
+--------------------------------------------------------------------------------
+
+	依赖：model、log、util、installer、所有前置层
 
 	被依赖：Main
 
 	类清单：
+		· InstallStage
+		· LaunchCommandBuilder
+		· VersionJsonMerger
+		· NativeExtractor
 		· LaunchPlanWriter
 		· ScriptGenerator
 		· JvmArgsBuilder
@@ -189,7 +226,7 @@ NewFogL 补充文档 4 —— 模块依赖图
 
 
 --------------------------------------------------------------------------------
-2.9  Main（第9层）
+2.11  Main（第10层）
 --------------------------------------------------------------------------------
 
 	依赖：所有层

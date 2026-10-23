@@ -1,68 +1,68 @@
 @echo off
-chcp 65001 >nul
-title NewFogL 编译
+chcp 936 >nul
+title NewFogL ����
 
 echo ========================================
-echo   NewFogL 编译
+echo   NewFogL ����
 echo ========================================
 echo.
 
-REM 只看 JAVA_HOME，不枚举任何安装目录
+REM ֻ�� JAVA_HOME����ö���κΰ�װĿ¼
 if not defined JAVA_HOME (
-    echo [错误] 未设置 JAVA_HOME。
-    echo 请把 JAVA_HOME 指向 JDK 21 安装目录后重试。
+    echo [����] δ���� JAVA_HOME��
+    echo ��� JAVA_HOME ָ�� JDK 21 ��װĿ¼�����ԡ�
     pause
     exit /b 1
 )
 if not exist "%JAVA_HOME%\bin\javac.exe" (
-    echo [错误] JAVA_HOME 下找不到 javac.exe
-    echo 当前 JAVA_HOME: %JAVA_HOME%
+    echo [����] JAVA_HOME ���Ҳ��� javac.exe
+    echo ��ǰ JAVA_HOME: %JAVA_HOME%
     pause
     exit /b 1
 )
 
-echo [信息] 使用 JDK: %JAVA_HOME%
+echo [��Ϣ] ʹ�� JDK: %JAVA_HOME%
 echo.
 
-REM 编译目标
+REM ����Ŀ��
 set "SRC_DIR=newfog-loader\src\main\java"
 set "OUT_DIR=newfog-loader\build\classes"
 
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
 
-echo [信息] 编译目录: %SRC_DIR%
-echo [信息] 输出目录: %OUT_DIR%
-echo [信息] 正在编译 Java 源文件...
-for /f %%c in ('dir /s /b "%SRC_DIR%\*.java" ^| find /c /v ""') do echo [信息] 源文件数量: %%c
-for /f "delims=" %%f in ('dir /s /b "%SRC_DIR%\*.java"') do echo   编译 %%~nxf
+echo [��Ϣ] ����Ŀ¼: %SRC_DIR%
+echo [��Ϣ] ���Ŀ¼: %OUT_DIR%
+echo [��Ϣ] ���ڱ��� Java Դ�ļ�...
+for /f %%c in ('dir /s /b "%SRC_DIR%\*.java" ^| find /c /v ""') do echo [��Ϣ] Դ�ļ�����: %%c
+for /f "delims=" %%f in ('dir /s /b "%SRC_DIR%\*.java"') do echo   ���� %%~nxf
 echo.
 
-REM 查找所有 .java 文件并编译
+REM �������� .java �ļ�������
 dir /s /b "%SRC_DIR%\*.java" > "%TEMP%\newfogl-sources.txt" 2>nul
 
 if not exist "%TEMP%\newfogl-sources.txt" (
-    echo [错误] 找不到任何 .java 文件
+    echo [����] �Ҳ����κ� .java �ļ�
     pause
     exit /b 1
 )
 
-REM 加载器 jar 会同时进入游戏进程（JRE 17）的 classpath，
-REM 因此必须用 --release 17 编译，否则 GameBootstrap 在 JRE 17 下会报 UnsupportedClassVersionError
+REM ������ jar ��ͬʱ������Ϸ���̣�JRE 17���� classpath��
+REM ��˱����� --release 17 ���룬���� GameBootstrap �� JRE 17 �»ᱨ UnsupportedClassVersionError
 "%JAVA_HOME%\bin\javac.exe" --release 17 -encoding UTF-8 -d "%OUT_DIR%" @"%TEMP%\newfogl-sources.txt"
 
 if errorlevel 1 (
     echo.
-    echo [失败] 编译出错
+    echo [ʧ��] �������
     pause
     exit /b 1
 )
 
 echo.
 echo ========================================
-echo   编译成功
+echo   ����ɹ�
 echo ========================================
 echo.
-echo 输出目录: %OUT_DIR%
+echo ���Ŀ¼: %OUT_DIR%
 echo.
 
 if not "%~1"=="nopause" pause

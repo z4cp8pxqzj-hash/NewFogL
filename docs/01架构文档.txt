@@ -58,9 +58,32 @@ NewFogL 架构文档（完整版）
 │   │   └── 光影测试\
 │   │       └── mods\
 │   │
+│   ├── core\
+│   │   └── newfog-loader.jar          # 由 exe 内嵌资源首次启动释放
+│   │
+│   ├── installers\                    # 三大加载器在线安装器（备用）
+│   │   ├── forge-1.20.1-47.4.28-installer.jar
+│   │   ├── neoforge-1.20.1-47.1.106-installer.jar
+│   │   └── fabric-installer-1.1.2.jar
+│   │
+│   ├── offline\                       # 三大加载器完全离线包（优先使用）
+│   │   ├── forge-1.20.1-offline.zip
+│   │   ├── neoforge-1.20.1-offline.zip
+│   │   └── fabric-1.20.1-offline.zip
+│   │
+│   ├── temp\
+│   │   └── installer\                 # 静默安装临时目录，成功后自动删除
+│   │
+│   ├── scripts\                       # 加载器生成的启动脚本
+│   │   └── 工业时代.bat
+│   │
 │   ├── cache\
 │   │   ├── 工业时代\
 │   │   │   ├── mods-deployed\
+│   │   │   │   ├── forge\             # 按加载器归属隔离，互不可见
+│   │   │   │   ├── neoforge\
+│   │   │   │   ├── fabric\
+│   │   │   │   └── newfog\
 │   │   │   ├── configs\
 │   │   │   ├── defaultconfigs\
 │   │   │   ├── saves\

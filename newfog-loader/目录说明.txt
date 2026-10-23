@@ -57,17 +57,21 @@ newfog-loader\
 │   │   │   │   ├── NewFogSandboxClassLoader.java
 │   │   │   │   └── SharedLibraryResolver.java
 │   │   │   │
-│   │   │   ├── launcher\            启动阶段与游戏进程（15 个类）
+│   │   │   ├── launcher\            启动阶段与游戏进程（19 个类）
 │   │   │   │   ├── LaunchArguments.java      命令行参数
 │   │   │   │   ├── LoaderPaths.java          路径推导
 │   │   │   │   ├── LoaderContext.java        阶段上下文
-│   │   │   │   ├── LoaderPipeline.java       十阶段编排
+│   │   │   │   ├── LoaderPipeline.java       阶段编排
 │   │   │   │   ├── StateReporter.java        [STATE] 输出
 │   │   │   │   ├── ScanStage.java            阶段 1-2
 │   │   │   │   ├── PreflightStage.java       阶段 3
-│   │   │   │   ├── ResolveStage.java         阶段 4-6
-│   │   │   │   ├── DeployStage.java          阶段 7-8
+│   │   │   │   ├── ResolveStage.java         阶段 4-5
+│   │   │   │   ├── DeployStage.java          阶段 6-8
+│   │   │   │   ├── InstallStage.java         阶段 8.5 外部加载器静默安装
 │   │   │   │   ├── LaunchStage.java          阶段 9-10
+│   │   │   │   ├── LaunchCommandBuilder.java 外部加载器启动命令构建
+│   │   │   │   ├── VersionJsonMerger.java    原版与加载器版本 json 合并
+│   │   │   │   ├── NativeExtractor.java      natives 解压
 │   │   │   │   ├── LaunchPlanWriter.java     生成 newfog-rules.json
 │   │   │   │   ├── ScriptGenerator.java      生成启动脚本
 │   │   │   │   ├── JvmArgsBuilder.java       JVM 参数
@@ -77,12 +81,16 @@ newfog-loader\
 │   │   │   ├── forge\               Forge 安装器（旧版单文件，1 个类）
 │   │   │   │   └── ForgeInstaller.java
 │   │   │   │
-│   │   │   ├── installer\           三大加载器安装器（5 个类）
+│   │   │   ├── installer\           三大加载器安装（6 个类）
 │   │   │   │   ├── LoaderKind.java
 │   │   │   │   ├── InstallerCatalog.java
 │   │   │   │   ├── InstallResult.java
 │   │   │   │   ├── LoaderInstallService.java
+│   │   │   │   ├── SilentLoaderInstaller.java  临时目录静默安装与合并
 │   │   │   │   └── InstallerCli.java
+│   │   │   │
+│   │   │   ├── util\                通用工具（1 个类）
+│   │   │   │   └── Json.java        版本 json 只读解析
 │   │   │   │
 │   │   │   └── skin\                皮肤相关（空目录，预留）
 │   │   │

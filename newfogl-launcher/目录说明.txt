@@ -20,7 +20,7 @@ newfogl-launcher\
     │   ├── Logger.h/.cpp    日志系统
     │   ├── Config.h/.cpp    配置读写
     │   ├── PathResolver.h/.cpp  路径推导
-    │   ├── RuntimeDeployer.h/.cpp  内嵌 JRE 首次释放
+    │   ├── RuntimeDeployer.h/.cpp  内嵌 JRE 与加载器 jar 的释放、校验与补全
     │   └── Sha1.h/.cpp      SHA1 校验
     │
     ├── auth\                正版登录（4 个模块）

@@ -21,7 +21,7 @@ NewFogL\
 │   ├── 09补充文档-4（模块依赖图）.txt
 │   └── 10项目介绍（对小白或刚接手准备改进的开源工作者）.txt
 │
-├── newfog-loader\           Java 加载器（核心引擎）
+├── newfog-loader\           加载器 NewFog（核心引擎，Java）
 │   ├── src\main\java\com\newfogl\loader\
 │   │   ├── Main.java        程序入口
 │   │   ├── bootstrap\       游戏进程内引导（GameBootstrap）
@@ -30,18 +30,19 @@ NewFogL\
 │   │   ├── scanner\         扫描器
 │   │   ├── preflight\       静态预检
 │   │   ├── resolver\        依赖解析
-│   │   ├── deploy\          部署
+│   │   ├── deploy\          部署（按加载器归属分目录）
 │   │   ├── sandbox\         沙盒
-│   │   ├── launcher\        启动阶段与游戏进程
+│   │   ├── launcher\        启动阶段、安装阶段与游戏进程
 │   │   ├── forge\           Forge 安装器（旧版单文件）
-│   │   ├── installer\       三大加载器安装器
+│   │   ├── installer\       三大加载器安装（含静默安装与离线包）
+│   │   ├── util\            通用工具（版本 json 只读解析）
 │   │   └── skin\            皮肤相关（空目录，预留）
 │   ├── src\main\resources\templates\   .bat 脚本模板（空目录，预留）
 │   ├── src\test\java\       单元测试（空目录，预留）
 │   ├── build\               编译产物（不提交）
 │   └── 目录说明.txt
 │
-├── newfogl-launcher\        C++ 启动器（外壳）
+├── newfogl-launcher\        启动器 NewFogL（外壳，C++）
 │   ├── CMakeLists.txt       CMake 配置
 │   ├── src\                 源码
 │   │   ├── main.cpp
@@ -79,9 +80,9 @@ NewFogL\
 │
 ├── test-mods\               测试用 mod（不提交）
 │
-├── build.bat                Java 加载器编译
-├── test.bat                 Java 加载器编译 + 运行
-├── buildNewFogL.bat         C++ 启动器编译
-├── testNewFogL.bat          C++ 启动器编译 + 运行
-├── textNewFogL-jar.bat      Java 加载器编译 + 打包到发布目录
+├── build.bat                加载器编译
+├── test.bat                 加载器编译 + 运行
+├── buildNewFogL.bat         启动器编译
+├── testNewFogL.bat          启动器编译 + 运行
+├── textNewFogL-jar.bat      加载器编译 + 打包 + 启动器编译（一键全流程）
 └── 目录说明.txt             本文件

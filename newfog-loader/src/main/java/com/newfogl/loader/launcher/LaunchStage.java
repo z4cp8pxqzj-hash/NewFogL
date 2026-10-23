@@ -101,7 +101,7 @@ public final class LaunchStage {
                     resolved.cycleGroups,
                     mods,
                     context.logger);
-        } catch (IOException | RuntimeException e) {
+        } catch (RuntimeException e) {
             throw new LaunchException("生成启动计划失败: " + e.getMessage());
         }
 
