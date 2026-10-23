@@ -6,6 +6,7 @@
 #include <QStackedWidget>
 #include <QPropertyAnimation>
 #include <QGraphicsOpacityEffect>
+#include <QPixmap>
 
 // 前置声明
 class Sidebar;
@@ -23,6 +24,9 @@ class DisclaimerPanel;
  *   · 通过 QStackedWidget 管理右侧内容区的页面切换
  *   · 启动时先展示条款页，同意后才切回日志并解锁启动
  *   · 未登录时点击启动会先弹登录窗口，登录成功后再继续
+ *   · 新建实例后接管游戏文件下载并展示进度
+ *   · 关闭时把窗口大小写回配置
+ *   · 尺寸变化时重建圆角遮罩
  *
  * 不负责：
  *   · 无边框拖动与缩放（由 FramelessWindow 负责）
@@ -32,7 +36,7 @@ class DisclaimerPanel;
  * 依赖：
  *   · FramelessWindow / Sidebar / LogPanel / VersionSelectPage / InstanceSettingsPage
  *   · SettingsPage / DisclaimerPanel / LoginDialog
- *   · LaunchFlow / Config / PathResolver
+ *   · LaunchFlow / GameDownloader / Config / PathResolver
  *
  * 被依赖：
  *   · main.cpp - 程序入口
@@ -50,6 +54,39 @@ public:
      * @param parent 父窗口指针
      */
     explicit MainWindow(QWidget *parent = nullptr);
+
+protected:
+    /**
+     * 绘制窗口背景
+     *
+     * 无背景图时填页面底色；有背景图时按不透明度绘制
+     *
+     * @param event 绘制事件
+     */
+    void paintEvent(QPaintEvent *event) override;
+
+    /**
+     * 关闭前把窗口大小写回配置
+     *
+     * @param event 关闭事件
+     */
+    void closeEvent(QCloseEvent *event) override;
+
+    /**
+     * 窗口尺寸变化时重建圆角遮罩
+     *
+     * QSS 的圆角不会裁剪子控件，只能靠窗口遮罩实现四个角的圆弧
+     *
+     * @param event 尺寸变化事件
+     */
+    void resizeEvent(QResizeEvent *event) override;
+
+    /**
+     * 窗口状态变化（最大化/还原）时同步最大化按钮的图形
+     *
+     * @param event 状态变化事件
+     */
+    void changeEvent(QEvent *event) override;
 
 private:
     /**
@@ -74,6 +111,15 @@ private:
     void handleLaunch(const QString& instanceName);
 
     /**
+     * 新建实例后下载游戏文件
+     *
+     * 在后台线程调用 GameDownloader，进度同步到日志区状态条
+     *
+     * @param instanceName 目标实例名
+     */
+    void startGameDownload(const QString& instanceName);
+
+    /**
      * 返回当前"启动"分支的首页
      *
      * 条款未同意时是条款页，同意后是日志页
@@ -90,6 +136,25 @@ private:
      * @param targetWidget 要切换到的目标页面指针
      */
     void animatePageSwitch(QWidget* targetWidget);
+
+    /**
+     * 重新读取全局配置里的背景设置并重建缓存
+     *
+     * 全局设置页改动背景后立即生效，不必重启启动器
+     */
+    void reloadBackgroundSettings();
+
+    /**
+     * 按当前适应方式、模糊与尺寸生成背景缓存
+     *
+     * 缩放只在这里做一次，paintEvent 只负责贴图，避免每次重绘都缩放大图
+     */
+    void rebuildBackgroundCache();
+
+    /**
+     * 同步最大化按钮的图形与窗口状态
+     */
+    void updateWindowControls();
 
     QWidget *mainContainer_;   // 承载标题栏与内容区的圆角容器
     QWidget *titleBar_;        // 渐变标题栏
@@ -113,4 +178,16 @@ private:
     DisclaimerPanel *disclaimerPanel_;            // 启动条款页
 
     bool disclaimerAgreed_ = false;   // 本次运行是否已同意条款
+    bool launching_ = false;          // 是否有启动或下载流程正在执行
+
+    QPixmap backgroundPixmap_;        // 当前背景原图，空表示无背景
+    QPixmap backgroundSource_;        // 按模糊参数处理后的背景图
+    QPixmap backgroundCache_;         // 按窗口尺寸缩放后的背景图
+    bool    backgroundCacheDirty_ = true;  // 尺寸或参数变化后需要重建缓存
+    int     backgroundOpacity_ = 100; // 背景不透明度
+    int     backgroundBlur_    = 0;   // 背景模糊强度（0~20）
+    bool    backgroundOverlay_ = false; // 是否叠加彩色背景
+    QString backgroundFitMode_;       // 背景适应方式
+
+    QWidget *veil_ = nullptr;         // 当前正在播放的切页幕布，避免连续点击叠多层
 };

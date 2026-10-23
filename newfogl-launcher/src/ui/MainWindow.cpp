@@ -5,6 +5,10 @@
 #include "InstanceSettingsPage.h"
 #include "SettingsPage.h"
 #include "DisclaimerPanel.h"
+#include <QPointer>
+#include <QPainter>
+#include <QFileInfo>
+#include <QCloseEvent>
 #include "LoginDialog.h"
 #include "NFDialog.h"
 #include "NFTheme.h"
@@ -17,8 +21,13 @@
 #include <QVariantAnimation>
 #include <cmath>
 #include "app/LaunchFlow.h"
+#include "resource/GameDownloader.h"
 #include "core/Config.h"
 #include "core/PathResolver.h"
+#include <QPainterPath>
+#include <QRegion>
+#include <QResizeEvent>
+#include <QEvent>
 
 namespace {
 
@@ -72,14 +81,18 @@ double easeOutBack(double t) {
  *   · 构建顶部渐变标题栏与左右分栏布局
  *   · 绑定标题栏按钮与侧边栏导航信号，调度页面切换
  *   · handleLaunch：未登录先引导登录，后台线程调用 LaunchFlow::run
+ *   · startGameDownload：后台下载游戏文件，进度同步到状态条
  *   · animatePageSwitch：幕布合上→背后切页→按 PCL 参数斜向掀开
+ *   · 读取并回写窗口大小
  *
  * 不负责：
  *   · 具体启动流程（由 app/LaunchFlow 负责）
+ *   · 具体下载实现（由 resource/GameDownloader 负责）
  *   · 登录协议（由 auth/MicrosoftAuth 负责）
  *
  * 依赖：
  *   · app/LaunchFlow - 核心启动流程
+ *   · resource/GameDownloader - 原版游戏文件下载
  *   · Sidebar / LogPanel / VersionSelectPage / InstanceSettingsPage
  *   · SettingsPage / DisclaimerPanel / LoginDialog
  *   · NFTheme - 全局配色
@@ -93,8 +106,167 @@ double easeOutBack(double t) {
 MainWindow::MainWindow(QWidget *parent) : FramelessWindow(parent) {
     setupUi();
     setupStyle();
-    resize(1000, 650);
     setWindowTitle("NewFogL");
+
+    NewFogL::GlobalConfig cfg =
+        NewFogL::Config::loadGlobal(NewFogL::PathResolver::getConfigPath());
+
+    // 恢复上次窗口大小；首次运行为 0，回退到默认尺寸
+    const int savedWidth  = cfg.ui.windowWidth  > 0 ? cfg.ui.windowWidth  : 1000;
+    const int savedHeight = cfg.ui.windowHeight > 0 ? cfg.ui.windowHeight : 650;
+    resize(qMax(880, savedWidth), qMax(600, savedHeight));
+
+    // 侧边栏 260 + 设置页导航 220，再窄就会把内容压变形
+    setMinimumSize(880, 600);
+
+    // 实验性功能开启时视为已同意条款，不再每次进入时拦截
+    if (cfg.advanced.experimentalFeatures) {
+        disclaimerAgreed_ = true;
+        sidebar_->setLaunchEnabled(true);
+        rightStack_->setCurrentWidget(logPanel_);
+    }
+
+    // 背景相关设置统一由 reloadBackgroundSettings 读取，避免两处各读一半
+    reloadBackgroundSettings();
+    updateWindowControls();
+}
+
+void MainWindow::paintEvent(QPaintEvent *event) {
+    Q_UNUSED(event);
+
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    // 窗口底图也按圆角裁剪，否则四角会被直角底色填满
+    const int radius = 8;
+    QPainterPath clip;
+    clip.addRoundedRect(QRectF(rect()), radius, radius);
+    painter.setClipPath(clip);
+
+    painter.fillRect(rect(), QColor(NFTheme::kBgPage));
+
+    if (backgroundPixmap_.isNull()) return;
+
+    painter.setOpacity(backgroundOpacity_ / 100.0);
+
+    // 六种适应方式全部落实：自动/填充按比例铺满，适应按比例装入，
+    // 拉伸去比例，平铺按原图重复，居中不缩放
+    const bool tiled    = backgroundFitMode_.contains("平铺");
+    const bool centered = backgroundFitMode_.contains("居中");
+
+    if (tiled) {
+        painter.drawTiledPixmap(rect(), backgroundSource_);
+    } else if (centered) {
+        const int offsetX = (width()  - backgroundSource_.width())  / 2;
+        const int offsetY = (height() - backgroundSource_.height()) / 2;
+        painter.drawPixmap(QPoint(offsetX, offsetY), backgroundSource_);
+    } else {
+        // 尺寸或参数变化后只重建一次，paintEvent 不再缩放大图
+        if (backgroundCacheDirty_ || backgroundCache_.size() != size()) {
+            rebuildBackgroundCache();
+        }
+        const int offsetX = (width()  - backgroundCache_.width())  / 2;
+        const int offsetY = (height() - backgroundCache_.height()) / 2;
+        painter.drawPixmap(QPoint(offsetX, offsetY), backgroundCache_);
+    }
+
+    // 叠加彩色背景：薄薄一层主色，避免把底图压死
+    if (backgroundOverlay_) {
+        QColor overlay(NFTheme::kAccent);
+        overlay.setAlpha(38);
+        painter.setOpacity(1.0);
+        painter.fillRect(rect(), overlay);
+    }
+}
+void MainWindow::closeEvent(QCloseEvent *event) {
+    // 最大化时记录还原后的尺寸，避免下次启动直接铺满
+    const QSize size = isMaximized() ? normalGeometry().size() : this->size();
+
+    NewFogL::Config::updateGlobal(NewFogL::PathResolver::getConfigPath(),
+        [size](NewFogL::GlobalConfig& cfg) {
+            cfg.ui.windowWidth  = size.width();
+            cfg.ui.windowHeight = size.height();
+        });
+
+    FramelessWindow::closeEvent(event);
+}
+void MainWindow::resizeEvent(QResizeEvent *event) {
+    FramelessWindow::resizeEvent(event);
+
+    // 圆角改由抗锯齿绘制完成，清除遮罩避免像素阶梯
+    if (!mask().isEmpty()) clearMask();
+
+    // 尺寸变了，背景缓存与窗口按钮状态都要跟着更新
+    backgroundCacheDirty_ = true;
+    rebuildBackgroundCache();
+}
+void MainWindow::changeEvent(QEvent *event) {
+    FramelessWindow::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange) updateWindowControls();
+}
+
+void MainWindow::reloadBackgroundSettings() {
+    NewFogL::GlobalConfig cfg =
+        NewFogL::Config::loadGlobal(NewFogL::PathResolver::getConfigPath());
+
+    backgroundPixmap_ = QPixmap();
+    if (!cfg.background.imageName.empty()) {
+        const QString path =
+            QString::fromStdString(NewFogL::PathResolver::getBackgroundsDir())
+            + "/" + QString::fromStdString(cfg.background.imageName);
+        backgroundPixmap_.load(path);
+    }
+
+    backgroundOpacity_ = qBound(0, cfg.background.opacity, 100);
+    backgroundBlur_    = qBound(0, cfg.background.blur, 20);
+    backgroundOverlay_ = cfg.background.colorOverlay;
+    backgroundFitMode_ = QString::fromStdString(cfg.background.fitMode);
+
+    // 模糊用"缩下去再拉回来"近似：代价远低于逐像素卷积，肉眼效果接近
+    backgroundSource_ = backgroundPixmap_;
+    if (!backgroundSource_.isNull() && backgroundBlur_ > 0) {
+        const int factor = 1 + backgroundBlur_ / 3;
+        const QSize small(qMax(1, backgroundSource_.width()  / factor),
+                          qMax(1, backgroundSource_.height() / factor));
+        backgroundSource_ = backgroundSource_
+                                .scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                                .scaled(backgroundPixmap_.size(),
+                                        Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+
+    backgroundCacheDirty_ = true;
+    rebuildBackgroundCache();
+    update();
+}
+
+void MainWindow::rebuildBackgroundCache() {
+    backgroundCache_ = QPixmap();
+    backgroundCacheDirty_ = false;
+
+    if (backgroundSource_.isNull() || size().isEmpty()) return;
+
+    // 平铺与居中直接用原图绘制，不需要预缩放
+    if (backgroundFitMode_.contains("平铺") || backgroundFitMode_.contains("居中")) return;
+
+    Qt::TransformationMode quality = Qt::SmoothTransformation;
+    Qt::AspectRatioMode ratio = Qt::KeepAspectRatioByExpanding;   // 自动 / 填充
+
+    if (backgroundFitMode_.contains("拉伸")) {
+        ratio = Qt::IgnoreAspectRatio;
+    } else if (backgroundFitMode_.contains("适应")) {
+        ratio = Qt::KeepAspectRatio;
+    }
+
+    backgroundCache_ = backgroundSource_.scaled(size(), ratio, quality);
+}
+
+void MainWindow::updateWindowControls() {
+    if (!btnMax_) return;
+
+    // 最大化后换成还原图形，并同步提示文字
+    btnMax_->setText(isMaximized() ? "▣" : "□");
+    btnMax_->setToolTip(isMaximized() ? "还原" : "最大化");
+    btnMax_->setAccessibleName(btnMax_->toolTip());
 }
 
 void MainWindow::setupUi() {
@@ -103,6 +275,8 @@ void MainWindow::setupUi() {
 
     mainContainer_ = new QWidget(this);
     mainContainer_->setObjectName("mainContainer");
+    // 开启样式表背景绘制，QSS 的圆角才会真正画出来
+    mainContainer_->setAttribute(Qt::WA_StyledBackground, true);
     rootLayout->addWidget(mainContainer_);
 
     auto *mainLayout = new QVBoxLayout(mainContainer_);
@@ -112,6 +286,8 @@ void MainWindow::setupUi() {
     // ===== 1. 顶部导航栏 =====
     titleBar_ = new QWidget(mainContainer_);
     titleBar_->setObjectName("titleBar");
+    // 开启样式表背景绘制，标题栏自身两个上角才会被切成圆弧
+    titleBar_->setAttribute(Qt::WA_StyledBackground, true);
     titleBar_->setFixedHeight(48);
     auto *titleLayout = new QHBoxLayout(titleBar_);
     titleLayout->setContentsMargins(20, 0, 10, 0);
@@ -128,6 +304,12 @@ void MainWindow::setupUi() {
     btnHome->setCheckable(true);
     btnSettings->setCheckable(true);
     btnHome->setChecked(true);
+
+    // 导航按钮给足点击面积，避免只能点中文字本身
+    btnHome->setFixedSize(64, 32);
+    btnSettings->setFixedSize(64, 32);
+    btnHome->setCursor(Qt::PointingHandCursor);
+    btnSettings->setCursor(Qt::PointingHandCursor);
 
     // 切换两个导航按钮的选中态，供各处切页时同步
     auto selectNav = [btnHome, btnSettings](bool home) {
@@ -151,6 +333,17 @@ void MainWindow::setupUi() {
     btnMax_->setObjectName("btnSys");
     btnClose_->setObjectName("btnClose");
 
+    // 图形按钮没有文字，补上提示与手型指针，避免用户靠猜
+    btnMin_->setToolTip("最小化");
+    btnMax_->setToolTip("最大化");
+    btnClose_->setToolTip("关闭");
+    btnMin_->setAccessibleName("最小化");
+    btnMax_->setAccessibleName("最大化");
+    btnClose_->setAccessibleName("关闭");
+    btnMin_->setCursor(Qt::PointingHandCursor);
+    btnMax_->setCursor(Qt::PointingHandCursor);
+    btnClose_->setCursor(Qt::PointingHandCursor);
+
     titleLayout->addWidget(btnMin_);
     titleLayout->addWidget(btnMax_);
     titleLayout->addWidget(btnClose_);
@@ -159,6 +352,8 @@ void MainWindow::setupUi() {
     // ===== 2. 核心内容区 =====
     contentArea_ = new QWidget(mainContainer_);
     contentArea_->setObjectName("contentArea");
+    // 开启样式表背景绘制，内容区两个下角才会被切成圆弧
+    contentArea_->setAttribute(Qt::WA_StyledBackground, true);
     auto *contentLayout = new QHBoxLayout(contentArea_);
     contentLayout->setContentsMargins(0, 0, 0, 0);
     contentLayout->setSpacing(0);
@@ -200,9 +395,7 @@ void MainWindow::setupUi() {
     // 顶部导航：启动界面（未同意条款时回到条款页）
     connect(btnHome, &QPushButton::clicked, this, [this, selectNav]() {
         sidebar_->show();
-        contentArea_->layout()->invalidate();
         contentArea_->layout()->activate();
-        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         animatePageSwitch(homePage());
         selectNav(true);
     });
@@ -210,9 +403,7 @@ void MainWindow::setupUi() {
     // 顶部导航：全局设置界面
     connect(btnSettings, &QPushButton::clicked, this, [this, selectNav]() {
         sidebar_->hide();
-        contentArea_->layout()->invalidate();
         contentArea_->layout()->activate();
-        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         animatePageSwitch(settingsPage_);
         selectNav(false);
     });
@@ -230,9 +421,7 @@ void MainWindow::setupUi() {
     // 实例选择 —— 属于启动这一支，导航高亮不动
     connect(sidebar_, &Sidebar::openInstanceSelect, this, [this, selectNav]() {
         sidebar_->hide();
-        contentArea_->layout()->invalidate();
         contentArea_->layout()->activate();
-        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         animatePageSwitch(versionSelectPage_);
         selectNav(true);
     });
@@ -241,9 +430,7 @@ void MainWindow::setupUi() {
     connect(sidebar_, &Sidebar::openInstanceSettings, this, [this, selectNav](const QString& name) {
         sidebar_->hide();
         instanceSettingsPage_->setInstanceName(name);
-        contentArea_->layout()->invalidate();
         contentArea_->layout()->activate();
-        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         animatePageSwitch(instanceSettingsPage_);
         selectNav(false);
     });
@@ -251,9 +438,7 @@ void MainWindow::setupUi() {
     // 从实例选择返回
     connect(versionSelectPage_, &VersionSelectPage::goBack, this, [this, selectNav]() {
         sidebar_->show();
-        contentArea_->layout()->invalidate();
         contentArea_->layout()->activate();
-        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         animatePageSwitch(homePage());
         selectNav(true);
     });
@@ -261,9 +446,7 @@ void MainWindow::setupUi() {
     // 从实例设置返回
     connect(instanceSettingsPage_, &InstanceSettingsPage::goBack, this, [this, selectNav]() {
         sidebar_->show();
-        contentArea_->layout()->invalidate();
         contentArea_->layout()->activate();
-        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         animatePageSwitch(homePage());
         selectNav(true);
     });
@@ -271,24 +454,25 @@ void MainWindow::setupUi() {
     // 从全局设置返回
     connect(settingsPage_, &SettingsPage::goBack, this, [this, selectNav]() {
         sidebar_->show();
-        contentArea_->layout()->invalidate();
         contentArea_->layout()->activate();
-        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         animatePageSwitch(homePage());
         selectNav(true);
     });
+
+    // 背景相关设置改动后立即应用，不必重启启动器
+    connect(settingsPage_, &SettingsPage::backgroundSettingsChanged,
+            this, &MainWindow::reloadBackgroundSettings);
 
     // 条款页：同意后切回日志并解锁启动
     connect(disclaimerPanel_, &DisclaimerPanel::agreed, this, [this, selectNav]() {
         disclaimerAgreed_ = true;
         sidebar_->setLaunchEnabled(true);
         sidebar_->show();
-        contentArea_->layout()->invalidate();
         contentArea_->layout()->activate();
-        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         animatePageSwitch(logPanel_);
         selectNav(true);
     });
+
     // 登录成功后刷新侧边栏登录态
     connect(versionSelectPage_, &VersionSelectPage::loginStateChanged,
             sidebar_, &Sidebar::refreshLoginState);
@@ -296,6 +480,22 @@ void MainWindow::setupUi() {
     // 同步实例选中状态
     connect(versionSelectPage_, &VersionSelectPage::instanceSelected,
             sidebar_, &Sidebar::setCurrentInstance);
+
+    // 新建实例后下载游戏文件
+    connect(versionSelectPage_, &VersionSelectPage::gameDownloadRequested,
+            this, &MainWindow::startGameDownload);
+
+    // 实例改名后同步侧边栏与实例列表，避免界面停留在旧名字上
+    connect(instanceSettingsPage_, &InstanceSettingsPage::instanceNameChanged,
+            this, [this](const QString& oldName, const QString& newName) {
+                Q_UNUSED(oldName);
+                sidebar_->setCurrentInstance(newName);
+                versionSelectPage_->reload();
+            });
+
+    // 实例设置页请求补全文件：复用新建实例后的同一条下载流程
+    connect(instanceSettingsPage_, &InstanceSettingsPage::gameRepairRequested,
+            this, &MainWindow::startGameDownload);
 }
 
 QWidget* MainWindow::homePage() const {
@@ -316,27 +516,129 @@ void MainWindow::handleLaunch(const QString& instanceName) {
         sidebar_->refreshLoginState();
     }
 
+    // 防止连点：上一个流程未结束时不重复拉起进程
+    if (launching_) {
+        logPanel_->appendLog("已有启动流程在进行中，请等待当前流程结束。");
+        return;
+    }
+    launching_ = true;
+    sidebar_->setLaunching(true);
+
+    // 按全局设置处理启动器可见性：方案一隐藏、方案二最小化，
+    // 流程结束后统一恢复到前台，避免窗口一去不回
+    const QString visibility = QString::fromStdString(cfg.launch.launcherVisibility);
+    const bool hideOnLaunch     = visibility.contains("退出后重新打开");
+    const bool minimizeOnLaunch = visibility == "游戏启动后隐藏";
+
     // 切到日志页
     animatePageSwitch(logPanel_);
+    logPanel_->setLaunching(true, instanceName);
+
+    if (hideOnLaunch) hide();
+    else if (minimizeOnLaunch) showMinimized();
 
     logPanel_->appendLog("准备启动实例: " + instanceName);
 
-    QThread *thread = QThread::create([this, instanceName]() {
+    // 线程持弱引用：窗口提前销毁时不再访问已释放对象
+    QPointer<MainWindow> self(this);
+
+    QThread *thread = QThread::create([self, instanceName, hideOnLaunch, minimizeOnLaunch]() {
         try {
-            NewFogL::LaunchFlow::run(instanceName.toStdString(), [this](const std::string& msg) {
-                QString qmsg = QString::fromStdString(msg);
-                QMetaObject::invokeMethod(this, [this, qmsg]() {
-                    logPanel_->appendLog(qmsg);
+            NewFogL::LaunchFlow::run(instanceName.toStdString(), [self](const std::string& msg) {
+                if (!self) return;
+                const QString qmsg = QString::fromStdString(msg);
+                QMetaObject::invokeMethod(self, [self, qmsg]() {
+                    if (!self) return;
+                    // 最新阶段同步到状态条，长文本截断避免撑宽
+                    self->logPanel_->setLaunchProgress(-1, qmsg.left(40));
+                    self->logPanel_->appendLog(qmsg);
                 }, Qt::QueuedConnection);
             });
         } catch (...) {
-            QMetaObject::invokeMethod(this, [this]() {
-                logPanel_->appendLog("[严重错误] 启动线程发生未知异常，已被拦截。");
+            QMetaObject::invokeMethod(self, [self]() {
+                if (self) {
+                    self->logPanel_->appendLog("[严重错误] 启动线程发生未知异常，已被拦截。");
+                }
             }, Qt::QueuedConnection);
         }
 
-        QMetaObject::invokeMethod(this, [this]() {
-            logPanel_->appendLog("流程结束。");
+        QMetaObject::invokeMethod(self, [self, hideOnLaunch, minimizeOnLaunch]() {
+            if (!self) return;
+            self->launching_ = false;
+            self->sidebar_->setLaunching(false);
+            self->logPanel_->setLaunching(false);
+            self->logPanel_->appendLog("流程结束。");
+
+            // 启动期间隐藏或最小化的窗口在这里恢复
+            if (hideOnLaunch || minimizeOnLaunch) {
+                self->showNormal();
+                self->raise();
+                self->activateWindow();
+            }
+        }, Qt::QueuedConnection);
+    });
+
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
+}
+
+void MainWindow::startGameDownload(const QString& instanceName) {
+    if (launching_) {
+        logPanel_->appendLog("已有流程在进行中，请等待当前流程结束。");
+        return;
+    }
+
+    launching_ = true;
+    sidebar_->setLaunching(true);
+
+    animatePageSwitch(logPanel_);
+    logPanel_->setLaunching(true, instanceName);
+    logPanel_->setLaunchProgress(0, "准备下载游戏文件");
+    logPanel_->appendLog("开始下载实例 [" + instanceName + "] 的游戏文件");
+
+    QPointer<MainWindow> self(this);
+
+    QThread *thread = QThread::create([self, instanceName]() {
+        auto onProgress = [self](const NewFogL::GameDownloadProgress& p) {
+            if (!self) return;
+
+            // 字节优先，未知总量时退回文件数
+            int percent = 0;
+            if (p.bytesTotal > 0) {
+                percent = static_cast<int>(p.bytesDone * 100 / p.bytesTotal);
+            } else if (p.filesTotal > 0) {
+                percent = p.filesDone * 100 / p.filesTotal;
+            }
+            percent = qBound(0, percent, 100);
+
+            const QString stage =
+                QString("下载 %1/%2").arg(p.filesDone).arg(p.filesTotal);
+
+            QMetaObject::invokeMethod(self, [self, percent, stage]() {
+                if (self) self->logPanel_->setLaunchProgress(percent, stage);
+            }, Qt::QueuedConnection);
+        };
+
+        std::string error;
+        const bool ok = NewFogL::GameDownloader::downloadVanilla(
+            instanceName.toStdString(), onProgress, error);
+
+        QMetaObject::invokeMethod(self, [self, ok, error]() {
+            if (!self) return;
+
+            self->launching_ = false;
+            self->sidebar_->setLaunching(false);
+
+            if (ok) {
+                self->logPanel_->setLaunchProgress(100, "下载完成");
+                self->logPanel_->appendLog("游戏文件下载完成。");
+            } else {
+                self->logPanel_->appendLog(
+                    "[下载失败] " + QString::fromStdString(error));
+            }
+
+            self->logPanel_->setLaunching(false);
+            self->sidebar_->refreshLoginState();
         }, Qt::QueuedConnection);
     });
 
@@ -350,8 +652,15 @@ void MainWindow::animatePageSwitch(QWidget* targetWidget) {
     // 同一页面不切换
     if (currentWidget == targetWidget) return;
 
+    // 上一次切换还没播完就收掉旧幕布，连续点击不会叠出多层
+    if (veil_) {
+        veil_->deleteLater();
+        veil_ = nullptr;
+    }
+
     // 幕布：手动定位的子控件，不属于任何布局，因此可以自由移动与淡出
     auto* veil = new QWidget(rightStack_);
+    veil_ = veil;
     veil->setStyleSheet(NFTheme::styleSheet("background-color: @bgPage;"));
     const QRect veilRect = rightStack_->rect();
     veil->setGeometry(veilRect);
@@ -400,6 +709,9 @@ void MainWindow::animatePageSwitch(QWidget* targetWidget) {
                 veil->setGeometry(veilRect.translated(-shiftX, -shiftY));
             });
 
+        connect(unveil, &QPropertyAnimation::finished, this, [this, veil]() {
+            if (veil_ == veil) veil_ = nullptr;
+        });
         connect(unveil, &QPropertyAnimation::finished, veil, &QWidget::deleteLater);
         unveil->start(QAbstractAnimation::DeleteWhenStopped);
         drift->start(QAbstractAnimation::DeleteWhenStopped);
@@ -438,6 +750,7 @@ void MainWindow::setupStyle() {
             border: none;
             font-size: 14px;
             padding: 0 12px;
+            text-align: center;
         }
         QPushButton#btnNav:hover {
             background: @overlayWhite;
