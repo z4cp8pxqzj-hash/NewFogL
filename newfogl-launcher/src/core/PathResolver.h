@@ -62,6 +62,7 @@ namespace NewFogL {
         static std::string getImportsDir();
         static std::string getLogsDir();
         static std::string getScriptsDir();
+        static std::string getBackgroundsDir();
 
         // ============ 特定实例的目录 ============
         static std::string getInstanceDir(const std::string& name);

@@ -4,6 +4,7 @@
 #include <QFileInfo>
 
 #include "core/Config.h"
+#include "core/Logger.h"
 #include "core/PathResolver.h"
 #include "ui/DisclaimerDialog.h"
 #include "ui/MainWindow.h"
@@ -50,6 +51,14 @@ int main(int argc, char *argv[]) {
 
     // 配置目录不存在就先建出来，否则下面的写入会失败
     QDir().mkpath(QString::fromStdString(NewFogL::PathResolver::getNewFogLDir()));
+
+    // 初始化文件日志：否则 Logger 的输出只留在内存，日志目录永远是空的
+    QDir().mkpath(QString::fromStdString(NewFogL::PathResolver::getLogsDir()));
+    NewFogL::Logger::instance().init(
+        NewFogL::PathResolver::getLogsDir() + "\\launcher.log", true);
+
+    // 背景图片目录：用户把图片放进来，设置页扫描
+    QDir().mkpath(QString::fromStdString(NewFogL::PathResolver::getBackgroundsDir()));
 
     NewFogL::GlobalConfig cfg;
     if (QFileInfo::exists(configFile)) {

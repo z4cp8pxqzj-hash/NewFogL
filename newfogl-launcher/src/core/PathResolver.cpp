@@ -272,6 +272,21 @@ namespace NewFogL {
         return join(getNewFogLDir(), "scripts");
     }
 
+    /**
+     * 取得背景图片目录
+     *
+     * 文档依据：04 号文档（启动器开发文档）5.4 节
+     *
+     * @return 背景图片目录绝对路径
+     *
+     * 注意事项：
+     *   · 用户把图片放在这里，设置页扫描该目录并写入配置
+     *   · 目录名按命名规范使用单数
+     */
+    std::string PathResolver::getBackgroundsDir() {
+        return join(getNewFogLDir(), "background");
+    }
+
     // ============ 特定实例的目录 ============
 
     /**

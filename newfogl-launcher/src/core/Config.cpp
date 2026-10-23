@@ -2,6 +2,7 @@
 
 #include <fstream>
 #include <filesystem>
+#include <mutex>
 
 #include <windows.h>
 
@@ -22,6 +23,9 @@ namespace NewFogL {
 
         constexpr const char* kLogModule = "Config";
         constexpr const char* kConfigVersion = "1.0.0";
+
+        // 登录线程与 UI 可能同时读写配置，用递归锁支持 updateGlobal 内部再次加锁
+        std::recursive_mutex g_configMutex;
 
         /**
          * UTF-8 路径转宽字符路径
@@ -63,6 +67,7 @@ namespace NewFogL {
     }
 
     GlobalConfig Config::loadGlobal(const std::string& path) {
+        std::lock_guard<std::recursive_mutex> lock(g_configMutex);
         GlobalConfig cfg;
 
         std::ifstream file(std::filesystem::path(utf8ToWide(path)),
@@ -102,6 +107,7 @@ namespace NewFogL {
                 acc.refreshToken = getString(a, "refreshToken", "");
                 acc.expiresAt    = getString(a, "expiresAt", "");
                 acc.isDefault    = getBool(a, "isDefault", false);
+                acc.skinUrl      = getString(a, "skinUrl", "");
                 cfg.accounts.push_back(acc);
             }
         }
@@ -189,6 +195,8 @@ namespace NewFogL {
                 getInt(jb, "blur", cfg.background.blur);
             cfg.background.colorOverlay =
                 getBool(jb, "colorOverlay", cfg.background.colorOverlay);
+            cfg.background.imageName =
+                getString(jb, "imageName", cfg.background.imageName);
         }
 
         if (j.contains("accessibility") && j["accessibility"].is_object()) {
@@ -210,6 +218,7 @@ namespace NewFogL {
     }
 
     void Config::saveGlobal(const std::string& path, const GlobalConfig& config) {
+        std::lock_guard<std::recursive_mutex> lock(g_configMutex);
         nlohmann::json j;
 
         j["version"] = config.version;
@@ -226,6 +235,7 @@ namespace NewFogL {
             ja["refreshToken"] = a.refreshToken;
             ja["expiresAt"]    = a.expiresAt;
             ja["isDefault"]    = a.isDefault;
+            ja["skinUrl"]      = a.skinUrl;
             j["accounts"].push_back(ja);
         }
 
@@ -281,7 +291,8 @@ namespace NewFogL {
             {"fitMode",      config.background.fitMode},
             {"opacity",      config.background.opacity},
             {"blur",         config.background.blur},
-            {"colorOverlay", config.background.colorOverlay}
+            {"colorOverlay", config.background.colorOverlay},
+            {"imageName",    config.background.imageName}
         };
 
         j["accessibility"] = {
@@ -302,6 +313,16 @@ namespace NewFogL {
         }
 
         Logger::instance().debug(kLogModule, "配置已保存: " + path);
+    }
+
+    void Config::updateGlobal(const std::string& path,
+                              const std::function<void(GlobalConfig&)>& mutator) {
+        // 读与写在同一把递归锁内完成，避免并发覆盖
+        std::lock_guard<std::recursive_mutex> lock(g_configMutex);
+
+        GlobalConfig cfg = loadGlobal(path);
+        mutator(cfg);
+        saveGlobal(path, cfg);
     }
 
 }

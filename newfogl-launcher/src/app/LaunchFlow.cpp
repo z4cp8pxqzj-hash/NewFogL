@@ -2,6 +2,12 @@
 
 #include <random>
 
+#include <windows.h>
+
+#include <QDir>
+#include <QSettings>
+#include <QString>
+
 #include "core/Logger.h"
 #include "core/PathResolver.h"
 #include "core/Config.h"
@@ -70,6 +76,137 @@ namespace NewFogL {
             return out;
         }
 
+        /**
+         * 清理用户填写的启动参数
+         *
+         * 引号与换行会破坏命令行边界，统一替换为空格
+         *
+         * @param input 原始参数
+         * @return 可安全拼进命令行的参数
+         */
+        std::string sanitizeArgs(const std::string& input) {
+            std::string out;
+            out.reserve(input.size());
+            for (char c : input) {
+                if (c == '"' || c == '\r' || c == '\n' || c == '\0') {
+                    out += ' ';
+                } else {
+                    out += c;
+                }
+            }
+            return out;
+        }
+
+        /**
+         * 统计实例 mods 目录下的 jar 数量
+         *
+         * @param modsDir mod 目录
+         * @return jar 文件数
+         */
+        int countModJars(const std::string& modsDir) {
+            QDir dir(QString::fromStdString(modsDir));
+            if (!dir.exists()) return 0;
+
+            return dir.entryInfoList(QStringList() << "*.jar",
+                                     QDir::Files | QDir::NoDotAndDotDot).size();
+        }
+
+        /**
+         * 计算本次启动的内存分配（MB）
+         *
+         * 实例设置为：0 跟随全局、1 自动、2 自定义
+         *
+         * @param instanceName 实例名
+         * @param global       全局配置
+         * @param modCount     mod 数量
+         * @return 分配内存（MB）
+         */
+        int resolveAllocMB(const std::string& instanceName,
+                           const GlobalConfig& global,
+                           int modCount) {
+            QSettings settings("NewFogL", "Launcher");
+            const QString key = "instance/" + QString::fromStdString(instanceName);
+            const int allocMode = settings.value(key + "/allocMode", 1).toInt();
+
+            if (allocMode == 2) {
+                const int custom = settings.value(key + "/allocMB", 4096).toInt();
+                return custom > 0 ? custom : 4096;
+            }
+
+            MEMORYSTATUSEX status;
+            status.dwLength = sizeof(status);
+            const bool hasMemory = GlobalMemoryStatusEx(&status) != 0;
+
+            if (allocMode == 0) {
+                if (!global.memory.autoMode) {
+                    return global.memory.allocMB > 0 ? global.memory.allocMB : 4096;
+                }
+
+                // 全局自动：取可用内存一半，限制 1~12 GB
+                if (!hasMemory) return 4096;
+                const long long freeMB =
+                    (status.ullTotalPhys - status.ullAvailPhys) / (1024 * 1024);
+                long long result = (freeMB / 2 / 1024) * 1024;
+                if (result < 1024) result = 1024;
+                if (result > 12288) result = 12288;
+                return static_cast<int>(result);
+            }
+
+            // 实例自动：基础 1GB + 每个 Mod 80MB，向上取整到 GB
+            long long autoMB = ((1024 + modCount * 80 + 512) / 1024) * 1024;
+            if (autoMB < 1024) autoMB = 1024;
+
+            if (hasMemory) {
+                const long long totalMB = status.ullTotalPhys / (1024 * 1024);
+                const long long usedMB =
+                    (status.ullTotalPhys - status.ullAvailPhys) / (1024 * 1024);
+                const long long limitMB = totalMB - usedMB;
+
+                long long maxMB = 3072;
+                if (totalMB >= 16384) maxMB = 12288;
+                else if (totalMB >= 8192) maxMB = 6144;
+                if (maxMB > limitMB) maxMB = limitMB;
+                if (autoMB > maxMB) autoMB = maxMB;
+            }
+
+            return static_cast<int>(autoMB);
+        }
+
+        /**
+         * 读取实例级 JVM 参数与游戏参数
+         *
+         * @param instanceName 实例名
+         * @param jvmArgs      输出：JVM 参数
+         * @param gameArgs     输出：游戏参数
+         */
+        void resolveArgs(const std::string& instanceName,
+                         std::string& jvmArgs,
+                         std::string& gameArgs) {
+            QSettings settings("NewFogL", "Launcher");
+            const QString key = "instance/" + QString::fromStdString(instanceName);
+
+            jvmArgs = sanitizeArgs(
+                settings.value(key + "/jvmArgs").toString().toStdString());
+            gameArgs = sanitizeArgs(
+                settings.value(key + "/gameArgs").toString().toStdString());
+        }
+
+        /**
+         * 把全局设置里的 GC 模式翻译成 JVM 参数
+         *
+         * @param global 全局配置
+         * @return 对应的 JVM 参数；选择"自动"时返回空串
+         *
+         * 说明：
+         *   · 全局设置页的"内存管理"下拉框此前只存不生效，这里真正接入启动参数
+         */
+        std::string resolveGcArg(const GlobalConfig& global) {
+            const std::string& mode = global.advanced.gcMode;
+            if (mode.find("ZGC") != std::string::npos) return "-XX:+UseZGC";
+            if (mode.find("G1") != std::string::npos) return "-XX:+UseG1GC";
+            return std::string();
+        }
+
     }
 
     int LaunchFlow::run(const std::string& instanceName,
@@ -135,6 +272,30 @@ namespace NewFogL {
         std::string configPath  = PathResolver::getInstanceConfigPath(instanceName);
         std::string logFilePath = PathResolver::getInstanceLogDir(instanceName) + "\\runtime.log";
 
+        // 读取界面配置：内存、JVM 参数、游戏参数
+        const int modCount = countModJars(modsDir);
+        const int allocMB  = resolveAllocMB(instanceName, global, modCount);
+
+        std::string jvmArgs;
+        std::string gameArgs;
+        resolveArgs(instanceName, jvmArgs, gameArgs);
+
+        // 全局设置的 GC 模式放在用户参数之前，用户仍可用自己的参数覆盖
+        const std::string gcArg = resolveGcArg(global);
+        if (!gcArg.empty()) {
+            jvmArgs = gcArg + (jvmArgs.empty() ? std::string() : " " + jvmArgs);
+            report("GC 模式: " + gcArg);
+        }
+
+        report("内存分配: " + std::to_string(allocMB) + " MB（Mod 数量 "
+               + std::to_string(modCount) + "）");
+        if (!jvmArgs.empty()) {
+            report("JVM 参数: " + jvmArgs);
+        }
+        if (!gameArgs.empty()) {
+            report("游戏参数: " + gameArgs);
+        }
+
         // 5. 准备 IPC 工具
         // 文档依据：04 号文档 10.3 节
         LogForwarder logFwd;
@@ -172,7 +333,8 @@ namespace NewFogL {
                     logFwd.forward(line);
                 }
             },
-            playerName, playerUuid, true /* 禁用多人游戏 */);
+            playerName, playerUuid, true /* 禁用多人游戏 */,
+            allocMB, jvmArgs, gameArgs);
 
         // 7. 处理加载器退出结果
         // 文档依据：04 号文档 8.1 / 8.2 节

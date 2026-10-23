@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <vector>
+
 #include "core/Logger.h"
 
 /**
@@ -53,14 +55,48 @@ namespace NewFogL {
     }
 
     bool ProcessKiller::killProcessTree(unsigned long pid) {
-        std::string cmd = "taskkill /F /T /PID "
-                        + std::to_string(pid) + " >nul 2>&1";
+        // 用 CreateProcessW 直接调用 taskkill。
+        // system() 会依赖控制台，GUI 子系统下没有控制台时行为不可靠
+        std::wstring cmd = L"taskkill /F /T /PID " + std::to_wstring(pid);
+        std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+        buf.push_back(L'\0');
 
-        int result = system(cmd.c_str());
-        if (result != 0) {
+        STARTUPINFOW si = {};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+
+        PROCESS_INFORMATION pi = {};
+        const BOOL started = CreateProcessW(
+            nullptr,
+            buf.data(),
+            nullptr,
+            nullptr,
+            FALSE,
+            CREATE_NO_WINDOW,
+            nullptr,
+            nullptr,
+            &si,
+            &pi);
+
+        if (!started) {
+            Logger::instance().error(kLogModule,
+                "终止进程树失败: 无法启动 taskkill (代码 "
+                + std::to_string(GetLastError()) + ")");
+            return false;
+        }
+
+        WaitForSingleObject(pi.hProcess, 5000);
+
+        DWORD code = 0;
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+
+        if (code != 0) {
             Logger::instance().error(kLogModule,
                 "终止进程树失败: PID " + std::to_string(pid)
-                + " (退出码 " + std::to_string(result) + ")");
+                + " (退出码 " + std::to_string(code) + ")");
             return false;
         }
 

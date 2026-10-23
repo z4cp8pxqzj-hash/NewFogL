@@ -31,6 +31,70 @@ namespace NewFogL {
 
     namespace {
         constexpr const char* kLogModule = "Launcher";
+
+        // 输出累积上限：加载器刷屏时不应无限占用内存
+        constexpr size_t kMaxCapturedOutput = 1024ULL * 1024;
+
+        /**
+         * UTF-8 字符串转宽字符
+         *
+         * @param str UTF-8 编码的字符串
+         * @return 宽字符字符串；失败返回空串
+         *
+         * 注意事项：
+         *   · CreateProcessW 要求宽字符，且中文路径只有 W 版能正确处理
+         */
+        std::wstring toWide(const std::string& str) {
+            if (str.empty()) return L"";
+
+            const int size = MultiByteToWideChar(
+                CP_UTF8, 0, str.c_str(), static_cast<int>(str.size()), nullptr, 0);
+            if (size <= 0) return L"";
+
+            std::wstring result(static_cast<size_t>(size), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, str.c_str(), static_cast<int>(str.size()),
+                                result.data(), size);
+            return result;
+        }
+
+        /**
+         * 对命令行做脱敏再写日志
+         *
+         * @param cmd 完整命令行
+         * @return 隐藏敏感参数值后的文本
+         *
+         * 注意事项：
+         *   · 后续若接入 --accessToken 等参数，不能把值原样写进日志
+         */
+        std::string sanitizeCmdLine(const std::string& cmd) {
+            std::string out = cmd;
+            const std::string key = "--accessToken";
+            size_t pos = out.find(key);
+            while (pos != std::string::npos) {
+                size_t end = out.find(' ', pos + key.size());
+                if (end == std::string::npos) end = out.size();
+                out.replace(pos, end - pos, key + "=***");
+                pos = out.find(key, pos + key.size());
+            }
+            return out;
+        }
+
+        /**
+         * 检查命令行参数是否含有会破坏引号边界的字符
+         *
+         * @param value 参数值
+         * @return 含非法字符返回 true
+         *
+         * 注意事项：
+         *   · 参数统一用双引号包裹，值内出现双引号会截断参数边界，
+         *     等于允许调用方注入额外参数
+         */
+        bool hasUnsafeArgChar(const std::string& value) {
+            for (char c : value) {
+                if (c == '"' || c == '\r' || c == '\n' || c == '\0') return true;
+            }
+            return false;
+        }
     }
 
     ProcessResult ProcessLauncher::executeAndWait(
@@ -61,7 +125,7 @@ namespace NewFogL {
         SetHandleInformation(hReadPipe, HANDLE_FLAG_INHERIT, 0);
 
         // ---- 2. 准备 STARTUPINFO ----
-        STARTUPINFOA si = {};
+        STARTUPINFOW si = {};
         si.cb          = sizeof(si);
         si.dwFlags     = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
         si.wShowWindow = SW_HIDE;
@@ -69,14 +133,14 @@ namespace NewFogL {
         si.hStdOutput  = hWritePipe;
         si.hStdError   = hWritePipe;   // stderr 合并到 stdout
 
-        // ---- 3. CreateProcessA 需要可写的命令行缓冲区 ----
-        std::vector<char> cmdBuf(cmdLine.begin(), cmdLine.end());
-        cmdBuf.push_back('\0');
-
-        const char* workDir = workingDir.empty() ? nullptr : workingDir.c_str();
+        // ---- 3. CreateProcessW 需要可写的宽字符命令行缓冲区 ----
+        const std::wstring wideCmd = toWide(cmdLine);
+        const std::wstring wideDir = toWide(workingDir);
+        std::vector<wchar_t> cmdBuf(wideCmd.begin(), wideCmd.end());
+        cmdBuf.push_back(L'\0');
 
         PROCESS_INFORMATION pi = {};
-        BOOL ok = CreateProcessA(
+        BOOL ok = CreateProcessW(
             nullptr,                // lpApplicationName：从命令行推断
             cmdBuf.data(),          // lpCommandLine：可写拷贝
             nullptr,                // lpProcessAttributes
@@ -84,7 +148,7 @@ namespace NewFogL {
             TRUE,                   // bInheritHandles
             CREATE_NO_WINDOW,       // 不显示控制台窗口
             nullptr,                // lpEnvironment：继承父进程
-            workDir,                // lpCurrentDirectory
+            wideDir.empty() ? nullptr : wideDir.c_str(),  // lpCurrentDirectory
             &si,
             &pi);
 
@@ -97,7 +161,7 @@ namespace NewFogL {
             result.errorMsg = "CreateProcess 失败 (代码 "
                             + std::to_string(err) + ")";
             Logger::instance().error(kLogModule,
-                result.errorMsg + ": " + cmdLine);
+                result.errorMsg + ": " + sanitizeCmdLine(cmdLine));
             return result;
         }
 
@@ -121,8 +185,11 @@ namespace NewFogL {
                     std::string line = pending.substr(0, pos);
                     if (!line.empty() && line.back() == '\r') line.pop_back();
 
-                    result.output += line;
-                    result.output += '\n';
+                    // 只保留上限内的内容，避免加载器刷屏撑爆内存
+                    if (result.output.size() < kMaxCapturedOutput) {
+                        result.output += line;
+                        result.output += '\n';
+                    }
                     if (onOutput) onOutput(line);
 
                     pending.erase(0, pos + 1);
@@ -132,8 +199,10 @@ namespace NewFogL {
             // 处理最后一行（没有换行结尾）
             if (!pending.empty()) {
                 if (pending.back() == '\r') pending.pop_back();
-                result.output += pending;
-                result.output += '\n';
+                if (result.output.size() < kMaxCapturedOutput) {
+                    result.output += pending;
+                    result.output += '\n';
+                }
                 if (onOutput) onOutput(pending);
             }
         });
@@ -171,17 +240,45 @@ namespace NewFogL {
         std::function<void(const std::string&)> onOutput,
         const std::string& playerName,
         const std::string& playerUuid,
-        bool disableMultiplayer) {
+        bool disableMultiplayer,
+        int allocMB,
+        const std::string& jvmArgs,
+        const std::string& gameArgs) {
+
+        // 先校验所有进入命令行的值，防止引号截断造成参数注入
+        ProcessResult guard;
+        const std::string* values[] = {
+            &jre21Path, &loaderJarPath, &instanceName, &modsDir,
+            &cacheDir, &versionsDir, &configPath, &logFilePath,
+            &playerName, &playerUuid, &jvmArgs, &gameArgs
+        };
+        for (const std::string* value : values) {
+            if (hasUnsafeArgChar(*value)) {
+                guard.exitCode = 0xFFFFFFFF;
+                guard.errorMsg = "启动参数包含非法字符，已中止";
+                Logger::instance().error(kLogModule, guard.errorMsg);
+                return guard;
+            }
+        }
 
         // 按 02 号接口文档 2.1 节拼接命令行
-        std::string cmd = "\"" + jre21Path + "\""
-                        + " -jar \"" + loaderJarPath + "\""
-                        + " --instance \"" + instanceName + "\""
-                        + " --mods-dir \"" + modsDir + "\""
-                        + " --cache-dir \"" + cacheDir + "\""
-                        + " --versions-dir \"" + versionsDir + "\""
-                        + " --config \"" + configPath + "\""
-                        + " --log-file \"" + logFilePath + "\"";
+        std::string cmd = "\"" + jre21Path + "\"";
+
+        // JVM 参数必须位于 -jar 之前，否则会被当成程序参数传给加载器
+        if (allocMB > 0) {
+            cmd += " -Xmx" + std::to_string(allocMB) + "M";
+        }
+        if (!jvmArgs.empty()) {
+            cmd += " " + jvmArgs;
+        }
+
+        cmd += " -jar \"" + loaderJarPath + "\""
+             + " --instance \"" + instanceName + "\""
+             + " --mods-dir \"" + modsDir + "\""
+             + " --cache-dir \"" + cacheDir + "\""
+             + " --versions-dir \"" + versionsDir + "\""
+             + " --config \"" + configPath + "\""
+             + " --log-file \"" + logFilePath + "\"";
 
         // 玩家身份：正版账号或离线身份，由启动流程决定
         if (!playerName.empty()) {
@@ -194,6 +291,11 @@ namespace NewFogL {
         // 多人游戏在启动器层面直接关闭，具体拦截由加载器/Mod 实现
         if (disableMultiplayer) {
             cmd += " --disable-multiplayer";
+        }
+
+        // 游戏参数追加在末尾，由加载器原样传给游戏
+        if (!gameArgs.empty()) {
+            cmd += " " + gameArgs;
         }
 
         Logger::instance().info(kLogModule,

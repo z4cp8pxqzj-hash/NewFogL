@@ -2,6 +2,7 @@
 
 #include <string>
 #include <vector>
+#include <functional>
 
 /**
  * Config.h - 全局配置读写
@@ -46,6 +47,8 @@ namespace NewFogL {
         std::string refreshToken;
         std::string expiresAt;
         bool        isDefault = false;
+        // 皮肤纹理地址，用于生成头像；为空表示该账号没有返回皮肤
+        std::string skinUrl;
     };
 
     /**
@@ -100,6 +103,8 @@ namespace NewFogL {
         int         opacity      = 100;
         int         blur         = 0;
         bool        colorOverlay = false;
+        // 当前使用的背景图文件名（相对 NewFogL\background 目录）
+        std::string imageName;
     };
 
     /**
@@ -131,6 +136,18 @@ namespace NewFogL {
         static GlobalConfig loadGlobal(const std::string& path);
         static void saveGlobal(const std::string& path,
                                const GlobalConfig& config);
+
+        /**
+         * 在同一把锁内完成读取、修改与写回
+         *
+         * 用于账号保存、退出登录等读改写场景，避免两个线程
+         * 各自读到旧值后互相覆盖
+         *
+         * @param path    配置文件路径
+         * @param mutator 修改回调，在锁内执行
+         */
+        static void updateGlobal(const std::string& path,
+                                 const std::function<void(GlobalConfig&)>& mutator);
 
         /**
          * 判断配置中是否存在可用的正版账号（即已登录）

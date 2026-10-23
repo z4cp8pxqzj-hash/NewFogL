@@ -89,6 +89,9 @@ namespace NewFogL {
          * @param playerName         玩家名；为空则不追加该参数
          * @param playerUuid         玩家 UUID；为空则不追加该参数
          * @param disableMultiplayer 是否要求加载器禁用游戏内多人
+         * @param allocMB            内存分配（MB）；小于等于 0 时不追加 -Xmx
+         * @param jvmArgs            额外的 JVM 参数，位于 -jar 之前
+         * @param gameArgs           额外的游戏参数，追加在命令行末尾
          * @return 执行结果
          *
          * 注意事项：
@@ -108,7 +111,10 @@ namespace NewFogL {
             std::function<void(const std::string&)> onOutput,
             const std::string& playerName = "",
             const std::string& playerUuid = "",
-            bool disableMultiplayer = false);
+            bool disableMultiplayer = false,
+            int allocMB = 0,
+            const std::string& jvmArgs = "",
+            const std::string& gameArgs = "");
     };
 
 }
