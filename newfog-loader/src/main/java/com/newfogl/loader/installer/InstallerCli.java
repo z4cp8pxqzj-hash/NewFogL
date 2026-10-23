@@ -1,0 +1,77 @@
+package com.newfogl.loader.installer;
+
+import com.newfogl.loader.log.LogModule;
+import com.newfogl.loader.log.NewFogLogger;
+
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+
+/**
+ * InstallerCli - 安装器命令行入口
+ *
+ * 用法：
+ *   java -cp newfog-loader.jar com.newfogl.loader.installer.InstallerCli \
+ *        <forge|neoforge|fabric> <java.exe> <mcDir> [installerDir]
+ *
+ * 说明：
+ *   · installerDir 省略时使用 <mcDir>\NewFogL\installers
+ *   · 退出码：0 成功，1 参数错误，2 安装失败
+ *   · 仅用于手动安装/排查，加载器主流程不会自动调用
+ */
+public final class InstallerCli {
+
+    private InstallerCli() {
+    }
+
+    public static void main(String[] args) {
+        // 与加载器入口保持一致：控制台固定 UTF-8，避免中文乱码
+        System.setOut(new PrintStream(
+                new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8));
+        System.setErr(new PrintStream(
+                new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8));
+
+        if (args.length < 3) {
+            System.out.println("用法: InstallerCli <forge|neoforge|fabric> "
+                    + "<java.exe> <mcDir> [installerDir]");
+            System.exit(1);
+            return;
+        }
+
+        LoaderKind kind = LoaderKind.fromString(args[0]);
+        if (kind == null) {
+            System.out.println("[错误] 未知加载器: " + args[0]);
+            System.exit(1);
+            return;
+        }
+
+        Path javaPath = Path.of(args[1]).toAbsolutePath();
+        Path mcDir    = Path.of(args[2]).toAbsolutePath();
+        Path installerDir = (args.length >= 4)
+                ? Path.of(args[3]).toAbsolutePath()
+                : Path.of(InstallerCatalog.installerDirHint(mcDir.toString()));
+
+        NewFogLogger logger = null;
+        InstallResult result;
+        try {
+            logger = new NewFogLogger(
+                    mcDir.resolve("NewFogL").resolve("logs").resolve("installer.log"));
+            result = new LoaderInstallService(logger)
+                    .ensureInstalled(kind, javaPath, mcDir, installerDir);
+        } catch (IOException e) {
+            System.out.println("[失败] 日志初始化失败: " + e.getMessage());
+            System.exit(2);
+            return;
+        } finally {
+            if (logger != null) logger.close();
+        }
+
+        System.out.println(result.success
+                ? "[成功] " + result.versionId + " -> " + result.versionJson
+                : "[失败] " + result.message);
+        System.exit(result.success ? 0 : 2);
+    }
+}
