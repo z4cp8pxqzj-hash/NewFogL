@@ -52,6 +52,23 @@ namespace NewFogL {
         }
 
         /**
+         * 统计目录下的 jar 数量
+         *
+         * @param dir 目录
+         * @return jar 文件数；目录不存在返回 0
+         */
+        int countJars(const std::string& dir) {
+            int total = 0;
+            for (const std::string& file : FileUtil::listFiles(dir)) {
+                if (file.size() >= 4
+                    && file.compare(file.size() - 4, 4, ".jar") == 0) {
+                    ++total;
+                }
+            }
+            return total;
+        }
+
+        /**
          * 生成 manifest.json 并写入临时目录
          */
         bool writeManifest(const std::string& tempDir,
@@ -119,6 +136,13 @@ namespace NewFogL {
             
             FileUtil::deleteFile(targetNfp);
 
+            // 路径会拼进命令行，含引号会破坏参数边界
+            if (sourceDir.find('"') != std::string::npos
+                || targetNfp.find('"') != std::string::npos) {
+                Logger::instance().error(kLogModule, "导出路径包含非法字符");
+                return false;
+            }
+
             // 使用 tar 强制创建 zip 格式
             std::string cmd = "tar.exe -c -f \"" + targetNfp + "\" --format=zip -C \"" 
                             + sourceDir + "\" .";
@@ -166,35 +190,52 @@ namespace NewFogL {
         // 3. 准备数据源路径
         std::string cacheDir = PathResolver::getInstanceCacheDir(instanceName);
 
-        // 4. 复制 mods
+        // 4. 复制 mods：以用户放进实例的源目录为准，
+        //    mods-deployed 是加载器生成的部署区，不应作为导出来源
         report("收集模组文件...");
-        std::string modsSrc = cacheDir + "\\mods-deployed";
-        // 如果 mods-deployed 不存在，尝试用普通的 mods 目录
+        std::string modsSrc = PathResolver::getInstanceModsDir(instanceName);
         if (!FileUtil::isDirectory(modsSrc)) {
-            modsSrc = PathResolver::getInstanceModsDir(instanceName);
+            modsSrc = cacheDir + "\\mods-deployed";
         }
-        
+
         if (FileUtil::isDirectory(modsSrc)) {
             FileUtil::copyDirectory(modsSrc, tempDir + "\\mods");
         }
 
-        int modCount = 0; // TODO: 实际计算
+        int modCount = FileUtil::isDirectory(tempDir + "\\mods")
+                     ? countJars(tempDir + "\\mods")
+                     : 0;
 
-        // 5. 复制配置
+        // 5. 复制配置：Junction 映射的是 Minecraft 标准的 config
         report("收集配置文件...");
-        std::string configSrc = cacheDir + "\\configs";
+        std::string configSrc = cacheDir + "\\config";
         if (FileUtil::isDirectory(configSrc)) {
+            // 包内容器名保持 configs，导入端会归一化成 config
             FileUtil::copyDirectory(configSrc, tempDir + "\\configs");
         }
 
-        // 6. 复制可选内容
-        if (options.includeSaves) {
-            std::string savesSrc = cacheDir + "\\saves";
-            if (FileUtil::isDirectory(savesSrc)) {
-                FileUtil::copyDirectory(savesSrc, tempDir + "\\saves");
+        // 6. 复制可选内容：与导入端的落点表一一对应
+        auto copyOptional = [&](bool enabled, const char* dirName) {
+            if (!enabled) return;
+            const std::string src = cacheDir + "\\" + dirName;
+            if (FileUtil::isDirectory(src)) {
+                FileUtil::copyDirectory(src, tempDir + "\\" + dirName);
+            }
+        };
+
+        copyOptional(options.includeSaves,         "saves");
+        copyOptional(options.includeResourcepacks, "resourcepacks");
+        copyOptional(options.includeShaderpacks,   "shaderpacks");
+        copyOptional(options.includeScreenshots,   "screenshots");
+
+        // 游戏设置是版本目录根下的单个文件，不属于 cache 下的任何目录
+        if (options.includeOptions) {
+            const std::string optionsTxt =
+                PathResolver::getInstanceDir(instanceName) + "\\options.txt";
+            if (FileUtil::isFile(optionsTxt)) {
+                FileUtil::copyFile(optionsTxt, tempDir + "\\options.txt");
             }
         }
-        // ... 其他可选内容暂时略
 
         // 7. 生成 manifest
         report("生成 manifest.json...");

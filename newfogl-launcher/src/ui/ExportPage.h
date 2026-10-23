@@ -3,6 +3,8 @@
 #include <QWidget>
 #include <QString>
 
+#include "pack/PackExporter.h"
+
 class QLabel;
 class QLineEdit;
 class QCheckBox;
@@ -49,6 +51,16 @@ public:
      * @param instanceName 实例名
      */
     void setInstanceName(const QString& instanceName);
+
+    /**
+     * 按当前界面勾选生成导出选项
+     *
+     * 用户在页面上勾了什么，打包就按什么来，不再使用默认值
+     *
+     * @param instanceName 实例名，用于名称与版本为空时的兜底
+     * @return 可直接交给 PackExporter 的选项
+     */
+    NewFogL::ExportOptions buildOptions(const QString& instanceName) const;
 
 signals:
     /**
@@ -115,9 +127,25 @@ private:
 
     QString instanceName_;              // 当前实例名
 
-    QLineEdit* nameEdit_ = nullptr;     // 整合包名称输入框
-    QWidget*   taczRow_  = nullptr;     // TaCZ 枪包所在行，按需显隐
-    QCheckBox* boxMod_   = nullptr;     // 父项「Mod」的复选框，用于给 TaCZ 加一层判定
+    QLineEdit* nameEdit_    = nullptr;  // 整合包名称输入框
+    QLineEdit* versionEdit_ = nullptr;  // 整合包版本输入框
+    QWidget*   taczRow_     = nullptr;  // TaCZ 枪包所在行，按需显隐
+    QCheckBox* boxMod_      = nullptr;  // 父项「Mod」的复选框，用于给 TaCZ 加一层判定
+
+    // 导出选项复选框，buildOptions 直接读取这些状态
+    QCheckBox* boxBasicSettings_ = nullptr;  // 游戏本体设置 → includeOptions
+    QCheckBox* boxPersonal_      = nullptr;  // 本体个人信息 → includeSkins
+    QCheckBox* boxDisabledMod_   = nullptr;  // 已禁用的 Mod
+    QCheckBox* boxImportant_     = nullptr;  // 整合包重要数据
+    QCheckBox* boxModSettings_   = nullptr;  // Mod 设置
+    QCheckBox* boxTacz_          = nullptr;  // TaCZ 枪包
+    QCheckBox* boxResourcePacks_ = nullptr;  // 资源包
+    QCheckBox* boxShaderPacks_   = nullptr;  // 光影包
+    QCheckBox* boxShaderSettings_= nullptr;  // 光影包设置
+    QCheckBox* boxScreenshots_   = nullptr;  // 截图
+    QCheckBox* boxSchematics_    = nullptr;  // 导出的结构
+    QCheckBox* boxSaves_         = nullptr;  // 单人游戏存档
+    QCheckBox* boxJava_          = nullptr;  // 版本文件夹中的 Java
 
     bool hasTacz_ = false;              // 实例里是否真的有枪包内容
 };

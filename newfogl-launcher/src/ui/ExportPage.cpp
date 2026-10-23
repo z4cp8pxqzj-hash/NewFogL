@@ -77,6 +77,31 @@ void ExportPage::setInstanceName(const QString& instanceName) {
     refreshTaczRow();
 }
 
+NewFogL::ExportOptions ExportPage::buildOptions(const QString& instanceName) const {
+    NewFogL::ExportOptions options;
+
+    // 名称与版本为空时用实例名与默认版本兜底
+    const QString name = nameEdit_ ? nameEdit_->text().trimmed() : QString();
+    options.packName = name.isEmpty() ? instanceName.toStdString() : name.toStdString();
+
+    const QString version = versionEdit_ ? versionEdit_->text().trimmed() : QString();
+    options.packVersion = version.isEmpty() ? "1.0.0" : version.toStdString();
+
+    options.author = "NewFogL";
+
+    options.includeOptions       = boxBasicSettings_  && boxBasicSettings_->isChecked();
+    options.includeSkins         = boxPersonal_       && boxPersonal_->isChecked();
+    options.includeSaves         = boxSaves_          && boxSaves_->isChecked();
+    options.includeResourcepacks = boxResourcePacks_  && boxResourcePacks_->isChecked();
+    options.includeShaderpacks   = boxShaderPacks_    && boxShaderPacks_->isChecked();
+    options.includeScreenshots   = boxScreenshots_    && boxScreenshots_->isChecked();
+    options.includeServers       = false;   // 多人游戏已整体移除，导出不再提供该项
+
+    // 已禁用 Mod、重要数据、Mod 设置、TaCZ、结构、Java 暂无对应的导出口径，
+    // 当前版本不参与打包，界面上已在卡片底部写明支持范围
+    return options;
+}
+
 // ---------------------------------------------------------------------------
 // 小工具
 // ---------------------------------------------------------------------------
@@ -168,13 +193,13 @@ void ExportPage::setupUi() {
     basicLayout->setHorizontalSpacing(20);
 
     nameEdit_ = new QLineEdit(cardBasic);
-    auto *versionEdit = new QLineEdit(cardBasic);
-    versionEdit->setPlaceholderText("1.0.0");
+    versionEdit_ = new QLineEdit(cardBasic);
+    versionEdit_->setPlaceholderText("1.0.0");
 
     basicLayout->addWidget(new QLabel("整合包名称", cardBasic), 0, 0);
     basicLayout->addWidget(nameEdit_, 0, 1);
     basicLayout->addWidget(new QLabel("整合包版本", cardBasic), 0, 2);
-    basicLayout->addWidget(versionEdit, 0, 3);
+    basicLayout->addWidget(versionEdit_, 0, 3);
     basicLayout->setColumnStretch(1, 10);
     basicLayout->setColumnStretch(3, 3);
     layout->addWidget(cardBasic);
@@ -192,8 +217,13 @@ void ExportPage::setupUi() {
 
     // 游戏本体：PCL 里固定勾选且不可取消，故其子项不需要跟随显隐
     optionsLayout->addWidget(createOption("checkOptionsBasic", "游戏本体", "", true, 0, false));
-    optionsLayout->addWidget(createOption(QString(), "游戏本体设置", "键位、音量、视频设置等", true, kSubIndent));
-    optionsLayout->addWidget(createOption(QString(), "游戏本体个人信息", "命令历史、已保存的快捷栏", false, kSubIndent));
+
+    auto *rowBasicSettings = createOption(QString(), "游戏本体设置", "键位、音量、视频设置等", true, kSubIndent);
+    auto *rowPersonal      = createOption(QString(), "游戏本体个人信息", "命令历史、已保存的快捷栏", false, kSubIndent);
+    optionsLayout->addWidget(rowBasicSettings);
+    optionsLayout->addWidget(rowPersonal);
+    boxBasicSettings_ = rowBasicSettings->findChild<QCheckBox*>();
+    boxPersonal_      = rowPersonal->findChild<QCheckBox*>();
 
     // Mod 及其子项
     auto *rowMod         = createOption("checkOptionsMod", "Mod", "模组", true, 0);
@@ -201,6 +231,10 @@ void ExportPage::setupUi() {
     auto *rowImportant   = createOption(QString(), "整合包重要数据", "脚本文件、内置资源包、数据包等", true, kSubIndent);
     auto *rowModSettings = createOption(QString(), "Mod 设置", QString(), true, kSubIndent);
     taczRow_             = createOption("checkOptionsTacz", "TaCZ 枪包", QString(), true, kSubIndent);
+    boxDisabledMod_ = rowDisabledMod->findChild<QCheckBox*>();
+    boxImportant_   = rowImportant->findChild<QCheckBox*>();
+    boxModSettings_ = rowModSettings->findChild<QCheckBox*>();
+    boxTacz_        = taczRow_->findChild<QCheckBox*>();
 
     optionsLayout->addWidget(rowMod);
     optionsLayout->addWidget(rowDisabledMod);
@@ -219,6 +253,7 @@ void ExportPage::setupUi() {
 
     // 资源包及其子项容器
     auto *rowResourcePacks = createOption("checkOptionsResourcePacks", "资源包", "纹理包/材质包", true, 0);
+    boxResourcePacks_ = rowResourcePacks->findChild<QCheckBox*>();
     auto *panResourcePacks = new QWidget(cardOptions);
     panResourcePacks->setObjectName("panOptionsResourcePacks");
     auto *panResourcePacksLayout = new QVBoxLayout(panResourcePacks);
@@ -233,6 +268,8 @@ void ExportPage::setupUi() {
     // 光影包及其子项
     auto *rowShaderPacks    = createOption("checkOptionsShaderPacks", "光影包", QString(), true, 0);
     auto *rowShaderSettings = createOption(QString(), "光影包设置", "已选光影包的自定义设置", true, kSubIndent);
+    boxShaderPacks_    = rowShaderPacks->findChild<QCheckBox*>();
+    boxShaderSettings_ = rowShaderSettings->findChild<QCheckBox*>();
     auto *panShaderPacks    = new QWidget(cardOptions);
     panShaderPacks->setObjectName("panOptionsShaderPacks");
     auto *panShaderPacksLayout = new QVBoxLayout(panShaderPacks);
@@ -245,11 +282,16 @@ void ExportPage::setupUi() {
 
     bindSubOptions(rowShaderPacks, { rowShaderSettings, panShaderPacks });
 
-    optionsLayout->addWidget(createOption(QString(), "截图", QString(), false, 0));
-    optionsLayout->addWidget(createOption(QString(), "导出的结构", "schematics 文件夹", false, 0));
+    auto *rowScreenshots = createOption(QString(), "截图", QString(), false, 0);
+    auto *rowSchematics  = createOption(QString(), "导出的结构", "schematics 文件夹", false, 0);
+    optionsLayout->addWidget(rowScreenshots);
+    optionsLayout->addWidget(rowSchematics);
+    boxScreenshots_ = rowScreenshots->findChild<QCheckBox*>();
+    boxSchematics_  = rowSchematics->findChild<QCheckBox*>();
 
     // 单人游戏存档及其子项容器
     auto *rowSaves = createOption("checkOptionsSaves", "单人游戏存档", "世界/地图", false, 0);
+    boxSaves_ = rowSaves->findChild<QCheckBox*>();
     auto *panSaves = new QWidget(cardOptions);
     panSaves->setObjectName("panOptionsSaves");
     auto *panSavesLayout = new QVBoxLayout(panSaves);
@@ -263,7 +305,16 @@ void ExportPage::setupUi() {
 
     // 协议：默认勾选且禁用，等同于必须携带 Licence 文件
     optionsLayout->addWidget(createOption(QString(), "协议", "Licence 文件", true, 0, false));
-    optionsLayout->addWidget(createOption("checkOptionsJava", "版本文件夹中的 Java", QString(), true, 0));
+
+    auto *rowJava = createOption("checkOptionsJava", "版本文件夹中的 Java", QString(), true, 0);
+    optionsLayout->addWidget(rowJava);
+    boxJava_ = rowJava->findChild<QCheckBox*>();
+
+    // 写清当前真正支持的导出范围，避免用户勾了不生效的项
+    auto *scopeHint = createHint(
+        "当前版本实际导出范围：Mod、配置、游戏设置（options.txt）、存档、"
+        "资源包、光影包、截图。其余选项会随导出器扩展逐步接上。");
+    optionsLayout->addWidget(scopeHint);
 
     layout->addWidget(cardOptions);
     layout->addStretch();
