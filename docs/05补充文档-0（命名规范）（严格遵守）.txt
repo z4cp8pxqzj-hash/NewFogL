@@ -134,7 +134,7 @@ NewFogL 补充文档 2 —— 命名规范
 
 	示例：
 		GAME_VERSION = "1.20.1"
-		FORGE_VERSION = "47.4.26"
+		FORGE_VERSION = "47.4.28"
 		LOG_MAX_SIZE = 10 * 1024 * 1024
 		JAVA_VERSION_LOADER = 21
 

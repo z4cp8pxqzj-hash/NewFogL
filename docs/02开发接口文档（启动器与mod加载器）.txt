@@ -314,7 +314,7 @@ ABORT				<原因>			中止
 				"loader": "FORGE",
 				"classLoaderName": "NewFogSandboxClassLoader-Forge-1",
 				"sharedLibs": ["architectury", "mixin"],
-				"privateLibs": ["forge-47.4.26"],
+				"privateLibs": ["forge-47.4.28"],
 				"mods": ["F-001", "F-002", "F-003"]
 			}
 		],

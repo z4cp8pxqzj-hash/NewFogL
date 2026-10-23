@@ -199,7 +199,7 @@ NewFogL 补充文档 3 —— 配置文件速查
 		"instanceName": "工业时代",
 		"gameVersion": "1.20.1",
 		"loader": "forge",
-		"loaderVersion": "47.4.26",
+		"loaderVersion": "47.4.28",
 		"javaVersion": 17,
 		"javaPath": "runtime\\jre-17\\bin\\java.exe",
 		"maxMemory": "8G",
@@ -278,7 +278,7 @@ NewFogL 补充文档 3 —— 配置文件速查
 				"loader": "FORGE",
 				"classLoaderName": "NewFogSandboxClassLoader-Forge-1",
 				"sharedLibs": ["architectury", "mixin"],
-				"privateLibs": ["forge-47.4.26"],
+				"privateLibs": ["forge-47.4.28"],
 				"mods": ["F-001", "F-002", "F-003"]
 			}
 		],
@@ -433,7 +433,7 @@ NewFogL 补充文档 3 —— 配置文件速查
 
 		"gameVersion": "1.20.1",
 		"loader": "forge",
-		"loaderVersion": "47.4.26",
+		"loaderVersion": "47.4.28",
 		"javaVersion": 17,
 		"recommendedMemory": "8G",
 		"minMemory": "4G",

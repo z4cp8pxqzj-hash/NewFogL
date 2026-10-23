@@ -183,7 +183,7 @@ newfog-loader/
 	加载器不使用 Gradle，根目录 build.bat 直接调用 javac 编译全部源文件：
 
 	"%JAVA_HOME%\bin\javac.exe" -encoding UTF-8 -d newfog-loader\build\classes ^
-		<54 个 .java 源文件>
+		<59 个 .java 源文件>
 
 	说明：
 

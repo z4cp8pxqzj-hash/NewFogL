@@ -137,7 +137,6 @@ NewFogL.exe（二进制文件）
 │                                         # ExportPage / SettingsPage / DisclaimerDialog / DisclaimerPanel
 │                                         # LoginDialog / NFButton / NFListWidget / NFSwitch / NFDialog
 │                                         # InstanceWidgets.h / MemoryGuard.h
-│                                         # 另有 src/main-cmd.cpp，未纳入编译
 │
 ├── [资源段]
 │   │
@@ -178,16 +177,9 @@ NewFogL.exe（二进制文件）
 │   │       由启动器从官方源（piston-meta.mojang.com）下载到
 │   │       .minecraft\versions\{实例名}\
 │   │
-│   ├── /loaders/
-│   │   ├── forge/
-│   │   │   └── forge-1.20.1-47.4.26-installer.jar
-│   │   ├── neoforge/
-│   │   │   └── forge-1.20.1-47.1.100-installer.jar
-│   │   └── fabric/
-│   │       └── fabric-loader-0.15.11.jar
-│   │
-│   ├── /mods/
-│   │   └── fabric-api-0.92.12+1.20.1.jar
+│   ├── （不含 /loaders/ 与 /mods/ 段）
+│   │       安装器与 fabric-api 不内嵌：安装器作为独立离线文件分发，
+│   │       fabric-api 由后续下载流程获取
 │   │
 │   ├── /core/
 │   │   └── newfog-loader.jar
@@ -609,7 +601,7 @@ Game        | 游戏进程输出     |   ✓
 
   "gameVersion": "1.20.1",
   "loader": "forge",
-  "loaderVersion": "47.4.26",
+  "loaderVersion": "47.4.28",
   "javaVersion": 17,
   "recommendedMemory": "8G",
   "minMemory": "4G",
@@ -790,7 +782,7 @@ jdk.zipfs
   "instanceName": "工业时代",
   "gameVersion": "1.20.1",
   "loader": "forge",
-  "loaderVersion": "47.4.26",
+  "loaderVersion": "47.4.28",
   "javaVersion": 17,
   "javaPath": "runtime\\jre-17\\bin\\java.exe",
   "maxMemory": "8G",
