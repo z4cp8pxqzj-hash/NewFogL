@@ -22,6 +22,9 @@ NewFogL 架构文档（完整版）
 │   │   ├── instance.json
 │   │   ├── 1.20.1.json
 │   │   ├── 1.20.1.jar
+│   │   ├── launch-args.txt                # 本次启动参数记录，仅供排查
+│   │   ├── .fabric\                       # Fabric 运行期生成
+│   │   ├── natives\                       # 解压的原生库
 │   │   ├── mods\                          → Junction
 │   │   ├── config\                        → Junction
 │   │   ├── defaultconfigs\                → Junction
@@ -64,7 +67,8 @@ NewFogL 架构文档（完整版）
 │   ├── installers\                    # 三大加载器在线安装器（由 exe 释放，唯一来源）
 │   │   ├── forge-1.20.1-47.4.28-installer.jar
 │   │   ├── neoforge-1.20.1-47.1.106-installer.jar
-│   │   └── fabric-installer-1.1.2.jar
+│   │   ├── fabric-installer-1.1.2.jar
+│   │   └── （安装成功生成 <加载器>-<版本>.done 标记，下次直接跳过）
 │   │
 │   ├── temp\
 │   │   └── installer\                 # 静默安装临时目录，成功后自动删除
@@ -97,7 +101,8 @@ NewFogL 架构文档（完整版）
 │   │   │   ├── newfog-fingerprint.sha256
 │   │   │   └── deploy-manifest.json
 │   │   ├── 纯净生存\
-│   │   └── 光影测试\
+│   │   ├── 光影测试\
+│   │   └── avatars\                       # 账号头像缓存
 │   │
 │   ├── shared\
 │   │
@@ -688,8 +693,9 @@ loader 不支持               | 提示“不支持的加载器：xxx”
 附录 A：Java 17 完整模块清单
 --------------------------------------------------------------------------------
 
-说明：内置的精简 JRE 只取其中 24 项，清单见 04 号文档 13.4 节与
-      tools\prepare-runtime.ps1 的 $kModules，两边必须一致。
+说明：内置 JRE 含除开发工具外的全部模块，下面列出的 24 项是启动期校验
+      下限（见 04 号文档 13.4 节与 RuntimeDeployer.cpp 的
+      kRequiredModules），这 24 项必须全部存在。
 
 java.base
 java.compiler
@@ -744,8 +750,9 @@ jdk.zipfs
 附录 B：Java 21 完整模块清单
 --------------------------------------------------------------------------------
 
-说明：内置的精简 JRE 只取其中 24 项，清单见 04 号文档 13.4 节与
-      tools\prepare-runtime.ps1 的 $kModules，两边必须一致。
+说明：内置 JRE 含除开发工具外的全部模块，下面列出的 24 项是启动期校验
+      下限（见 04 号文档 13.4 节与 RuntimeDeployer.cpp 的
+      kRequiredModules），这 24 项必须全部存在。
 
 java.base
 java.compiler

@@ -1468,14 +1468,16 @@ ProcessLauncher.cpp 关键实现：
 	内置 JRE 的校验（core/RuntimeDeployer）：
 
 		· 跑 "<java.exe> --list-modules"，逐项核对必需模块清单
-		  （清单必须与 tools\prepare-runtime.ps1 的 $kModules 一致，共 24 项）
+		  （与 RuntimeDeployer.cpp 的 kRequiredModules 一致，是校验下限；
+		   镜像本身由 prepare-runtime.ps1 生成，含除开发工具外的全部模块）
 		· 目录存在但缺模块时视为不可用，直接重新释放，不只看 java -version
 
 	说明：
 
-		· 内置的是精简 JRE，只保证启动器、NewFog 加载器与三大加载器
-		  （Forge / NeoForge / Fabric）的安装流程可运行；
-		  游戏侧出现缺模块时走 13.5 节第 5 步的环境缺失处理
+		· 内置 JRE 含除开发工具（jlink/jmod/javadoc/jshell 等）外的全部
+		  运行时模块，启动器、NewFog 加载器、三大加载器（Forge / NeoForge /
+		  Fabric）安装流程与游戏都可直接使用；
+		  本机 Java 兜底仍保留，见 13.4 节三层兜底
 		· 启动日志会打印"NewFog 加载器 Java"与"游戏 Java"两行，便于排查
 
 
