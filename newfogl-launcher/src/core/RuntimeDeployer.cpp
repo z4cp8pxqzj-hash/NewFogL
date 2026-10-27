@@ -1,10 +1,13 @@
 #include "core/RuntimeDeployer.h"
 
+#include <set>
+
 #include <QByteArray>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QString>
+#include <QStringList>
 
 #include "core/Logger.h"
 #include "core/PathResolver.h"
@@ -17,7 +20,9 @@
  * 说明：
  *   · 资源以 qrc 形式挂在 :/runtime/<name>.zip 与 :/loader/newfog-loader.jar
  *   · 解压交给 tar.exe（Windows 10 自带，且支持 zip）
- *   · 校验 JRE 时真的跑一次 java -version，能发现"文件在但不可运行"的情况
+ *   · 校验 JRE 时跑一次 java --list-modules，逐项核对必需模块，
+ *     能发现"文件在但缺模块"的情况（缺 java.desktop / java.compiler
+ *     这类问题只在游戏启动时才炸，靠 java -version 是查不出来的）
  *
  * @author NewFogL
  * @since 1.0.0
@@ -29,22 +34,98 @@ namespace {
 constexpr const char* kLogModule = "Runtime";
 
 /**
+ * 运行环境必需模块清单
+ *
+ * 必须与 tools/prepare-runtime.ps1 的 $kModules 完全一致：
+ *   · java.compiler   - Mixin 0.8.7 注册注入点要用 javax.annotation.processing
+ *   · java.desktop    - 三大加载器（Forge / NeoForge / Fabric）安装器要用 AWT
+ *   · jdk.crypto.*    - HTTPS 下载与 TLS 握手
+ *   · jdk.charsets    - 部分资源包与非 UTF-8 文本
+ *   · jdk.localedata  - 中文区域与日期格式
+ */
+const char* const kRequiredModules[] = {
+    "java.base",
+    "java.compiler",
+    "java.datatransfer",
+    "java.desktop",
+    "java.instrument",
+    "java.logging",
+    "java.management",
+    "java.naming",
+    "java.net.http",
+    "java.prefs",
+    "java.security.jgss",
+    "java.security.sasl",
+    "java.sql",
+    "java.transaction.xa",
+    "java.xml",
+    "jdk.charsets",
+    "jdk.crypto.ec",
+    "jdk.crypto.cryptoki",
+    "jdk.crypto.mscapi",
+    "jdk.localedata",
+    "jdk.management",
+    "jdk.naming.dns",
+    "jdk.unsupported",
+    "jdk.zipfs"
+};
+
+/**
  * 判断 JRE 是否真的可用
  *
- * @param dir JRE 根目录
- * @return 关键文件和 java -version 都正常返回 true
+ * @param dir     JRE 根目录
+ * @param missing 输出：缺失的模块名（顿号分隔）；可为空指针
+ * @return 能正常列出模块且包含全部必需模块时返回 true
  */
-bool jreUsable(const QString& dir) {
-    const QString javaExe = dir + "/bin/java.exe";
-    if (!QFileInfo::exists(javaExe)) return false;
-    if (QFileInfo(javaExe).size() <= 0) return false;
-    if (!QFileInfo::exists(dir + "/bin/server/jvm.dll")) return false;
-    if (!QFileInfo::exists(dir + "/lib/modules")) return false;
+bool jreUsable(const QString& dir, QString* missing = nullptr) {
+    if (missing != nullptr) missing->clear();
 
-    // java -version 输出到 stderr，这里只关心退出码
-    const std::string cmd = "\"" + javaExe.toStdString() + "\" -version";
+    const QString javaExe = dir + "/bin/java.exe";
+    if (!QFileInfo::exists(javaExe) || QFileInfo(javaExe).size() <= 0) {
+        if (missing != nullptr) *missing = "bin/java.exe";
+        return false;
+    }
+
+    // --list-modules 输出到 stdout，每行形如 java.base@17.0.12
+    const std::string cmd = "\"" + javaExe.toStdString() + "\" --list-modules";
     const ProcessResult result = ProcessLauncher::executeAndWait(cmd, "", nullptr);
-    return result.exitCode == 0;
+    if (result.exitCode != 0) {
+        if (missing != nullptr) *missing = "镜像无法启动";
+        return false;
+    }
+
+    std::set<std::string> present;
+    std::size_t start = 0;
+    while (start < result.output.size()) {
+        std::size_t end = result.output.find('\n', start);
+        if (end == std::string::npos) end = result.output.size();
+
+        std::string line = result.output.substr(start, end - start);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
+            line.pop_back();
+        }
+        while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) {
+            line.erase(line.begin());
+        }
+
+        const std::size_t at = line.find('@');
+        if (at != std::string::npos) present.insert(line.substr(0, at));
+
+        start = end + 1;
+    }
+
+    QStringList lack;
+    for (const char* module : kRequiredModules) {
+        if (present.find(module) == present.end()) {
+            lack << QString::fromLatin1(module);
+        }
+    }
+
+    if (!lack.isEmpty()) {
+        if (missing != nullptr) *missing = lack.join("、");
+        return false;
+    }
+    return true;
 }
 
 /**
@@ -54,6 +135,25 @@ bool jreUsable(const QString& dir) {
  */
 std::string embeddedLoaderSha() {
     const QString resource = ":/loader/newfog-loader.jar";
+    if (!QFileInfo::exists(resource)) return "";
+
+    QFile file(resource);
+    if (!file.open(QIODevice::ReadOnly)) return "";
+
+    const QByteArray bytes = file.readAll();
+    file.close();
+    return Sha1::ofBytes(bytes.constData(),
+                         static_cast<std::size_t>(bytes.size()));
+}
+
+/**
+ * 读取内嵌运行环境压缩包的 SHA-1
+ *
+ * @param name jre-17 / jre-21
+ * @return SHA-1；未内嵌或读取失败返回空串
+ */
+std::string embeddedRuntimeSha(const QString& name) {
+    const QString resource = ":/runtime/" + name + ".zip";
     if (!QFileInfo::exists(resource)) return "";
 
     QFile file(resource);
@@ -95,10 +195,37 @@ bool deployOne(const QString& runtimeRoot,
                bool force,
                std::string& error) {
     const QString target = runtimeRoot + "/" + name;
+    const std::string expectedSha = embeddedRuntimeSha(name);
+
+    QString lack;
+    if (!force && !jreUsable(target, &lack) && QDir(target).exists()) {
+        Logger::instance().warn(kLogModule,
+            (name + " 已存在但不可用（" + lack + "），重新释放").toStdString());
+    }
+
     if (!force && jreUsable(target)) {
+        // 内嵌包换过版本时，旧解压结果必须重新释放，
+        // 否则升级 exe 后仍会跑着缺少模块的旧 JRE
+        bool sameAsEmbedded = expectedSha.empty();
+        if (!expectedSha.empty()) {
+            QFile marker(target + "/.runtime-sha1");
+            if (marker.open(QIODevice::ReadOnly)) {
+                const QString recorded =
+                    QString::fromUtf8(marker.readAll()).trimmed();
+                marker.close();
+                sameAsEmbedded =
+                    (recorded == QString::fromStdString(expectedSha));
+            }
+        }
+
+        if (sameAsEmbedded) {
+            Logger::instance().info(kLogModule,
+                (name + " 已存在且校验通过，跳过释放").toStdString());
+            return true;
+        }
+
         Logger::instance().info(kLogModule,
-            (name + " 已存在且校验通过，跳过释放").toStdString());
-        return true;
+            (name + " 内嵌包已更新，重新释放").toStdString());
     }
 
     const QString resource = ":/runtime/" + name + ".zip";
@@ -146,8 +273,14 @@ bool deployOne(const QString& runtimeRoot,
 
     QFile::remove(tmpZip);
 
-    if (result.exitCode != 0 || !jreUsable(tmpDir)) {
-        error = "释放 " + name.toStdString() + " 失败，请检查磁盘空间";
+    QString tmpLack;
+    if (result.exitCode != 0 || !jreUsable(tmpDir, &tmpLack)) {
+        error = "释放 " + name.toStdString() + " 失败";
+        if (!tmpLack.isEmpty()) {
+            error += "：缺少模块 " + tmpLack.toStdString();
+        } else {
+            error += "，请检查磁盘空间";
+        }
         QDir(tmpDir).removeRecursively();
         return false;
     }
@@ -158,6 +291,15 @@ bool deployOne(const QString& runtimeRoot,
         error = "无法重命名 " + tmpDir.toStdString() + " 为 " + target.toStdString();
         QDir(tmpDir).removeRecursively();
         return false;
+    }
+
+    // 记录内嵌包指纹：下次 exe 升级、内嵌 zip 变化时据此判断是否需要重新释放
+    if (!expectedSha.empty()) {
+        QFile marker(target + "/.runtime-sha1");
+        if (marker.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            marker.write(expectedSha.c_str());
+            marker.close();
+        }
     }
 
     Logger::instance().info(kLogModule,
@@ -171,9 +313,9 @@ std::string EnvironmentStatus::summary() const {
     if (allOk()) return "自带环境完整";
 
     std::string text;
-    if (!jre17Ok) text += "· JRE 17 缺失或无法运行\n";
-    if (!jre21Ok) text += "· JRE 21 缺失或无法运行\n";
-    if (!loaderOk) text += "· 加载器 jar 缺失或与内置版本不一致\n";
+    if (!jre17Ok) text += "· JRE 17 缺失、无法运行或缺少必需模块\n";
+    if (!jre21Ok) text += "· JRE 21 缺失、无法运行或缺少必需模块\n";
+    if (!loaderOk) text += "· NewFog 加载器 jar 缺失或与内置版本不一致\n";
 
     if (!text.empty() && text.back() == '\n') text.pop_back();
     return text;
@@ -183,9 +325,21 @@ EnvironmentStatus RuntimeDeployer::verify() {
     const QString root = QString::fromStdString(PathResolver::getRuntimeDir());
 
     EnvironmentStatus status;
-    status.jre17Ok  = jreUsable(root + "/jre-17");
-    status.jre21Ok  = jreUsable(root + "/jre-21");
+
+    QString lack17;
+    QString lack21;
+    status.jre17Ok  = jreUsable(root + "/jre-17", &lack17);
+    status.jre21Ok  = jreUsable(root + "/jre-21", &lack21);
     status.loaderOk = loaderUsable();
+
+    if (!lack17.isEmpty()) {
+        Logger::instance().warn(kLogModule,
+            ("jre-17 缺少模块: " + lack17).toStdString());
+    }
+    if (!lack21.isEmpty()) {
+        Logger::instance().warn(kLogModule,
+            ("jre-21 缺少模块: " + lack21).toStdString());
+    }
 
     Logger::instance().debug(kLogModule,
         "自带环境校验: " + status.summary());
@@ -208,7 +362,7 @@ bool RuntimeDeployer::ensureLoaderDeployed(std::string& error) {
     const QString resource = ":/loader/newfog-loader.jar";
     if (!QFileInfo::exists(resource)) {
         Logger::instance().warn(kLogModule,
-            "未内置加载器 jar，跳过释放（开发期请直接放置 NewFogL\\core\\newfog-loader.jar）");
+            "未内置 NewFog 加载器 jar，跳过释放（开发期请直接放置 NewFogL\\core\\newfog-loader.jar）");
         return true;
     }
 
@@ -219,7 +373,7 @@ bool RuntimeDeployer::ensureLoaderDeployed(std::string& error) {
     // 读一遍内嵌内容，既用于比对也用于确认真实存在
     QFile embedded(resource);
     if (!embedded.open(QIODevice::ReadOnly)) {
-        error = "无法读取内置加载器 jar";
+        error = "无法读取内置 NewFog 加载器 jar";
         return false;
     }
     const QByteArray bytes = embedded.readAll();
@@ -236,7 +390,7 @@ bool RuntimeDeployer::ensureLoaderDeployed(std::string& error) {
     }
 
     if (!QDir().mkpath(coreDir)) {
-        error = "无法创建加载器目录: " + coreDir.toStdString();
+        error = "无法创建 NewFog 加载器目录: " + coreDir.toStdString();
         return false;
     }
 
@@ -244,7 +398,7 @@ bool RuntimeDeployer::ensureLoaderDeployed(std::string& error) {
     QFile::setPermissions(tmp, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     QFile::remove(tmp);
     if (!QFile::copy(resource, tmp)) {
-        error = "无法写出加载器临时文件: " + tmp.toStdString();
+        error = "无法写出 NewFog 加载器临时文件: " + tmp.toStdString();
         return false;
     }
 
@@ -254,13 +408,13 @@ bool RuntimeDeployer::ensureLoaderDeployed(std::string& error) {
     QFile::setPermissions(target, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     QFile::remove(target);
     if (!QFile::rename(tmp, target)) {
-        error = "无法写入加载器: " + target.toStdString();
+        error = "无法写入 NewFog 加载器: " + target.toStdString();
         QFile::remove(tmp);
         return false;
     }
 
     Logger::instance().info(kLogModule,
-        ("加载器 jar 已释放: " + target.toStdString()));
+        ("NewFog 加载器 jar 已释放: " + target.toStdString()));
     return true;
 }
 
@@ -273,6 +427,11 @@ bool RuntimeDeployer::repairAll(std::string& error) {
 
     const EnvironmentStatus before = verify();
     if (before.allOk()) {
+        // 校验通过不代表内嵌包没换过：文件齐全但 zip 已更新时仍要重新释放，
+        // 否则升级 exe 后会继续用缺模块的旧运行时。deployOne 内部比对指纹，
+        // 一致时直接返回，开销只有一次 SHA-1 计算。
+        if (!deployOne(root, "jre-17", false, error)) return false;
+        if (!deployOne(root, "jre-21", false, error)) return false;
         Logger::instance().info(kLogModule, "自带环境校验通过");
         return true;
     }

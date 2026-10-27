@@ -53,6 +53,9 @@ namespace NewFogL {
          *       NoClassDefFoundError → 缺少依赖库
          *       MixinApplyError      → 模组 Mixin 冲突
          *       依赖缺失              → 缺少依赖
+         *   · NoClassDefFoundError 按类名前缀细分：
+         *       缺 java/ javax/ jdk/ sun/ com/sun/ 下的类
+         *       → 内置运行环境缺少模块（不是 mod 依赖问题）
          *   · 文件不存在或读取失败时返回兜底文案并记 WARN
          *   · 同一行命中多个关键词时，以先定义者为准
          */

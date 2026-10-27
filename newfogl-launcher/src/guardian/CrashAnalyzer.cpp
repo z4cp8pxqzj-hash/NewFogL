@@ -1,5 +1,6 @@
 #include "guardian/CrashAnalyzer.h"
 
+#include <cstring>
 #include <sstream>
 #include <vector>
 
@@ -50,6 +51,61 @@ namespace NewFogL {
             {"依赖缺失",             "缺少依赖"},
         };
 
+        /**
+         * 从异常行里取出缺失的类名
+         *
+         * @param line 日志行
+         * @return 形如 javax/annotation/processing/Messager；取不到返回空串
+         */
+        std::string extractMissingClass(const std::string& line) {
+            static const char* kMarkers[] = {
+                "NoClassDefFoundError: ",
+                "ClassNotFoundException: "
+            };
+
+            for (const char* marker : kMarkers) {
+                const std::size_t pos = line.find(marker);
+                if (pos == std::string::npos) continue;
+
+                const std::size_t begin = pos + std::strlen(marker);
+                std::size_t end = begin;
+                while (end < line.size()) {
+                    const char ch = line[end];
+                    if (ch == ' ' || ch == '\r' || ch == '\n' || ch == '\t'
+                        || ch == '(' || ch == ')' || ch == ',' || ch == ':') {
+                        break;
+                    }
+                    ++end;
+                }
+
+                std::string name = line.substr(begin, end - begin);
+                for (char& ch : name) {
+                    if (ch == '.') ch = '/';
+                }
+                return name;
+            }
+            return "";
+        }
+
+        /**
+         * 判断类名是否属于 JDK 自身
+         *
+         * @param name 已转斜杠的类名
+         * @return 属于 JDK 返回 true
+         */
+        bool isJdkClass(const std::string& name) {
+            static const char* kPrefixes[] = {
+                "java/", "javax/", "jdk/", "sun/", "com/sun/"
+            };
+            for (const char* prefix : kPrefixes) {
+                const std::size_t len = std::strlen(prefix);
+                if (name.size() >= len && name.compare(0, len, prefix) == 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
     }
 
     std::string CrashAnalyzer::fallbackMessage() {
@@ -81,6 +137,15 @@ namespace NewFogL {
         }
 
         for (size_t i = begin; i < lines.size(); ++i) {
+            // 缺的是 JDK 自身的类：说明是内置运行环境缺模块，
+            // 不能报成"缺少依赖库"，否则用户会去排查 mod
+            const std::string missing = extractMissingClass(lines[i]);
+            if (!missing.empty() && isJdkClass(missing)) {
+                Logger::instance().debug(kLogModule,
+                    std::string("CrashAnalyzer 命中 JDK 类缺失: ") + missing);
+                return "内置运行环境缺少模块（" + missing + "），请检查 runtime 目录";
+            }
+
             for (const auto& rule : kRules) {
                 if (lines[i].find(rule.keyword) != std::string::npos) {
                     Logger::instance().debug(kLogModule,

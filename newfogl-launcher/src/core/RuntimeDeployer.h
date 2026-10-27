@@ -10,8 +10,13 @@
  * 职责：
  *   · 把内嵌的 jre-17.zip、jre-21.zip 释放到 <exe目录>\runtime
  *   · 把内嵌的 newfog-loader.jar 释放到 <exe目录>\NewFogL\core
- *   · 校验自带环境：JRE 是否可执行、加载器 jar 是否与内置版本一致
+ *   · 校验自带环境：JRE 是否包含全部必需模块、NewFog 加载器 jar 是否与内置版本一致
  *   · 缺失或校验失败时整体补全，补全后复检
+ *
+ * 说明：
+ *   · JRE 校验跑 `java --list-modules`，逐项核对必需模块，
+ *     而不只是看 java -version 能不能跑起来
+ *   · 必需模块清单必须与 tools\prepare-runtime.ps1 的 $kModules 保持一致
  *
  * 不负责：
  *   · 生成压缩包（由 tools\prepare-runtime.ps1 完成）
@@ -20,7 +25,7 @@
  *
  * 依赖：
  *   · PathResolver::getRuntimeDir / getNewFogLDir
- *   · ProcessLauncher（tar.exe 解压、java -version 校验）
+ *   · ProcessLauncher（tar.exe 解压、java --list-modules 校验）
  *   · Sha1（判断加载器 jar 是否需要更新）
  *   · Logger
  *
@@ -58,9 +63,9 @@ public:
      * 校验自带环境，不修改任何文件
      *
      * 校验内容：
-     *   · jre-17 / jre-21：bin\java.exe、bin\server\jvm.dll、lib\modules 存在
-     *     且 `java -version` 能以 0 退出
-     *   · 加载器 jar：存在且 SHA-1 与内嵌版本一致
+     *   · jre-17 / jre-21：bin\java.exe 存在，
+     *     且 `java --list-modules` 能以 0 退出并包含全部必需模块
+     *   · NewFog 加载器 jar：存在且 SHA-1 与内嵌版本一致
      *
      * @return 各项校验结果
      */
@@ -75,7 +80,7 @@ public:
     static bool ensureDeployed(std::string& error);
 
     /**
-     * 确保加载器 jar 已释放到 <exe目录>\NewFogL\core\newfog-loader.jar
+     * 确保 NewFog 加载器 jar 已释放到 <exe目录>\NewFogL\core\newfog-loader.jar
      *
      * @param error 失败原因
      * @return 成功或无需释放返回 true
