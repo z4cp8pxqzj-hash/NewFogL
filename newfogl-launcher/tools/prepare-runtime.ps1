@@ -29,37 +29,52 @@ param(
 $ErrorActionPreference = "Stop"
 
 # ---------------------------------------------------------------------------
-# 必需模块清单：与 RuntimeDeployer.cpp 的 kRequiredModules 保持一致
+# 模块清单：把 JDK 里所有运行时模块都打进镜像，只排除开发工具
+#   · 只要游戏、模组或三大加载器安装器可能用到，就留在镜像里
+#   · 排除的都是编译、打包、诊断类工具，运行游戏用不到
+#   · RuntimeDeployer.cpp 的 kRequiredModules 只校验其中 24 个关键模块，
+#     不再与本清单逐项比对，避免以后加模块还要两边同步
+# ---------------------------------------------------------------------------
+$kExcludedModules = @(
+    "jdk.jlink",       # jlink 自身
+    "jdk.jmod",        # jmod 打包工具
+    "jdk.jartool",     # jar 工具
+    "jdk.jdeps",       # 依赖分析
+    "jdk.javadoc",     # 文档生成
+    "jdk.jshell",      # JShell
+    "jdk.jpackage",    # 安装包生成
+    "jdk.jcmd",        # 进程诊断命令
+    "jdk.jconsole",    # JMX 控制台
+    "jdk.jstatd"       # 性能统计守护进程
+)
+
+# ---------------------------------------------------------------------------
+# 从指定 JDK 取出要打进镜像的模块
+# ---------------------------------------------------------------------------
+function Get-RuntimeModules {
+    param([string]$JavaHome)
+
+    $java = Join-Path $JavaHome "bin\java.exe"
+    if (-not (Test-Path $java)) {
+        throw "找不到 java.exe：$java"
+    }
+
+    $listed = & $java --list-modules
+    if ($LASTEXITCODE -ne 0) {
+        throw "无法列出模块：$java"
+    }
+
+    return @($listed |
+             ForEach-Object { ($_ -split "@")[0].Trim() } |
+             Where-Object { $_ -and $kExcludedModules -notcontains $_ } |
+             Where-Object { $_ -notlike "jdk.incubator.*" })
+}
+
+# 关键模块（与 RuntimeDeployer.cpp 的 kRequiredModules 一致），
+# 镜像里必定包含，这里只在日志里提示用途，不参与 jlink 参数
 #   java.compiler   Mixin 0.8.7 注册注入点要用 javax.annotation.processing
 #   java.desktop    三大加载器（Forge / NeoForge / Fabric）安装器要用 AWT
 #   jdk.crypto.*    HTTPS 下载与 TLS 握手
-# ---------------------------------------------------------------------------
-$kModules = @(
-    "java.base",
-    "java.compiler",
-    "java.datatransfer",
-    "java.desktop",
-    "java.instrument",
-    "java.logging",
-    "java.management",
-    "java.naming",
-    "java.net.http",
-    "java.prefs",
-    "java.security.jgss",
-    "java.security.sasl",
-    "java.sql",
-    "java.transaction.xa",
-    "java.xml",
-    "jdk.charsets",
-    "jdk.crypto.ec",
-    "jdk.crypto.cryptoki",
-    "jdk.crypto.mscapi",
-    "jdk.localedata",
-    "jdk.management",
-    "jdk.naming.dns",
-    "jdk.unsupported",
-    "jdk.zipfs"
-)
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $launcherDir = Split-Path -Parent $scriptDir
@@ -151,14 +166,15 @@ function New-RuntimeImage {
         throw "未找到 jlink：$jlink"
     }
 
-    $moduleCsv = $kModules -join ","
+    $modules = @(Get-RuntimeModules -JavaHome $JavaHome)
+    $moduleCsv = $modules -join ","
 
     if (Test-Path $Image) {
         Remove-Item -Path $Image -Recurse -Force
     }
 
     Write-Host "  jlink 正在生成 Java $Major 镜像..." -ForegroundColor Cyan
-    & $jlink --add-modules $moduleCsv --strip-debug --no-header-files --no-man-pages --output $Image
+    & $jlink --add-modules $moduleCsv --compress=2 --strip-debug --no-header-files --no-man-pages --output $Image
     if ($LASTEXITCODE -ne 0) {
         throw "jlink 执行失败（Java $Major），退出码 $LASTEXITCODE"
     }
@@ -175,12 +191,12 @@ function New-RuntimeImage {
     }
 
     $present = @($listed | ForEach-Object { ($_ -split "@")[0].Trim() })
-    $lack = @($kModules | Where-Object { $present -notcontains $_ })
+    $lack = @($modules | Where-Object { $present -notcontains $_ })
     if ($lack.Count -gt 0) {
         throw "镜像缺少必需模块：$($lack -join '、')"
     }
 
-    Write-Host "  模块自检通过（$($kModules.Count) 个）" -ForegroundColor Green
+    Write-Host "  模块自检通过（$($modules.Count) 个）" -ForegroundColor Green
 }
 
 # ---------------------------------------------------------------------------
