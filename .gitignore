@@ -57,5 +57,6 @@ runtime-build/
 # ============ 内置运行环境 ============
 # 允许提交 jlink 生成的运行环境包，其余 zip 仍然忽略
 !newfogl-launcher/resources/runtime/*.zip
-# 允许提交内嵌用的加载器 jar（约 120 KB，保证干净克隆后能直接构建出自包含 exe）
+# 允许提交内嵌用的加载器 jar（约 170 KB，保证干净克隆后能直接构建出自包含 exe）
+!newfogl-launcher/resources/loader/*.jar
 

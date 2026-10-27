@@ -24,7 +24,7 @@ if not exist "!PROJECT_DIR!CMakeLists.txt" (
 echo [信息] 项目目录: !PROJECT_DIR!
 echo.
 
-REM ============ 查找 cmake ============
+REM ============ 找 cmake ============
 set "CMAKE_EXE="
 set "VS_GENERATOR="
 set "VS_MAJOR="
@@ -74,12 +74,12 @@ if "%VS_MAJOR%"=="15" set "VS_GENERATOR=Visual Studio 15 2017"
 
 cd /d "!PROJECT_DIR!"
 
-REM ============ 检查并清理旧 build ============
+REM ============ 清理旧 build ============
 if exist "build\CMakeCache.txt" (
     if defined VS_GENERATOR (
         findstr /c:"%VS_GENERATOR%" "build\CMakeCache.txt" >nul 2>nul
         if errorlevel 1 (
-            echo [信息] 检测到旧 generator，清理 build 目录
+            echo [信息] 检测到旧 generator，清空 build 目录
             rmdir /s /q build
         )
     )
@@ -87,7 +87,7 @@ if exist "build\CMakeCache.txt" (
 
 REM ============ 配置 ============
 echo.
-echo [步骤1] 配置 CMake
+echo [步骤1] 配置 CMake 工程
 if defined VS_GENERATOR (
     echo [信息] generator: !VS_GENERATOR!
     "%CMAKE_EXE%" -B build -G "!VS_GENERATOR!" -A x64
