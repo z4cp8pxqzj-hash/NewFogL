@@ -20,6 +20,7 @@
 #include "ipc/RulesParser.h"
 #include "guardian/CrashDetector.h"
 #include "guardian/CrashAnalyzer.h"
+#include "java/JavaResolver.h"
 
 /**
  * LaunchFlow.cpp - 实例启动核心流程实现
@@ -347,32 +348,37 @@ namespace NewFogL {
         // 3. 同步目录（Junction）
         report("正在同步实例目录...");
         JunctionSync::syncAll(instanceName);
-
         // 4. 解析路径
         // 文档依据：04 号文档 13.1 节（Java 选择）
-        // 加载器固定跑 jre-21；游戏本体（MC 1.20.1）默认跑 jre-17，用户填了完整 JDK 则优先用
-        const std::string jre17Path = global.java.jre17Path.empty()
-            ? PathResolver::getRuntimeDir() + "\\jre-17\\bin\\java.exe"
-            : global.java.jre17Path;
-        const std::string jre21Path = global.java.jre21Path.empty()
-            ? PathResolver::getRuntimeDir() + "\\jre-21\\bin\\java.exe"
-            : global.java.jre21Path;
-        const std::string gameJavaPath = global.java.gameJavaPath.empty()
-            ? jre17Path
+        // 三层兜底：用户配置 → 内置 JRE → 扫描本机已装 Java
+        const std::string bundledJre17 =
+            PathResolver::getRuntimeDir() + "\\jre-17\\bin\\java.exe";
+        const std::string bundledJre21 =
+            PathResolver::getRuntimeDir() + "\\jre-21\\bin\\java.exe";
+
+        // 游戏 Java：优先用 gameJavaPath，没填则退回 jre17Path，两者都空就交给兜底
+        const std::string gameJavaSetting = global.java.gameJavaPath.empty()
+            ? global.java.jre17Path
             : global.java.gameJavaPath;
 
-        // 首次启动把内置 JRE 的实际路径写回配置，之后用户可自行替换成完整 JDK
-        if (global.java.jre17Path.empty() || global.java.jre21Path.empty()) {
-            Config::updateGlobal(PathResolver::getConfigPath(), [&](GlobalConfig& c) {
-                if (c.java.jre17Path.empty()) c.java.jre17Path = jre17Path;
-                if (c.java.jre21Path.empty()) c.java.jre21Path = jre21Path;
-            });
+        const JavaPick newfogLoaderJava =
+            JavaResolver::resolveNewFogLoaderJava(global.java.jre21Path, bundledJre21);
+        const JavaPick gameJava =
+            JavaResolver::resolveGameJava(gameJavaSetting, bundledJre17, 17);
+
+        report("NewFog 加载器 Java: " + newfogLoaderJava.describe());
+        report("游戏 Java: " + gameJava.describe());
+
+        // 三层都没找到：直接停在这里，别等加载器抛一堆看不懂的异常
+        if (!newfogLoaderJava.ok() || !gameJava.ok()) {
+            report("[错误] 未找到可用的 Java 运行环境（NewFog 加载器需要 21，游戏需要 17）");
+            if (onOutput) onOutput("[Launcher] 检测到运行环境缺失");
+            if (onEnvMissing) onEnvMissing(std::string());
+            return 1;
         }
 
-        report("加载器 Java: " + jre21Path);
-        report("游戏 Java: " + gameJavaPath);
-
-        std::string loaderJar = PathResolver::getNewFogLDir() + "\\core\\newfog-loader.jar";
+        std::string newfogLoaderJar =
+            PathResolver::getNewFogLDir() + "\\core\\newfog-loader.jar";
         std::string modsDir   = PathResolver::getInstanceModsDir(instanceName);
         std::string cacheDir  = PathResolver::getInstanceCacheDir(instanceName);
         std::string versionsDir = PathResolver::getInstanceDir(instanceName);
@@ -422,14 +428,14 @@ namespace NewFogL {
             if (onOutput) onOutput("[Log] " + line);
         });
 
-        // 6. 拉起加载器
-        report("正在拉起加载器: " + loaderJar);
+        // 6. 拉起 NewFog 加载器
+        report("正在拉起 NewFog 加载器: " + newfogLoaderJar);
 
         // 运行环境缺失只提示一次，避免每行异常都弹窗
         bool envMissingReported = false;
 
         ProcessResult result = ProcessLauncher::launchLoader(
-            jre21Path, loaderJar, instanceName,
+            newfogLoaderJava.exePath, newfogLoaderJar, instanceName,
             modsDir, cacheDir, versionsDir, configPath, logFilePath,
             [&](const std::string& line) {
                 // 6.0 运行环境缺失：精简 JRE 缺模块或 JDK 版本过低
@@ -464,7 +470,7 @@ namespace NewFogL {
                 }
             },
             playerName, playerUuid, true /* 禁用多人游戏 */,
-            allocMB, jvmArgs, gameArgs, gameJavaPath);
+            allocMB, jvmArgs, gameArgs, gameJava.exePath);
 
         // 关键词可能跨行出现，进程结束后再补一次检查
         if (!envMissingReported && looksLikeEnvMissing(result.output)) {
@@ -475,7 +481,8 @@ namespace NewFogL {
 
         // 7. 处理加载器退出结果
         // 文档依据：04 号文档 8.1 / 8.2 节
-        report("========== 加载器进程退出，退出码: " + std::to_string(result.exitCode) + " ==========");
+        report("========== NewFog 加载器进程退出，退出码: "
+               + std::to_string(result.exitCode) + " ==========");
 
         CrashType crash = CrashDetector::detect(result.exitCode);
         if (crash != CrashType::NONE) {

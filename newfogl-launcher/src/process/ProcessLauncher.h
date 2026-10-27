@@ -77,7 +77,8 @@ namespace NewFogL {
          *
          * 文档依据：04 号文档 7.1 节、02 号接口文档 2.1 节
          *
-         * @param jre21Path          jre-21 的 java.exe 路径
+         * @param newfogLoaderJavaPath NewFog 加载器所用 java.exe 路径
+         *                            （默认 jre-21，三层兜底后可能是本机 Java 21+）
          * @param loaderJarPath      newfog-loader.jar 路径
          * @param instanceName       实例名
          * @param modsDir            mod 源目录
@@ -101,7 +102,7 @@ namespace NewFogL {
          *   · 工作目录设为 versionsDir
          */
         static ProcessResult launchLoader(
-            const std::string& jre21Path,
+            const std::string& newfogLoaderJavaPath,
             const std::string& loaderJarPath,
             const std::string& instanceName,
             const std::string& modsDir,

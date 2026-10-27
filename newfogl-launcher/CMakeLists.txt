@@ -143,6 +143,10 @@ set(SOURCES
     src/auth/AvatarLoader.h
     src/auth/AvatarLoader.cpp
     src/ui/InstanceWidgets.h
+    src/java/JavaScanner.h
+    src/java/JavaScanner.cpp
+    src/java/JavaResolver.h
+    src/java/JavaResolver.cpp
 
 )
 

@@ -228,8 +228,8 @@ namespace NewFogL {
         return result;
     }
 
-       ProcessResult ProcessLauncher::launchLoader(
-        const std::string& jre21Path,
+    ProcessResult ProcessLauncher::launchLoader(
+        const std::string& newfogLoaderJavaPath,
         const std::string& loaderJarPath,
         const std::string& instanceName,
         const std::string& modsDir,
@@ -249,7 +249,7 @@ namespace NewFogL {
         // 先校验所有进入命令行的值，防止引号截断造成参数注入
         ProcessResult guard;
         const std::string* values[] = {
-            &jre21Path, &loaderJarPath, &instanceName, &modsDir,
+            &newfogLoaderJavaPath, &loaderJarPath, &instanceName, &modsDir,
             &cacheDir, &versionsDir, &configPath, &logFilePath,
             &playerName, &playerUuid, &jvmArgs, &gameArgs, &gameJavaPath
         };
@@ -263,7 +263,7 @@ namespace NewFogL {
         }
 
         // 按 02 号接口文档 2.1 节拼接命令行
-        std::string cmd = "\"" + jre21Path + "\"";
+        std::string cmd = "\"" + newfogLoaderJavaPath + "\"";
 
         // JVM 参数必须位于 -jar 之前，否则会被当成程序参数传给加载器
         if (allocMB > 0) {
@@ -305,7 +305,7 @@ namespace NewFogL {
         }
 
         Logger::instance().info(kLogModule,
-            "拉起加载器: " + instanceName);
+            "拉起 NewFog 加载器: " + instanceName);
 
         // 工作目录用 versionsDir（加载器要以此推导相对路径）
         return executeAndWait(cmd, versionsDir, onOutput);
