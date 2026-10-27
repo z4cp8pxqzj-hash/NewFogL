@@ -455,6 +455,13 @@ void MainWindow::setupUi() {
         animatePageSwitch(settingsPage_);
         selectNav(false);
     });
+        // 实例被彻底删除后同步侧边栏与实例列表
+    connect(instanceSettingsPage_, &InstanceSettingsPage::instanceDeleted,
+            this, [this](const QString& instanceName) {
+                Q_UNUSED(instanceName);
+                sidebar_->setCurrentInstance("");
+                versionSelectPage_->reload();
+            });
 
     // 启动请求
     connect(sidebar_, &Sidebar::launchRequested, this, &MainWindow::handleLaunch);

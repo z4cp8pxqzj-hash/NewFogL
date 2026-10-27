@@ -74,6 +74,15 @@ signals:
      */
     void gameRepairRequested(const QString& instanceName);
 
+    /**
+     * 实例被彻底删除时发射
+     *
+     * 主窗口收到后清空侧边栏并刷新实例列表，避免已删除的实例继续显示
+     *
+     * @param instanceName 被删除的实例名
+     */
+    void instanceDeleted(const QString& instanceName);
+
 private:
     void setupUi();
     void setupStyle();

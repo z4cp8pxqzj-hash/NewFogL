@@ -15,6 +15,7 @@ class QProgressBar;
  *   · 启动期间在顶部展示进度条、当前阶段与随机提示
  *   · 提供自动滚动功能
  *   · 提供右上角的一键清除日志功能
+ *   · 提供打开日志文件夹的入口，方便用户直接查看落盘日志
  *
  * 不负责：
  *   · 解析日志内容（由 LogForwarder 负责）
@@ -86,6 +87,7 @@ private:
     void scrollToBottom();
 
     QPlainTextEdit *logArea_;     // 核心日志展示控件
+    QPushButton *btnOpenFolder_;  // 打开日志文件夹按钮
     QPushButton *btnClear_;       // 清除日志按钮
 
     // 是否跟随最新日志：用户往上翻看历史时置 false，回到底部后恢复

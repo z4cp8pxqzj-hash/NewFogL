@@ -117,9 +117,19 @@ void VersionSelectPage::setupUi() {
     leftLayout->setContentsMargins(15, 15, 10, 15);
     leftLayout->setSpacing(10);
 
+    auto *folderHeaderRow = new QHBoxLayout();
     auto *folderHeader = new QLabel("游戏目录", leftPanel);
     folderHeader->setObjectName("sectionTitle");
-    leftLayout->addWidget(folderHeader);
+
+    btnRemoveDir_ = new NFButton("移除目录", leftPanel);
+    btnRemoveDir_->setStyleType(NFButton::StyleType::Outline);
+    btnRemoveDir_->setFixedSize(70, 24);
+    btnRemoveDir_->setFontSize(12);
+
+    folderHeaderRow->addWidget(folderHeader);
+    folderHeaderRow->addStretch();
+    folderHeaderRow->addWidget(btnRemoveDir_);
+    leftLayout->addLayout(folderHeaderRow);
 
     folderList_ = new NFListWidget(leftPanel);
 
@@ -322,6 +332,53 @@ void VersionSelectPage::setupUi() {
         }
     });
 
+    // 移除所选游戏目录：只从启动器列表移除入口，目录本身与实例都不删除
+    connect(btnRemoveDir_, &NFButton::clicked, this, [this]() {
+        QListWidgetItem *item = folderList_->currentItem();
+        if (!item) {
+            NFDialog warn("提示", "请先选择一个游戏目录。", false, this);
+            warn.exec();
+            return;
+        }
+
+        const QString path = item->data(Qt::UserRole).toString();
+        const QString mcPath = QString::fromStdString(NewFogL::PathResolver::getMcDir());
+
+        // 默认目录由启动器自带，移除后下次启动还会自动出现，直接禁止
+        if (QDir::cleanPath(path) == QDir::cleanPath(mcPath)) {
+            NFDialog warn("提示",
+                          "默认游戏目录由启动器自带，不能移除。\n"
+                          "如需移除其他目录，请先在左侧选中它。",
+                          false, this);
+            warn.exec();
+            return;
+        }
+
+        NFDialog dlg("移除游戏目录",
+                     "确定要把目录 [" + path + "] 从启动器列表中移除吗？\n\n"
+                     "这只会移除启动器里的入口，目录本身与其中已有的实例都会完整保留。",
+                     false, this, "移除", "取消");
+        if (dlg.exec() != QDialog::Accepted) return;
+
+        const bool wasCurrent =
+            QDir::cleanPath(currentFolderPath_) == QDir::cleanPath(path);
+
+        delete folderList_->takeItem(folderList_->row(item));
+
+        // 被移除的目录如果被记作上次选择，必须清掉，否则下次启动还会恢复它
+        QSettings settings("NewFogL", "Launcher");
+        if (settings.value("lastFolder").toString() == path) {
+            settings.remove("lastFolder");
+        }
+
+        if (wasCurrent) {
+            folderList_->setCurrentRow(0);
+            const QString firstPath =
+                folderList_->item(0)->data(Qt::UserRole).toString();
+            loadInstancesFromFolder(firstPath);
+        }
+    });
+
     // 删除实例逻辑
     connect(btnDeleteInstance_, &NFButton::clicked, this, [this]() {
         QListWidgetItem *item = instanceList_->currentItem();
@@ -470,6 +527,13 @@ void VersionSelectPage::loadInstancesFromFolder(const QString& folderPath) {
     int count = 0;
     for (const auto& dirInfo : dirs) {
         QString vName = dirInfo.fileName();
+
+        // 被“从启动器移除”的实例只隐藏入口，文件夹与存档完整保留，
+        // 用户删掉这个标记文件即可恢复显示
+        if (QFile::exists(dirInfo.absoluteFilePath() + "/.launcher-removed")) {
+            continue;
+        }
+
         bool hasInstanceJson = QFile::exists(dirInfo.absoluteFilePath() + "/instance.json");
         bool hasVanillaJson = QFile::exists(dirInfo.absoluteFilePath() + "/" + vName + ".json");
 

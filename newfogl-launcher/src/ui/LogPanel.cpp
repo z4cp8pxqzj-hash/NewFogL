@@ -5,7 +5,11 @@
 #include <QProgressBar>
 #include <QTimer>
 #include <QRandomGenerator>
+#include <QDesktopServices>
+#include <QUrl>
+#include <QDir>
 #include "NFTheme.h"
+#include "core/PathResolver.h"
 
 /**
  * LogPanel.cpp - 右侧日志输出面板实现
@@ -37,6 +41,11 @@ void LogPanel::setupUi() {
     auto *titleLabel = new QLabel("运行日志", this);
     titleLabel->setObjectName("logTitle");
     
+    btnOpenFolder_ = new QPushButton("打开日志文件夹", this);
+    btnOpenFolder_->setObjectName("btnOpenFolder");
+    btnOpenFolder_->setFixedSize(110, 24);
+    btnOpenFolder_->setCursor(Qt::PointingHandCursor);
+
     btnClear_ = new QPushButton("清除日志", this);
     btnClear_->setObjectName("btnClear");
     btnClear_->setFixedSize(70, 24);
@@ -44,6 +53,8 @@ void LogPanel::setupUi() {
 
     topLayout->addWidget(titleLabel);
     topLayout->addStretch();
+    topLayout->addWidget(btnOpenFolder_);
+    topLayout->addSpacing(8);
     topLayout->addWidget(btnClear_);
     mainLayout->addLayout(topLayout);
 
@@ -91,6 +102,14 @@ void LogPanel::setupUi() {
     logArea_->setMaximumBlockCount(5000);
     logArea_->appendPlainText("日志面板就绪...");
     mainLayout->addWidget(logArea_);
+
+    // 打开日志文件夹：目录不存在时先建出来，避免资源管理器报错
+    connect(btnOpenFolder_, &QPushButton::clicked, this, []() {
+        const QString logsDir =
+            QString::fromStdString(NewFogL::PathResolver::getLogsDir());
+        QDir().mkpath(logsDir);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(logsDir));
+    });
 
     // 绑定清除事件：清空后重新跟随最新日志
     connect(btnClear_, &QPushButton::clicked, this, [this]() {
@@ -238,8 +257,8 @@ void LogPanel::setupStyle() {
             border-radius: 3px;
         }
         
-        /* 清除按钮：极简扁平风 */
-        QPushButton#btnClear {
+        /* 日志操作按钮：极简扁平风 */
+        QPushButton#btnClear, QPushButton#btnOpenFolder {
             background-color: transparent;
             color: @textMuted;
             border: 1px solid @borderSoft;
@@ -251,8 +270,17 @@ void LogPanel::setupStyle() {
             color: @closeHover;           /* 悬停时文字变闷红，提示有清空破坏性 */
             border: 1px solid @borderDangerSoft;
         }
+        QPushButton#btnOpenFolder:hover {
+            background-color: @bgControl;
+            color: @textPrimary;
+            border: 1px solid @borderInput;
+        }
         QPushButton#btnClear:pressed {
             background-color: @bgDangerSoftPress;
+        }
+        QPushButton#btnOpenFolder:pressed {
+            background-color: @bgControl;
+            border: 1px solid @borderInput;
         }
         
         /* 文本框 */

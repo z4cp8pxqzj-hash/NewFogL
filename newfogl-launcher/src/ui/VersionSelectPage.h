@@ -72,6 +72,7 @@ private:
 
     NFButton *btnOpenFolder_;
     NFButton *btnNewInstance_;
+    NFButton *btnRemoveDir_;
     NFButton *btnDeleteInstance_;
     NFButton *btnImport_;
     NFButton *btnAddFolder_;

@@ -637,10 +637,31 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
 
     connect(btnDelete, &NFButton::clicked, this, [this]() {
         NFDialog dlg("确认删除", "确定要彻底删除实例 [" + currentInstanceName_ + "] 吗？\n该操作不可恢复。", false, this);
-        if (dlg.exec() == QDialog::Accepted) {
-            NewFogL::InstanceManager::remove(currentInstanceName_.toStdString());
-            emit goBack();
+        if (dlg.exec() != QDialog::Accepted) {
+            return;
         }
+
+        const QString removed = currentInstanceName_;
+
+        // 删除失败通常是文件被游戏或资源管理器占用，必须提示而不是静默刷新
+        if (!NewFogL::InstanceManager::remove(removed.toStdString())) {
+            NFDialog err("删除失败",
+                         "实例 [" + removed + "] 未能完全删除。\n"
+                         "常见原因是游戏进程或资源管理器仍占用其中的文件，\n"
+                         "关闭占用后重试。", false, this);
+            err.exec();
+            return;
+        }
+
+        // 实例级 QSettings 与最近实例记录一并清掉，防止下次同名实例继承旧配置
+        QSettings settings("NewFogL", "Launcher");
+        settings.remove("instance/" + removed);
+        if (settings.value("lastInstance").toString() == removed) {
+            settings.remove("lastInstance");
+        }
+
+        emit instanceDeleted(removed);
+        emit goBack();
     });
 
     layout->addStretch();
