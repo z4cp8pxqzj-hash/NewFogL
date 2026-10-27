@@ -1,5 +1,7 @@
 #include "instance/JunctionSync.h"
 
+#include <set>
+
 #include <windows.h>
 
 #include "core/Logger.h"
@@ -46,10 +48,83 @@ namespace NewFogL {
                                 result.data(), size);
             return result;
         }
+
+        /**
+         * 宽字符路径转 UTF-8
+         *
+         * @param str 宽字符字符串
+         * @return UTF-8 字符串；失败返回空串
+         */
+        std::string wideToUtf8(const std::wstring& str) {
+            if (str.empty()) return std::string();
+            const int size = WideCharToMultiByte(
+                CP_UTF8, 0, str.c_str(), static_cast<int>(str.size()),
+                nullptr, 0, nullptr, nullptr);
+            if (size <= 0) return std::string();
+
+            std::string result(static_cast<size_t>(size), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, str.c_str(), static_cast<int>(str.size()),
+                                result.data(), size, nullptr, nullptr);
+            return result;
+        }
+
+        /**
+         * 不参与同步的目录名
+         *
+         * 这些是运行期产物或内部缓存，不是玩家数据
+         */
+        const char* const kReservedDirs[] = {
+            ".fabric",
+            "natives",
+            "mods-deployed"
+        };
+
+        /**
+         * 判断目录名是否跳过同步
+         *
+         * @param name 目录名
+         * @return 跳过返回 true
+         */
+        bool isReserved(const std::string& name) {
+            if (name.empty()) return true;
+            // 隐藏目录一律跳过（.fabric、.git 等）
+            if (name.front() == '.') return true;
+            for (const char* reserved : kReservedDirs) {
+                if (name == reserved) return true;
+            }
+            return false;
+        }
+
+        /**
+         * 列出目录下的直接子目录
+         *
+         * @param dir 目录路径
+         * @return 子目录名列表；目录不存在时返回空
+         */
+        std::vector<std::string> listSubDirs(const std::string& dir) {
+            std::vector<std::string> result;
+            const std::wstring pattern = utf8ToWide(dir) + L"\\*";
+
+            WIN32_FIND_DATAW data;
+            HANDLE handle = FindFirstFileW(pattern.c_str(), &data);
+            if (handle == INVALID_HANDLE_VALUE) return result;
+
+            do {
+                if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                if (wcscmp(data.cFileName, L".") == 0
+                        || wcscmp(data.cFileName, L"..") == 0) {
+                    continue;
+                }
+                result.push_back(wideToUtf8(data.cFileName));
+            } while (FindNextFileW(handle, &data));
+
+            FindClose(handle);
+            return result;
+        }
     }
 
     // 文档依据：01 架构文档 1.1 节
-    const std::vector<std::string> JunctionSync::STANDARD_DIRS = {
+    const std::vector<std::string> JunctionSync::ESSENTIAL_DIRS = {
         "mods",
         "config",
         "defaultconfigs",
@@ -58,11 +133,7 @@ namespace NewFogL {
         "shaderpacks",
         "screenshots",
         "logs",
-        "crash-reports",
-        "journeymap",
-        "xaero",
-        "iris",
-        "sodium"
+        "crash-reports"
     };
 
     bool JunctionSync::syncAll(const std::string& instanceName) {
@@ -73,7 +144,14 @@ namespace NewFogL {
         }
 
         bool ok = true;
-        for (const auto& dirName : STANDARD_DIRS) {
+        for (const auto& dirName : ESSENTIAL_DIRS) {
+            if (!syncDirectory(instanceName, dirName)) {
+                ok = false;
+            }
+        }
+
+        // mod 自己创建的目录不写死名单，按实际出现情况接管
+        for (const auto& dirName : discoverExtraDirs(instanceName)) {
             if (!syncDirectory(instanceName, dirName)) {
                 ok = false;
             }
@@ -87,6 +165,33 @@ namespace NewFogL {
                 "实例 Junction 同步部分失败: " + instanceName);
         }
         return ok;
+    }
+
+    std::vector<std::string> JunctionSync::discoverExtraDirs(const std::string& instanceName) {
+        std::set<std::string> names;
+
+        // 游戏目录里已经落地的目录（含 mod 自建、尚未同步的）
+        for (const auto& name : listSubDirs(PathResolver::getInstanceDir(instanceName))) {
+            if (!isReserved(name)) names.insert(name);
+        }
+
+        // 缓存里已经存在的目录（含导出/导入后新增的）
+        for (const auto& name : listSubDirs(PathResolver::getInstanceCacheDir(instanceName))) {
+            if (!isReserved(name)) names.insert(name);
+        }
+
+        std::vector<std::string> extra;
+        for (const auto& name : names) {
+            bool essential = false;
+            for (const auto& fixed : ESSENTIAL_DIRS) {
+                if (name == fixed) {
+                    essential = true;
+                    break;
+                }
+            }
+            if (!essential) extra.push_back(name);
+        }
+        return extra;
     }
 
     bool JunctionSync::syncDirectory(const std::string& instanceName,

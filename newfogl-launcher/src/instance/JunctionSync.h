@@ -9,8 +9,9 @@
  * 文档依据：04 号文档（启动器开发文档）12.3 节
  *
  * 职责：
- *   · 为实例建立所有标准目录的 Junction
+ *   · 为实例建立原版必备目录的 Junction
  *   · 把 versions\{name}\{dir} 链接到 NewFogL\cache\{name}\{dir}
+ *   · 动态接管 mod 自行创建的目录（不维护 mod 名单）
  *   · 处理"目标已是 Junction 但指向错误"的情况
  *   · 处理"目标是非空普通目录"的遗留数据迁移
  *
@@ -29,8 +30,9 @@
  *
  * 说明：
  *   · 全部方法为静态方法
- *   · 只管标准目录（mods / config / saves 等），不管单文件
- *     （如 options.txt 是单文件，无法用 Junction，后续单独处理）
+ *   · 原版必备目录固定；mod 目录不写死，按实例与缓存里实际出现的目录动态接管
+ *     （如 journeymap、xaero、iris、sodium 以及其他 mod 自建目录）
+ *   · 只管目录，不管单文件（如 options.txt 是单文件，无法用 Junction）
  *
  * @author NewFogL
  * @since 1.0.0
@@ -57,11 +59,24 @@ namespace NewFogL {
 
     private:
         /**
-         * 标准需要 Junction 的目录清单
+         * 原版必备目录清单
          *
          * 文档依据：01 架构文档 1.1 节
+         *
+         * 说明：只放原版与加载器一定会用到的目录；mod 目录不在此列
          */
-        static const std::vector<std::string> STANDARD_DIRS;
+        static const std::vector<std::string> ESSENTIAL_DIRS;
+
+        /**
+         * 找出需要额外同步的目录
+         *
+         * 来源为实例目录与缓存目录下实际存在的子目录，
+         * 排除原版必备目录、运行期产物与隐藏目录
+         *
+         * @param instanceName 实例名
+         * @return 目录名列表（已去重）
+         */
+        static std::vector<std::string> discoverExtraDirs(const std::string& instanceName);
 
         /**
          * 同步单个目录
