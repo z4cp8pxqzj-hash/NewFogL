@@ -29,7 +29,7 @@ import java.util.Map;
  *   · Json - 库结构读取
  *
  * 被依赖：
- *   · LaunchStage - 外部加载器启动前调用
+ *   · LaunchStage - 三大加载器启动前调用
  */
 public final class LibraryChecker {
 

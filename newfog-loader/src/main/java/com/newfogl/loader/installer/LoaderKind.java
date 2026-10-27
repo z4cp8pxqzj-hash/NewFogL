@@ -1,7 +1,7 @@
 package com.newfogl.loader.installer;
 
 /**
- * LoaderKind - 三大外部加载器类型
+ * LoaderKind - 三大加载器类型
  *
  * 职责：
  *   · 标识 Forge / NeoForge / Fabric

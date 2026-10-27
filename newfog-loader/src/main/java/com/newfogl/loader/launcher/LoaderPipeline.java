@@ -23,7 +23,7 @@ import java.util.List;
  * 退出码：
  *   · 0 成功、1 预检失败、2 依赖解析失败、3 部署失败、
  *     4 沙盒失败、5 内部错误、6 参数错误、7 游戏拉起失败、
- *     8 外部加载器安装失败
+ *     8 三大加载器安装失败
  */
 public final class LoaderPipeline {
 
@@ -72,7 +72,7 @@ public final class LoaderPipeline {
             DeployStage.Deployed deployed = DeployStage.deploy(context, mods);
             StateReporter.state("DEPLOY_DONE", String.valueOf(deployed.fileCount));
 
-            // ---------- 阶段 8.5：外部加载器静默安装 ----------
+            // ---------- 阶段 8.5：三大加载器静默安装 ----------
             StateReporter.state("INSTALL_START", "");
             InstallStage.Result install = InstallStage.install(context);
             StateReporter.state("INSTALL_DONE",
@@ -98,7 +98,7 @@ public final class LoaderPipeline {
             return e.sandboxPhase ? EXIT_SANDBOX_FAILED : EXIT_DEPLOY_FAILED;
         } catch (InstallStage.InstallException e) {
             StateReporter.state("ABORT", safe(e.getMessage()));
-            context.logger.error(LogModule.Launcher, "外部加载器安装失败: " + e.getMessage());
+            context.logger.error(LogModule.Launcher, "三大加载器安装失败: " + e.getMessage());
             return EXIT_INSTALL_FAILED;
         } catch (LaunchStage.LaunchException e) {
             StateReporter.state("ABORT", safe(e.getMessage()));

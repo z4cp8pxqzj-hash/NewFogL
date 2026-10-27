@@ -21,12 +21,12 @@ import java.util.regex.Pattern;
  *   · 读取 instance.json 里的内存与 Java 路径
  *   · 生成 JVM 参数、启动脚本与 newfog-rules.json
  *   · 输出 [STATE] PLAN_READY
- *   · 按安装结果分流：外部加载器走合并后的命令行，否则走 NewFog 沙盒
+ *   · 按安装结果分流：三大加载器走合并后的命令行，否则走 NewFog 沙盒
  *   · 拉起游戏并等待退出
  *
  * 不负责：
  *   · 部署（阶段 8）
- *   · 外部加载器安装（阶段 8.5）
+ *   · 三大加载器安装（阶段 8.5）
  *   · 退出码映射（由管线负责）
  */
 public final class LaunchStage {
@@ -114,7 +114,7 @@ public final class LaunchStage {
     }
 
     /**
-     * 外部加载器启动路径
+     * 三大加载器启动路径
      *
      * @param context     上下文
      * @param javaPath    游戏 Java

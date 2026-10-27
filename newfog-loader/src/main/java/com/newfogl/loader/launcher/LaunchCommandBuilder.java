@@ -33,7 +33,7 @@ import java.util.regex.Pattern;
  *   · VersionJsonMerger.Result - 合并后的版本描述
  *
  * 被依赖：
- *   · LaunchStage - 外部加载器启动路径
+ *   · LaunchStage - 三大加载器启动路径
  */
 public final class LaunchCommandBuilder {
 

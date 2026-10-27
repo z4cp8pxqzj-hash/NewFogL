@@ -26,7 +26,7 @@ import java.util.stream.Stream;
  * 职责：
  *   · 用 ProcessBuilder 拉起游戏进程并转发输出
  *   · 沙盒路径：主类 GameBootstrap，先建立模组沙盒再进入原版主类
- *   · 外部加载器路径：使用合并后的 mainClass 与 classpath
+ *   · 三大加载器路径：使用合并后的 mainClass 与 classpath
  *   · 解压 natives、等待退出
  *
  * 不负责：
@@ -203,7 +203,7 @@ public class GameProcessLauncher {
     }
 
     /**
-     * 外部加载器模式：使用合并后的命令行拉起游戏
+     * 三大加载器模式：使用合并后的命令行拉起游戏
      *
      * @param javaPath 游戏 Java
      * @param gameDir  游戏工作目录

@@ -67,9 +67,9 @@ newfog-loader\
 │   │   │   │   ├── PreflightStage.java       阶段 3
 │   │   │   │   ├── ResolveStage.java         阶段 4-5
 │   │   │   │   ├── DeployStage.java          阶段 6-8
-│   │   │   │   ├── InstallStage.java         阶段 8.5 外部加载器静默安装
+│   │   │   │   ├── InstallStage.java         阶段 8.5 三大加载器静默安装
 │   │   │   │   ├── LaunchStage.java          阶段 9-10
-│   │   │   │   ├── LaunchCommandBuilder.java 外部加载器启动命令构建
+│   │   │   │   ├── LaunchCommandBuilder.java 三大加载器启动命令构建
 │   │   │   │   ├── VersionJsonMerger.java    原版与加载器版本 json 合并
 │   │   │   │   ├── NativeExtractor.java      natives 解压
 │   │   │   │   ├── LaunchPlanWriter.java     生成 newfog-rules.json
