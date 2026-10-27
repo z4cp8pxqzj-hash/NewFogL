@@ -20,8 +20,6 @@ import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 
 /**
  * SilentLoaderInstaller - 三大加载器静默安装
@@ -29,13 +27,13 @@ import java.util.zip.ZipInputStream;
  * 文档依据：03 号文档第十一部分（安装器）、12.3 节（启动路径接管）
  *
  * 职责：
- *   · 在启动器临时目录里解压离线包或静默执行官方安装器
+ *   · 在临时目录里静默执行官方安装器
  *   · 校验临时目录里确实生成了版本 json
  *   · 把版本目录整体搬进 versions，把 libraries 按缺失补全
  *   · 成功后删除临时目录，失败时保留以便排查
  *
  * 不负责：
- *   · 下载离线包与安装器（由启动器按 InstallerCatalog 准备）
+ *   · 下载与释放安装器（由启动器按 InstallerCatalog 准备）
  *   · 版本 json 合并与启动命令构建（由 VersionJsonMerger / LaunchCommandBuilder 负责）
  *
  * 依赖：
@@ -66,20 +64,22 @@ public final class SilentLoaderInstaller {
      * 静默安装指定加载器
      *
      * @param kind         加载器类型
-     * @param javaPath     执行安装器的完整 JDK（离线包安装时可为 null）
+     * @param javaPath     执行安装器的 Java 21，不能为 null
      * @param mcDir        .minecraft 根目录
      * @param installerDir 安装器所在目录
-     * @param offlinePack  离线包路径，可为 null
      * @return 安装结果
      */
     public InstallResult install(LoaderKind kind,
                                  Path javaPath,
                                  Path mcDir,
-                                 Path installerDir,
-                                 Path offlinePack) {
+                                 Path installerDir) {
         InstallerCatalog.Spec spec = InstallerCatalog.spec(kind);
         if (spec == null) {
             return InstallResult.failed("不支持的加载器类型: " + kind);
+        }
+
+        if (javaPath == null || !Files.isRegularFile(javaPath)) {
+            return InstallResult.failed("未找到可用于运行安装器的 Java 21");
         }
 
         Path marker = mcDir.resolve("NewFogL")
@@ -104,19 +104,11 @@ public final class SilentLoaderInstaller {
         try {
             Files.createDirectories(tempDir);
 
-            boolean useOffline = offlinePack != null && Files.exists(offlinePack);
-            if (useOffline) {
-                source = "offline:" + offlinePack.getFileName();
-                logger.info(LogModule.Launcher,
-                        "使用离线包静默安装 " + spec.kind.getLabel() + ": " + offlinePack);
-                extractZip(offlinePack, tempDir);
-            } else {
-                source = "installer";
-                String error = runInstaller(spec, javaPath, installerDir, mcDir, tempDir);
-                if (error != null) {
-                    logger.error(LogModule.Launcher, error);
-                    return InstallResult.failed(error + "\n临时目录保留: " + tempDir);
-                }
+            source = "installer";
+            String error = runInstaller(spec, javaPath, installerDir, mcDir, tempDir);
+            if (error != null) {
+                logger.error(LogModule.Launcher, error);
+                return InstallResult.failed(error + "\n临时目录保留: " + tempDir);
             }
 
             Path tempJson = findVersionJson(tempDir, spec);
@@ -184,7 +176,7 @@ public final class SilentLoaderInstaller {
         Path installer = installerDir.resolve(spec.fileName);
         if (!Files.exists(installer)) {
             return "找不到 " + spec.kind.getLabel() + " 安装器: " + installer
-                    + "\n请准备离线包，或把安装器放到该目录：\n" + spec.url;
+                    + "\n请把安装器放到该目录：\n" + spec.url;
         }
 
         String sha1 = sha1(installer);
@@ -342,7 +334,7 @@ public final class SilentLoaderInstaller {
      * 把临时 libraries 补进真实 libraries
      *
      * 只补缺失或大小不同的文件，已有且大小一致的直接跳过。
-     * 离线包里的库有上万个文件，全量复制太慢，这一步能省掉绝大部分。
+     * 安装产物里的库有上万个文件，全量复制太慢，这一步能省掉绝大部分。
      *
      * @param tempDir 临时目录
      * @param mcDir   真实 .minecraft 根
@@ -459,7 +451,7 @@ public final class SilentLoaderInstaller {
      *
      * @param marker    标记文件
      * @param versionId 版本目录名
-     * @param source    安装来源（offline 或 installer）
+     * @param source    安装来源
      * @throws IOException 写入失败
      */
     private void writeMarker(Path marker, String versionId, String source) throws IOException {
@@ -469,35 +461,6 @@ public final class SilentLoaderInstaller {
                         + "source=" + source + System.lineSeparator()
                         + "installedAt=" + LocalDateTime.now() + System.lineSeparator(),
                 StandardCharsets.UTF_8);
-    }
-
-    /**
-     * 解压离线包
-     *
-     * 逐项校验落点是否仍在临时目录内，防止压缩包里塞 ..\..\ 之类的路径穿越。
-     *
-     * @param zip     离线包
-     * @param tempDir 目标目录
-     * @throws IOException 解压失败或路径非法
-     */
-    private void extractZip(Path zip, Path tempDir) throws IOException {
-        Path root = tempDir.toAbsolutePath().normalize();
-        try (ZipInputStream in = new ZipInputStream(
-                Files.newInputStream(zip), StandardCharsets.UTF_8)) {
-            ZipEntry entry;
-            while ((entry = in.getNextEntry()) != null) {
-                Path target = root.resolve(entry.getName()).normalize();
-                if (!target.startsWith(root)) {
-                    throw new IOException("离线包内含非法路径: " + entry.getName());
-                }
-                if (entry.isDirectory()) {
-                    Files.createDirectories(target);
-                    continue;
-                }
-                Files.createDirectories(target.getParent());
-                Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
-            }
-        }
     }
 
     /**

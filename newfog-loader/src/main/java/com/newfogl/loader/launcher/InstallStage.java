@@ -17,7 +17,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * InstallStage - 外部加载器静默安装阶段
+ * InstallStage - 三大加载器静默安装阶段
  *
  * 文档依据：03 号文档第十一部分（安装器）、02 号接口文档 3 节（退出码）
  *
@@ -33,22 +33,17 @@ import java.util.regex.Pattern;
  *
  * 依赖：
  *   · SilentLoaderInstaller - 临时目录安装与合并
- *   · InstallerCatalog       - 离线包与安装器目录约定
+ *   · InstallerCatalog       - 安装器版本与目录约定
  *
  * 被依赖：
  *   · LoaderPipeline - 部署之后、拉起游戏之前调用
  *
  * 目录约定：
- *   · 离线包   {mcDir}\NewFogL\offline\<loader>-1.20.1-offline.zip
- *   · 安装器   {mcDir}\NewFogL\installers\<文件名>
+ *   · 安装器   {mcDir}\NewFogL\installers\<文件名>（由启动器从 exe 释放）
  *   · 安装用 Java 优先 {mcDir}\runtime\jre-21\bin\java.exe
  */
 public final class InstallStage {
 
-    /** 原版版本号 */
-    private static final String MC_VERSION = "1.20.1";
-    /** 离线包目录名 */
-    private static final String OFFLINE_DIR = "offline";
     /** 安装器目录名 */
     private static final String INSTALLER_DIR = "installers";
 
@@ -59,7 +54,7 @@ public final class InstallStage {
      * 安装结果
      */
     public static final class Result {
-        /** 是否安装了外部加载器 */
+        /** 是否安装了三大加载器 */
         public final boolean installed;
         /** 版本目录名，未安装时为 null */
         public final String versionId;
@@ -75,7 +70,7 @@ public final class InstallStage {
         /**
          * 构造放行结果
          *
-         * @return 未安装外部加载器的结果
+         * @return 未安装三大加载器的结果
          */
         public static Result skipped() {
             return new Result(false, null, null);
@@ -111,22 +106,18 @@ public final class InstallStage {
         String loaderName = readConfig(context, "loader", "");
         LoaderKind kind = LoaderKind.fromString(loaderName);
 
-        // 空值、newfog、vanilla 都表示走 NewFog 自有沙盒，不装外部加载器
+        // 空值、newfog、vanilla 都表示走 NewFog 自有沙盒，不装三大加载器
         if (kind == null) {
             context.logger.info(LogModule.Launcher,
                     "实例加载器: " + (loaderName.isEmpty() ? "newfog（默认）" : loaderName)
-                            + "，跳过外部加载器安装");
+                            + "，跳过三大加载器安装");
             return Result.skipped();
         }
 
         Path mcDir = context.paths.mcDir;
         Path installerDir = mcDir.resolve("NewFogL").resolve(INSTALLER_DIR);
-        Path offlinePack = mcDir.resolve("NewFogL").resolve(OFFLINE_DIR)
-                .resolve(kind.getKey() + "-" + MC_VERSION + "-offline.zip");
 
-        context.logger.info(LogModule.Launcher,
-                "实例加载器: " + kind.getLabel()
-                        + "，离线包: " + (Files.exists(offlinePack) ? offlinePack : "无"));
+        context.logger.info(LogModule.Launcher, "实例加载器: " + kind.getLabel());
 
         String loaderVersion = readConfig(context, "loaderVersion", "");
         InstallerCatalog.Spec spec = InstallerCatalog.spec(kind);
@@ -142,10 +133,9 @@ public final class InstallStage {
                 kind,
                 resolveInstallJava(context, mcDir),
                 mcDir,
-                installerDir,
-                offlinePack);
+                installerDir);
 
-         if (!result.success) {
+        if (!result.success) {
             throw new InstallException(result.message);
         }
 
