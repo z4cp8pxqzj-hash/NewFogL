@@ -228,7 +228,12 @@ function New-RuntimeZip {
         $archive.Dispose()
     }
 
-    if ($names -notcontains "bin/java.exe") {
+    # PowerShell 5.1 的 .NET Framework 会把路径分隔符写成反斜杠，
+    # PowerShell 7 写成正斜杠，两种都要认，否则 jre-17 生成后就会误判并中止
+    $hasLauncher = @($names | Where-Object {
+        $_ -eq "bin/java.exe" -or $_ -eq "bin\java.exe"
+    }).Count -gt 0
+    if (-not $hasLauncher) {
         throw "压缩包结构不正确，缺少 bin/java.exe：$ZipPath"
     }
 
