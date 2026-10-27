@@ -861,6 +861,13 @@ ProcessLauncher.cpp 关键实现：
 	//    "NoClassDefFoundError"  → "缺少依赖库"
 	//    "MixinApplyError"       → "模组 Mixin 冲突"
 	//    "依赖缺失"              → "缺少依赖"
+	//
+	// NoClassDefFoundError 按类名前缀细分（先于上面的关键词表判断）：
+	//    缺失类以 java/ javax/ jdk/ sun/ com/sun/ 开头
+	//    → "内置运行环境缺少模块"
+	//    因为这是精简 JRE 缺 java.desktop / java.compiler 之类的典型症状，
+	//    报成"缺少依赖库"会把用户引向排查 mod
+	//
 	// 无法识别时返回兜底文案（不返回空串）
 	static std::string analyze(const std::string& logFilePath);
 
@@ -1445,18 +1452,31 @@ ProcessLauncher.cpp 关键实现：
 13.4  阶段3：Java 运行时校验
 --------------------------------------------------------------------------------
 
-	1. 加载器 Java 固定取 java.jre21Path；为空时用 runtime\jre-21\bin\java.exe
-	2. 游戏 Java 按顺序回退：java.gameJavaPath → java.jre17Path
-	   → runtime\jre-17\bin\java.exe
-	3. 首次启动把实际使用的 jre17Path / jre21Path 写回配置（Config::updateGlobal），
-	   之后用户可直接改配置换成完整 JDK，不用改代码
-	4. 两个路径分别通过启动参数与 --game-java 传给加载器，加载器不自行猜测
+	参照 PCL 的三层兜底，选择交由 java/JavaResolver，发现与校验交由
+	java/JavaScanner：
+
+	1. NewFog 加载器 Java：java.jre21Path（用户配置）→ runtime\jre-21\bin\java.exe
+	   （内置）→ 扫描本机已装 Java，取主版本 ≥ 21 且差距最小者
+	2. 游戏 Java：java.gameJavaPath → java.jre17Path → runtime\jre-17\bin\java.exe
+	   → 扫描本机，要求主版本 ≥ 17
+	3. 只接受 64 位、未残留 lib/ext、版本号在 5~99 之间的 Java；
+	   校验方式为 "<java.exe> -XshowSettings:properties -version"
+	4. 三层都失败时不拉起加载器，直接走环境缺失提示，避免用户看到一堆
+	   UnsupportedClassVersionError 之类的栈
+	5. 两个路径分别通过启动参数与 --game-java 传给加载器，加载器不自行猜测
+
+	内置 JRE 的校验（core/RuntimeDeployer）：
+
+		· 跑 "<java.exe> --list-modules"，逐项核对必需模块清单
+		  （清单必须与 tools\prepare-runtime.ps1 的 $kModules 一致，共 24 项）
+		· 目录存在但缺模块时视为不可用，直接重新释放，不只看 java -version
 
 	说明：
 
-		· 内置的是精简 JRE，只保证启动器与加载器自身可运行；
+		· 内置的是精简 JRE，只保证启动器、NewFog 加载器与三大加载器
+		  （Forge / NeoForge / Fabric）的安装流程可运行；
 		  游戏侧出现缺模块时走 13.5 节第 5 步的环境缺失处理
-		· 启动日志会打印"加载器 Java"与"游戏 Java"两行，便于排查
+		· 启动日志会打印"NewFog 加载器 Java"与"游戏 Java"两行，便于排查
 
 
 --------------------------------------------------------------------------------
@@ -1467,11 +1487,11 @@ ProcessLauncher.cpp 关键实现：
 
 	1. 校验实例（InstanceManager::exists / load）
 	2. 同步目录（JunctionSync::syncAll）
-	3. 解析路径（PathResolver）：
-		· jre21Path   = java.jre21Path 或 runtime\jre-21\bin\java.exe
-		· jre17Path   = java.jre17Path 或 runtime\jre-17\bin\java.exe
-		· gameJava    = java.gameJavaPath 或 jre17Path
-		· loaderJar   = NewFogL\core\newfog-loader.jar
+	3. 解析路径（PathResolver + JavaResolver 三层兜底，见 13.4）：
+		· newfogLoaderJava = java.jre21Path → runtime\jre-21\bin\java.exe → 本机扫描
+		· gameJava         = java.gameJavaPath → java.jre17Path
+		                     → runtime\jre-17\bin\java.exe → 本机扫描
+		· newfogLoaderJar  = NewFogL\core\newfog-loader.jar
 		· modsDir     = NewFogL\mods\{实例名}\mods
 		· cacheDir    = NewFogL\cache\{实例名}
 		· versionsDir = versions\{实例名}
@@ -1480,11 +1500,11 @@ ProcessLauncher.cpp 关键实现：
 	4. 拉起加载器（ProcessLauncher::launchLoader）：
 
 		ProcessResult result = ProcessLauncher::launchLoader(
-			jre21Path, loaderJar, instanceName,
+			newfogLoaderJava.exePath, newfogLoaderJar, instanceName,
 			modsDir, cacheDir, versionsDir, configPath, logFilePath,
 			[&](const std::string& line) { /* 逐行回调 */ },
 			playerName, playerUuid, true, allocMB, jvmArgs, gameArgs,
-			gameJava);
+			gameJava.exePath);
 
 		· 命令行按 02 号接口文档 2.1 节拼接（--instance / --mods-dir
 		  / --cache-dir / --versions-dir / --config / --log-file
@@ -1586,10 +1606,14 @@ ProcessLauncher.cpp 关键实现：
 	  首次启动由 RuntimeDeployer::ensureLoaderDeployed 释放到
 	  <exe>\NewFogL\core\newfog-loader.jar；与内嵌版本做 SHA-1 比对，内容一致不覆盖
 	· 已实现：自带环境维护
-		- 校验（RuntimeDeployer::verify）：JRE 检查 bin\java.exe、
-		  bin\server\jvm.dll、lib\modules，并实际执行 java -version；
+		- 校验（RuntimeDeployer::verify）：JRE 检查 bin\java.exe，
+		  并实际执行 java --list-modules 核对 24 项必需模块；
 		  加载器 jar 做 SHA-1 比对
-		- 补全（RuntimeDeployer::repairAll）：只重建不通过的项，补全后复检
+		- 补全（RuntimeDeployer::repairAll）：只重建不通过的项，补全后复检；
+		  目录存在但缺模块时同样重建
+		- 补全失败不再直接退出（main.cpp）：先排除 NewFog 加载器 jar 缺失，
+		  再用 JavaResolver 跳过内置层扫本机 Java，找到后写回
+		  java.jre21Path / java.jre17Path 并提示；本机也没有可用 Java 才退出
 		- 全局设置新增「自带运行环境」卡片：开关「启动时自动校验并补全」、
 		  按钮「立即校验并补全」
 		- 配置字段 runtime.autoRepairOnStartup 控制启动时是否自动补全；
@@ -1732,7 +1756,7 @@ ProcessLauncher.cpp 关键实现：
 	最终 exe 约 72 MB
 
 	不内嵌的内容：
-		· Forge / NeoForge / Fabric 安装器：作为独立离线文件分发（见 03 号文档第十一部分）
+		· Forge / NeoForge / Fabric 安装器：内嵌进 exe，首次启动释放到 NewFogL\installers（见 03 号文档第十一部分）
 		· Minecraft 1.20.1 核心与 assets：从官方源下载
 		· fabric-api 等模组：当前未内嵌
 

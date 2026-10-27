@@ -138,7 +138,7 @@ New Fog 加载器 ↔ NewFogL 启动器 通讯接口文档
 5		内部错误（未捕获异常）			弹窗提示 + 日志路径
 6		参数错误（缺少必填参数）		弹窗提示，中止
 7		游戏进程拉起失败				弹窗提示，中止
-8		外部加载器安装失败				弹窗提示安装原因，中止
+8		三大加载器安装失败				弹窗提示安装原因，中止
 
 说明：
 	- 退出码由加载器 main 方法通过 System.exit() 返回
@@ -151,7 +151,7 @@ New Fog 加载器 ↔ NewFogL 启动器 通讯接口文档
 		  （java.exe 路径无效、JVM 参数非法、游戏 jar 损坏等）
 	- 加载器第 14.3 节、启动器第 8.1 节均使用 7 = GAME_LAUNCH_FAILED
 	- 退出码 8 只在实例选择了 watch forge / neoforge / fabric 时出现，表示
-	  静默安装失败（离线包损坏、安装器缺失、SHA-1 不符、安装器退出码非 0 等）。
+	  静默安装失败（安装器缺失、SHA-1 不符、安装器退出码非 0 等）。
 	  具体原因在加载器日志与 ABORT 状态行里，启动器直接展示即可。
 
 
@@ -244,8 +244,8 @@ RESOLVE_START		—				开始依赖解析
 RESOLVE_DONE		PASS / FAIL		解析结果
 DEPLOY_START		—				开始部署
 DEPLOY_DONE			<数量>			部署完成，输出文件数
-INSTALL_START		—				开始安装外部加载器
-INSTALL_DONE		<版本目录> / SKIP	安装完成输出版本目录名，未选外部加载器输出 SKIP
+INSTALL_START		—				开始安装三大加载器
+INSTALL_DONE		<版本目录> / SKIP	安装完成输出版本目录名，未选三大加载器输出 SKIP
 SANDBOX_START		—				开始沙盒规划
 SANDBOX_DONE		PASS / FAIL		沙盒结果
 PLAN_READY			<脚本路径>		启动计划已生成
@@ -272,7 +272,7 @@ ABORT				<原因>			中止
 
 
 	说明（当前实现情况）：[STATE] 行已由 StateReporter 统一输出；
-	INSTALL_START / INSTALL_DONE 仅在实例选择了外部加载器时产生实际安装动作，
+	INSTALL_START / INSTALL_DONE 仅在实例选择了三大加载器时产生实际安装动作，
 	未选择时 INSTALL_DONE 输出 SKIP。
 
 
