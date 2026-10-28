@@ -132,7 +132,7 @@ MainWindow::MainWindow(QWidget *parent) : FramelessWindow(parent) {
     }
 
     // 背景相关设置统一由 reloadBackgroundSettings 读取，避免两处各读一半
-    reloadBackgroundSettings();
+    // 首次加载推迟到 showEvent：解码加两次平滑缩放会拖慢首帧
     updateWindowControls();
 
     // 启动时 main.cpp 已经问过一次；若此刻仍处于低内存，
@@ -148,6 +148,18 @@ MainWindow::MainWindow(QWidget *parent) : FramelessWindow(parent) {
     memoryTimer_->setTimerType(Qt::VeryCoarseTimer);
     connect(memoryTimer_, &QTimer::timeout, this, [this]() { checkMemoryRealtime(); });
     memoryTimer_->start(30000);
+}
+
+void MainWindow::showEvent(QShowEvent *event) {
+    FramelessWindow::showEvent(event);
+
+    // 背景图解码加两次平滑缩放，放在构造函数里会拖慢首帧；
+    // 等窗口已经出现再做，用户至少先看到界面
+    if (!backgroundLoaded_) {
+        backgroundLoaded_ = true;
+        reloadBackgroundSettings();
+        update();
+    }
 }
 
 void MainWindow::paintEvent(QPaintEvent *event) {

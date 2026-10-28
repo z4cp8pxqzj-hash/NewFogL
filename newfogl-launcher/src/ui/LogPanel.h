@@ -6,6 +6,8 @@
 #include <QLabel>
 
 class QProgressBar;
+class QTimer;
+class QGraphicsOpacityEffect;
 
 /**
  * LogPanel.h - 右侧日志输出面板
@@ -71,11 +73,15 @@ private:
     void setupStyle();
 
     /**
-     * 随机取一条启动提示
+     * 显示一条随机启动提示
      *
-     * @return 提示文本
+     * 说明：
+     *   · 加载期间由定时器反复调用，每次都换一条，尽量不与上一条重复
+     *   · 淡入只作用于提示文字，不影响进度条与阶段文字
+     *
+     * @param animate 是否播放淡入动画
      */
-    static QString randomTip();
+    void showRandomTip(bool animate);
 
     /**
      * 滚动到日志底部
@@ -102,4 +108,8 @@ private:
     QLabel       *launchPercent_; // 百分比
     QLabel       *launchTip_;     // 随机提示
     QProgressBar *launchBar_;     // 进度条
+
+    QTimer *tipTimer_ = nullptr;                  // 提示轮换定时器
+    QGraphicsOpacityEffect *tipEffect_ = nullptr; // 提示文字淡入效果
+    int lastTipIndex_ = -1;                       // 上一条提示下标，用于避免连续重复
 };

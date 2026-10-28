@@ -166,6 +166,16 @@ private:
      */
     void checkMemoryRealtime();
 
+    /**
+     * 首次显示后再加载背景图
+     *
+     * 说明：
+     *   · 背景图解码与两次平滑缩放会拖慢首帧，推到窗口显示之后执行
+     *
+     * @param event 显示事件
+     */
+    void showEvent(QShowEvent *event) override;
+
     QWidget *mainContainer_;   // 承载标题栏与内容区的圆角容器
     QWidget *titleBar_;        // 渐变标题栏
     QWidget *contentArea_;     // 侧边栏 + 右侧页面栈
@@ -198,6 +208,7 @@ private:
     int     backgroundBlur_    = 0;   // 背景模糊强度（0~20）
     bool    backgroundOverlay_ = false; // 是否叠加彩色背景
     QString backgroundFitMode_;       // 背景适应方式
+    bool    backgroundLoaded_ = false;    // 背景是否已加载，避免每次显示都重读
 
     QWidget *veil_ = nullptr;         // 当前正在播放的切页幕布，避免连续点击叠多层
 

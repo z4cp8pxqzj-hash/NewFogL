@@ -2,7 +2,16 @@
 #include <QtPlugin>
 #include <QDir>
 #include <QFileInfo>
-#include <QMessageBox>
+#include <QWidget>
+#include <QLabel>
+#include <QVBoxLayout>
+#include <QProgressBar>
+#include <QPropertyAnimation>
+#include <QEasingCurve>
+#include <QScreen>
+#include <QThread>
+#include <QEventLoop>
+#include <atomic>
 #include <windows.h>
 
 #include "core/Config.h"
@@ -14,6 +23,7 @@
 #include "ui/MainWindow.h"
 #include "ui/MemoryGuard.h"
 #include "ui/NFDialog.h"
+#include "ui/NFTheme.h"
 
 // 静态 Qt 下插件不会自动注册，必须显式导入：
 // 平台插件决定窗口能不能起来，样式插件决定 Widgets 用不用原生 Windows 外观
@@ -46,35 +56,41 @@ Q_IMPORT_PLUGIN(QModernWindowsStylePlugin)
  * @since 1.0.0
  */
 int main(int argc, char *argv[]) {
-    QApplication app(argc, argv);
-
-    // 设置全局字体抗锯齿
-    QFont font = app.font();
-    font.setFamily("Microsoft YaHei");
-    app.setFont(font);
-
     // ===== 单实例检测 =====
+    // 必须放在 QApplication 之前：静态 Qt 构造要加载平台插件，耗时几百毫秒，
+    // 锁放在它后面的话，用户在这段时间再点一次 exe，第二个进程会先把 Qt
+    // 初始化完才退出，表现为"点了没反应、图标闪两下"。
     // 用命名互斥体判断，而不是查窗口：进程刚启动时窗口还没创建，查窗口会漏判。
     // Local\ 前缀把范围限制在当前登录会话，不同 Windows 用户可以各开一个互不干扰。
     // 互斥体句柄随进程结束由系统自动释放，异常退出也不会残留。
     HANDLE singleInstance = CreateMutexW(nullptr, TRUE,
         L"Local\\NewFogL-Launcher-SingleInstance");
     if (singleInstance != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
-        // 已有实例在运行：先把它的窗口提到前台，再提示并退出
-        HWND existing = FindWindowW(nullptr, L"NewFogL");
-        if (existing != nullptr) {
-            if (IsIconic(existing)) {
-                ShowWindow(existing, SW_RESTORE);
+        // 第一个实例可能还在初始化、窗口尚未创建，所以短时间循环找几次；
+        // 找到就提到前台，找不到就安静退出
+        for (int i = 0; i < 10; ++i) {
+            HWND existing = FindWindowW(nullptr, L"NewFogL");
+            if (existing != nullptr) {
+                if (IsIconic(existing)) {
+                    ShowWindow(existing, SW_RESTORE);
+                }
+                SetForegroundWindow(existing);
+                break;
             }
-            SetForegroundWindow(existing);
+            Sleep(100);
         }
 
-        QMessageBox::information(nullptr, "NewFogL",
-            "NewFogL 已经在运行中，不能重复启动。\n"
-            "请切换到已打开的启动器窗口。");
+        // 不弹提示框：弹框本身还要初始化 Qt，反而让用户觉得更卡
         CloseHandle(singleInstance);
         return 0;
     }
+
+    QApplication app(argc, argv);
+
+    // 设置全局字体抗锯齿
+    QFont font = app.font();
+    font.setFamily("Microsoft YaHei");
+    app.setFont(font);
 
     // 配置路径基于 exe 所在目录拼成绝对路径，与启动时的当前工作目录无关
     const std::string configPath = NewFogL::PathResolver::getConfigPath();
@@ -108,7 +124,126 @@ int main(int argc, char *argv[]) {
     {
         if (cfg.runtime.autoRepairOnStartup) {
             std::string envError;
-            if (!NewFogL::RuntimeDeployer::repairAll(envError)) {
+            bool repairOk = true;
+
+            // 首次启动要解压两个 JRE；同步跑在窗口创建之前时整屏空白，
+            // 用户会误以为没启动成功并反复双击。这里先摆一个极轻的占位窗，
+            // 补全丢到后台线程，主线程持续跑消息循环，窗口不会假死。
+            //
+            // 占位窗不用系统标题栏：无边框加自绘圆角卡片，跟主界面同一套暖色，
+            // 否则加载时突然蹦出一个灰白系统窗，观感和界面完全脱节。
+            QWidget splash;
+            splash.setWindowTitle("NewFogL");
+            splash.setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
+            splash.setAttribute(Qt::WA_TranslucentBackground, true);
+            splash.setFixedSize(420, 148);
+            splash.setStyleSheet(NFTheme::styleSheet(R"(
+                QWidget#prepareCard {
+                    background-color: @bgPanel;
+                    border: 1px solid @borderSoft;
+                    border-radius: 12px;
+                }
+                QLabel#prepareTitle {
+                    color: @textPrimary;
+                    font-size: 15px;
+                    font-weight: bold;
+                }
+                QLabel#prepareHint {
+                    color: @textSecondary;
+                    font-size: 12px;
+                }
+                QProgressBar#prepareBar {
+                    background-color: @bgInput;
+                    border: none;
+                    border-radius: 3px;
+                }
+                QProgressBar#prepareBar::chunk {
+                    background-color: @accent;
+                    border-radius: 3px;
+                }
+            )"));
+
+            auto *prepareCard = new QWidget(&splash);
+            prepareCard->setObjectName("prepareCard");
+            prepareCard->setAttribute(Qt::WA_StyledBackground, true);
+
+            auto *cardLayout = new QVBoxLayout(prepareCard);
+            cardLayout->setContentsMargins(26, 24, 26, 24);
+            cardLayout->setSpacing(8);
+
+            auto *prepareTitle = new QLabel("正在准备运行环境", prepareCard);
+            prepareTitle->setObjectName("prepareTitle");
+            auto *prepareHint = new QLabel("首次启动需要解压内置运行环境，请稍候…",
+                                           prepareCard);
+            prepareHint->setObjectName("prepareHint");
+
+            auto *prepareBar = new QProgressBar(prepareCard);
+            prepareBar->setObjectName("prepareBar");
+            prepareBar->setRange(0, 100);
+            prepareBar->setValue(0);
+            prepareBar->setTextVisible(false);
+            prepareBar->setFixedHeight(6);
+
+            cardLayout->addWidget(prepareTitle);
+            cardLayout->addWidget(prepareHint);
+            cardLayout->addSpacing(4);
+            cardLayout->addWidget(prepareBar);
+
+            auto *splashLayout = new QVBoxLayout(&splash);
+            splashLayout->setContentsMargins(0, 0, 0, 0);
+            splashLayout->addWidget(prepareCard);
+
+            // 居中到屏幕，避免无边框窗默认落到左上角
+            splash.move(QApplication::primaryScreen()->availableGeometry().center()
+                        - splash.rect().center());
+            splash.show();
+            app.processEvents();
+
+            // 补全回调在后台线程触发，界面更新必须投递回主线程，
+            // 直接跨线程碰控件会崩；主循环的 processEvents 负责执行投递
+            auto onProgress = [&splash, prepareBar, prepareHint](
+                                  int percent, const std::string& stage) {
+                const QString text = QString::fromStdString(stage);
+                QMetaObject::invokeMethod(&splash,
+                    [prepareBar, prepareHint, percent, text]() {
+                        prepareHint->setText(text);
+
+                        // 补齐是按阶段跳的，直接赋值会让进度条一下弹到目标位置；
+                        // 用属性动画把 value 推过去，视觉上连续一些。
+                        // 先把可能还在跑的上一条动画停掉，否则两条动画会抢同一个属性
+                        const auto running =
+                            prepareBar->findChildren<QPropertyAnimation *>();
+                        for (QPropertyAnimation *old : running) {
+                            old->stop();
+                        }
+
+                        auto *anim = new QPropertyAnimation(
+                            prepareBar, "value", prepareBar);
+                        anim->setDuration(400);
+                        anim->setStartValue(prepareBar->value());
+                        anim->setEndValue(percent);
+                        anim->setEasingCurve(QEasingCurve::OutCubic);
+                        anim->start(QAbstractAnimation::DeleteWhenStopped);
+                    }, Qt::QueuedConnection);
+            };
+
+            std::atomic<bool> repairDone{false};
+            QThread *repairThread = QThread::create(
+                [&repairOk, &envError, &repairDone, &onProgress]() {
+                    repairOk = NewFogL::RuntimeDeployer::repairAll(
+                        envError, onProgress);
+                    repairDone.store(true);
+                });
+            repairThread->start();
+            while (!repairDone.load()) {
+                app.processEvents(QEventLoop::AllEvents, 50);
+                QThread::msleep(10);
+            }
+            repairThread->wait();
+            delete repairThread;
+            splash.close();
+
+            if (!repairOk) {
                 NewFogL::Logger::instance().warn("Runtime",
                     "自带环境补全失败: " + envError);
 
