@@ -36,7 +36,7 @@ constexpr const char* kLogModule = "Runtime";
 /**
  * 运行环境必需模块清单
  *
- * 必须与 tools/prepare-runtime.ps1 的 $kModules 完全一致：
+ * 是校验下限，不是镜像清单副本（镜像含除开发工具外的全部模块）：
  *   · java.compiler   - Mixin 0.8.7 注册注入点要用 javax.annotation.processing
  *   · java.desktop    - 三大加载器（Forge / NeoForge / Fabric）安装器要用 AWT
  *   · jdk.crypto.*    - HTTPS 下载与 TLS 握手
@@ -418,20 +418,103 @@ bool RuntimeDeployer::ensureLoaderDeployed(std::string& error) {
     return true;
 }
 
-bool RuntimeDeployer::repairAll(std::string& error) {
+bool RuntimeDeployer::ensureBundledMods(const std::string& loader,
+                                        const std::string& modsDir,
+                                        std::string& error) {
+    // 只有 Fabric 需要内嵌依赖：Forge / NeoForge 的依赖由安装器脚本处理
+    if (loader != "fabric") {
+        return true;
+    }
+
+    const QDir bundled(":/mods");
+    if (!bundled.exists()) {
+        return true;
+    }
+
+    const QStringList files =
+        bundled.entryList(QStringList() << "*.jar", QDir::Files);
+    if (files.isEmpty()) {
+        return true;
+    }
+
+    const QString targetDir = QString::fromStdString(modsDir);
+    if (!QDir().mkpath(targetDir)) {
+        error = "无法创建实例 mods 目录: " + targetDir.toStdString();
+        return false;
+    }
+
+    for (const QString& name : files) {
+        const QString resource = ":/mods/" + name;
+        const QString target = targetDir + "/" + name;
+
+        QFile embedded(resource);
+        if (!embedded.open(QIODevice::ReadOnly)) {
+            error = "无法读取内嵌模组: " + resource.toStdString();
+            return false;
+        }
+        const QByteArray bytes = embedded.readAll();
+        embedded.close();
+
+        // 内容一致就跳过，避免每次启动都重复拷贝
+        const std::string embeddedSha =
+            Sha1::ofBytes(bytes.constData(), static_cast<std::size_t>(bytes.size()));
+        if (!embeddedSha.empty() && QFileInfo::exists(target)) {
+            if (embeddedSha == Sha1::ofFile(target.toStdString())) {
+                continue;
+            }
+        }
+
+        // 资源文件带只读属性，目标已存在时先放开权限再覆盖
+        const QString tmp = target + ".tmp";
+        QFile::setPermissions(tmp, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        QFile::remove(tmp);
+        if (!QFile::copy(resource, tmp)) {
+            error = "无法写出内嵌模组临时文件: " + tmp.toStdString();
+            return false;
+        }
+
+        QFile::setPermissions(tmp, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        QFile::setPermissions(target, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        QFile::remove(target);
+        if (!QFile::rename(tmp, target)) {
+            error = "无法写入内嵌模组: " + target.toStdString();
+            QFile::remove(tmp);
+            return false;
+        }
+    }
+
+    Logger::instance().info(kLogModule,
+        "依赖模组已就绪: " + std::to_string(files.size()) + " 个（" + modsDir + "）");
+    return true;
+}
+
+bool RuntimeDeployer::repairAll(std::string& error,
+                                const ProgressCallback& onProgress) {
+    // 回调可能为空，统一在这里挡住，后面各处只管上报
+    auto report = [&onProgress](int percent, const char* stage) {
+        if (onProgress) {
+            onProgress(percent, stage);
+        }
+    };
+
     const QString root = QString::fromStdString(PathResolver::getRuntimeDir());
     if (!QDir().mkpath(root)) {
         error = "无法创建 runtime 目录: " + root.toStdString();
         return false;
     }
 
+    report(0, "校验自带环境");
+
     const EnvironmentStatus before = verify();
     if (before.allOk()) {
         // 校验通过不代表内嵌包没换过：文件齐全但 zip 已更新时仍要重新释放，
         // 否则升级 exe 后会继续用缺模块的旧运行时。deployOne 内部比对指纹，
         // 一致时直接返回，开销只有一次 SHA-1 计算。
+        report(10, "比对运行环境指纹");
         if (!deployOne(root, "jre-17", false, error)) return false;
+        report(50, "比对运行环境指纹");
         if (!deployOne(root, "jre-21", false, error)) return false;
+        report(100, "准备完成");
         Logger::instance().info(kLogModule, "自带环境校验通过");
         return true;
     }
@@ -439,16 +522,24 @@ bool RuntimeDeployer::repairAll(std::string& error) {
     Logger::instance().warn(kLogModule,
         "自带环境不完整，开始补全:\n" + before.summary());
 
-    if (!before.jre17Ok && !deployOne(root, "jre-17", true, error)) return false;
-    if (!before.jre21Ok && !deployOne(root, "jre-21", true, error)) return false;
+    // 校验不通过时该强制重解压；校验通过时也走一次指纹比对，
+    // 否则"加载器 jar 缺失"触发本次补全时，新的 JRE 包会被漏掉，
+    // 要等下一次启动才升级
+    report(5, "释放运行环境 jre-17");
+    if (!deployOne(root, "jre-17", !before.jre17Ok, error)) return false;
+    report(50, "释放运行环境 jre-21");
+    if (!deployOne(root, "jre-21", !before.jre21Ok, error)) return false;
+    report(85, "释放 NewFog 加载器");
     if (!before.loaderOk && !ensureLoaderDeployed(error)) return false;
 
+    report(95, "复核自带环境");
     const EnvironmentStatus after = verify();
     if (!after.allOk()) {
         error = "自带环境补全后仍未通过校验：\n" + after.summary();
         return false;
     }
 
+    report(100, "准备完成");
     Logger::instance().info(kLogModule, "自带环境补全完成");
     return true;
 }

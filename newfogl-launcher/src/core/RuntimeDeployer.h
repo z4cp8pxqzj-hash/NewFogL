@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 
 /**
@@ -60,6 +61,18 @@ struct EnvironmentStatus {
 class RuntimeDeployer {
 public:
     /**
+     * 补全进度回调
+     *
+     * 说明：
+     *   · 解压由 tar.exe 一次完成，拿不到字节级进度，因此按阶段上报
+     *   · 回调可能在后台线程被调用，界面更新要自行投递回主线程
+     *
+     * @param percent 进度百分比，0~100
+     * @param stage   当前阶段文字
+     */
+    using ProgressCallback = std::function<void(int percent, const std::string& stage)>;
+
+    /**
      * 校验自带环境，不修改任何文件
      *
      * 校验内容：
@@ -88,16 +101,34 @@ public:
     static bool ensureLoaderDeployed(std::string& error);
 
     /**
+     * 把内嵌的依赖模组释放到实例 mods 目录
+     *
+     * @param loader  实例加载器，只有 fabric 需要内嵌依赖
+     * @param modsDir 实例 mods 目录
+     * @param error   失败原因
+     * @return 成功或无需释放返回 true
+     *
+     * 说明：
+     *   · 以文件名 + SHA-1 判断，内容一致就不重复拷贝
+     *   · 资源目录里新增 jar 后无需改代码，启动时逐个补齐
+     */
+    static bool ensureBundledMods(const std::string& loader,
+                                  const std::string& modsDir,
+                                  std::string& error);
+
+    /**
      * 校验并补全自带环境
      *
-     * @param error 失败原因
+     * @param error      失败原因
+     * @param onProgress 进度回调，可为空
      * @return 补全后校验通过返回 true
      *
      * 说明：
      *   · 只重建校验不通过的项，完整项不动
      *   · 补全后会再校验一次，避免"看似写入成功但实际不可用"
      */
-    static bool repairAll(std::string& error);
+    static bool repairAll(std::string& error,
+                          const ProgressCallback& onProgress = {});
 };
 
 }

@@ -21,6 +21,7 @@
 #include "guardian/CrashDetector.h"
 #include "guardian/CrashAnalyzer.h"
 #include "java/JavaResolver.h"
+#include "core/RuntimeDeployer.h"
 
 /**
  * LaunchFlow.cpp - 实例启动核心流程实现
@@ -384,6 +385,16 @@ namespace NewFogL {
         std::string versionsDir = PathResolver::getInstanceDir(instanceName);
         std::string configPath  = PathResolver::getInstanceConfigPath(instanceName);
         std::string logFilePath = PathResolver::getInstanceLogDir(instanceName) + "\\runtime.log";
+
+        // Fabric 的依赖模组（Fabric API 等）不在官方安装器里，
+        // 必须在统计数量之前补齐，否则 mod 会因为缺前置直接崩在启动阶段
+        if (cfg.loader == "fabric") {
+            std::string modsError;
+            if (!RuntimeDeployer::ensureBundledMods(cfg.loader, modsDir, modsError)) {
+                report("[错误] 释放依赖模组失败: " + modsError);
+                return 1;
+            }
+        }
 
         // 读取界面配置：内存、JVM 参数、游戏参数
         const int modCount = countModJars(modsDir);

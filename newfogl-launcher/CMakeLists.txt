@@ -183,6 +183,19 @@ else()
     message(STATUS "未找到加载器 jar，跳过内置（可用 textNewFogL-jar.bat 生成）")
 endif()
 
+# 内置依赖模组：Fabric API 等随 exe 发布，启动 Fabric 实例时释放到实例 mods 目录
+set(NF_MODS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources/mods")
+file(GLOB NF_BUNDLED_MODS CONFIGURE_DEPENDS "${NF_MODS_DIR}/*.jar")
+if(NF_BUNDLED_MODS)
+    qt_add_resources(NewFogL "nfmods"
+        PREFIX "/mods"
+        BASE "${NF_MODS_DIR}"
+        FILES ${NF_BUNDLED_MODS})
+    message(STATUS "内置依赖模组: ${NF_BUNDLED_MODS}")
+else()
+    message(STATUS "未找到内置依赖模组，跳过")
+endif()
+
 target_include_directories(NewFogL PRIVATE
     src
     third_party/nlohmann-json/include
