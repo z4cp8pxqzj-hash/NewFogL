@@ -1,6 +1,6 @@
 @echo off
 chcp 936 >nul
-title NewFogL ¼ÓÔØÆ÷ + Æô¶¯Æ÷ ±àÒë´ò°ü
+title NewFogL ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ + ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 
 cd /d "%~dp0"
 
@@ -14,37 +14,37 @@ set "MAIN_CLASS=com.newfogl.loader.Main"
 cd /d "%~dp0"
 cls
 echo ========================================
-echo   NewFogL ¼ÓÔØÆ÷ + Æô¶¯Æ÷ ±àÒë´ò°ü
+echo   NewFogL ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ + ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 echo ========================================
 echo.
 
-REM ============ µÚÒ»²½£º±àÒë¼ÓÔØÆ÷ ============
+REM ============ ï¿½ï¿½Ò»ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ============
 echo.
-echo [²½Öè 1/3] ±àÒë¼ÓÔØÆ÷
+echo [ï¿½ï¿½ï¿½ï¿½ 1/3] ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 echo.
 call "build.bat" nopause
 if errorlevel 1 (
     echo.
-    echo [Ê§°Ü] ¼ÓÔØÆ÷±àÒëÊ§°Ü£¬ÖÐÖ¹ºóÐøÁ÷³Ì¡£
+    echo [Ê§ï¿½ï¿½] ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ê§ï¿½Ü£ï¿½ï¿½ï¿½Ö¹ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ì¡ï¿½
     goto ASK
 )
 
-REM ============ µÚ¶þ²½£º´ò°ü¼ÓÔØÆ÷ jar ============
+REM ============ ï¿½Ú¶ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ jar ============
 if not defined JAVA_HOME (
-    echo [´íÎó] Î´ÉèÖÃ JAVA_HOME¡£
+    echo [ï¿½ï¿½ï¿½ï¿½] Î´ï¿½ï¿½ï¿½ï¿½ JAVA_HOMEï¿½ï¿½
     goto ASK
 )
 if not exist "%JAVA_HOME%\bin\jar.exe" (
-    echo [´íÎó] JAVA_HOME ÏÂÕÒ²»µ½ jar.exe: %JAVA_HOME%\bin\jar.exe
+    echo [ï¿½ï¿½ï¿½ï¿½] JAVA_HOME ï¿½ï¿½ï¿½Ò²ï¿½ï¿½ï¿½ jar.exe: %JAVA_HOME%\bin\jar.exe
     goto ASK
 )
 if not exist "%CLASSES%\com\newfogl\loader\Main.class" (
-    echo [´íÎó] ÕÒ²»µ½ Main.class£¬¼ÓÔØÆ÷¿ÉÄÜÃ»ÓÐ±àÒë³É¹¦¡£
+    echo [ï¿½ï¿½ï¿½ï¿½] ï¿½Ò²ï¿½ï¿½ï¿½ Main.classï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ã»ï¿½Ð±ï¿½ï¿½ï¿½É¹ï¿½ï¿½ï¿½
     goto ASK
 )
 
 echo.
-echo [²½Öè 2/3] ´ò°ü¼ÓÔØÆ÷ jar
+echo [ï¿½ï¿½ï¿½ï¿½ 2/3] ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ jar
 echo.
 if not exist "%JAR_EMBED_DIR%" mkdir "%JAR_EMBED_DIR%"
 if not exist "%JAR_OUT_DIR%" mkdir "%JAR_OUT_DIR%"
@@ -54,51 +54,51 @@ if exist "%JAR_OUT_DIR%\%JAR_NAME%" del /f /q "%JAR_OUT_DIR%\%JAR_NAME%"
 
 echo JDK:    %JAVA_HOME%
 echo Ô´Ä¿Â¼: %CLASSES%
-echo Ç¶ÈëÔ´: %JAR_EMBED_DIR%\%JAR_NAME%
-echo Êä³ö:   %JAR_OUT_DIR%\%JAR_NAME%
+echo Ç¶ï¿½ï¿½Ô´: %JAR_EMBED_DIR%\%JAR_NAME%
+echo ï¿½ï¿½ï¿½:   %JAR_OUT_DIR%\%JAR_NAME%
 echo.
 
 "%JAVA_HOME%\bin\jar.exe" --create --file "%JAR_EMBED_DIR%\%JAR_NAME%" --main-class %MAIN_CLASS% -C "%CLASSES%" .
 if errorlevel 1 (
     echo.
-    echo [Ê§°Ü] ´ò°üÊ§°Ü¡£
+    echo [Ê§ï¿½ï¿½] ï¿½ï¿½ï¿½Ê§ï¿½Ü¡ï¿½
     goto ASK
 )
 
-REM ============ µÚÈý²½£º±àÒëÆô¶¯Æ÷ ============
+REM ============ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ============
 echo.
-echo [²½Öè 3/3] ±àÒëÆô¶¯Æ÷£¨CMake »á°Ñ¼ÓÔØÆ÷ jar Ç¶Èë exe£©
+echo [ï¿½ï¿½ï¿½ï¿½ 3/3] ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½CMake ï¿½ï¿½Ñ¼ï¿½ï¿½ï¿½ï¿½ï¿½ jar Ç¶ï¿½ï¿½ exeï¿½ï¿½
 echo.
 call "buildNewFogL.bat" nopause
 if errorlevel 1 (
     echo.
-    echo [Ê§°Ü] Æô¶¯Æ÷±àÒëÊ§°Ü¡£
+    echo [Ê§ï¿½ï¿½] ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ê§ï¿½Ü¡ï¿½
     goto ASK
 )
 
-REM Æô¶¯Æ÷±àÒëÍê³Éºó Release Ä¿Â¼ÒÑ´æÔÚ£¬ÔÙ·ÅÒ»·Ý jar ±ãÓÚÖ±½ÓºË¶Ô
+REM ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Éºï¿½ Release Ä¿Â¼ï¿½Ñ´ï¿½ï¿½Ú£ï¿½ï¿½Ù·ï¿½Ò»ï¿½ï¿½ jar ï¿½ï¿½ï¿½ï¿½Ö±ï¿½ÓºË¶ï¿½
 copy /y "%JAR_EMBED_DIR%\%JAR_NAME%" "%JAR_OUT_DIR%\%JAR_NAME%" >nul
 
-REM ============ ½á¹û ============
+REM ============ ï¿½ï¿½ï¿½ ============
 for %%A in ("%JAR_OUT_DIR%\%JAR_NAME%") do set "JAR_SIZE=%%~zA"
 set /a JAR_MB=%JAR_SIZE% / 1048576
 
 echo.
 echo ========================================
-echo   È«²¿³É¹¦
+echo   È«ï¿½ï¿½ï¿½É¹ï¿½
 echo ========================================
 echo.
-echo ¼ÓÔØÆ÷ jar: %JAR_OUT_DIR%\%JAR_NAME%
-echo jar ´óÐ¡:   %JAR_SIZE% ×Ö½Ú£¨Ô¼ %JAR_MB% MB£©
-echo Æô¶¯Æ÷ exe: newfogl-launcher\build\Release\NewFogL.exe
-echo Ö÷Àà:       %MAIN_CLASS%
+echo ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ jar: %JAR_OUT_DIR%\%JAR_NAME%
+echo jar ï¿½ï¿½Ð¡:   %JAR_SIZE% ï¿½Ö½Ú£ï¿½Ô¼ %JAR_MB% MBï¿½ï¿½
+echo ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ exe: newfogl-launcher\build\Release\NewFogL.exe
+echo ï¿½ï¿½ï¿½ï¿½:       %MAIN_CLASS%
 echo.
-echo ËµÃ÷: %JAR_EMBED_DIR%\%JAR_NAME% ÒÑ±» CMake Ç¶Èë exe£¬
-echo       Ê×´ÎÆô¶¯»á×Ô¶¯ÊÍ·Åµ½ ^<exeÄ¿Â¼^>\NewFogL\core\newfog-loader.jar¡£
+echo Ëµï¿½ï¿½: %JAR_EMBED_DIR%\%JAR_NAME% ï¿½Ñ±ï¿½ CMake Ç¶ï¿½ï¿½ exeï¿½ï¿½
+echo       ï¿½×´ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ô¶ï¿½ï¿½Í·Åµï¿½ ^<exeÄ¿Â¼^>\NewFogL\core\newfog-loader.jarï¿½ï¿½
 
 :ASK
 echo.
-choice /c RQ /n /m "[R] ÖØÐÂ±àÒë²¢´ò°ü    [Q] ÍË³ö "
+choice /c RQ /n /m "[R] ï¿½ï¿½ï¿½Â±ï¿½ï¿½ë²¢ï¿½ï¿½ï¿½    [Q] ï¿½Ë³ï¿½ "
 if errorlevel 2 exit /b 0
 if errorlevel 1 goto START
 goto ASK

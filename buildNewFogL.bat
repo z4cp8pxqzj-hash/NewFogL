@@ -1,19 +1,21 @@
 @echo off
 setlocal enabledelayedexpansion
 chcp 65001 >nul
-title NewFogL 启动器编�?
+title NewFogL 启动器编译
+
 echo ========================================
-echo   NewFogL 启动器编�?echo ========================================
+echo   NewFogL 启动器编译
+echo ========================================
 echo.
 
-REM ============ 定位启动器项目目�?============
+REM ============ 定位启动器项目目录 ============
 set "PROJECT_DIR=%~dp0newfogl-launcher\"
 
 if not exist "!PROJECT_DIR!CMakeLists.txt" (
-    echo [错误] 找不�?CMakeLists.txt
+    echo [错误] 找不到 CMakeLists.txt
     echo.
     echo 期望路径: !PROJECT_DIR!CMakeLists.txt
-    echo 请确�?newfogl-launcher\CMakeLists.txt 存在
+    echo 请确认 newfogl-launcher\CMakeLists.txt 存在
     echo.
     pause
     exit /b 1
@@ -22,7 +24,7 @@ if not exist "!PROJECT_DIR!CMakeLists.txt" (
 echo [信息] 项目目录: !PROJECT_DIR!
 echo.
 
-REM ============ �?cmake ============
+REM ============ 找 cmake ============
 set "CMAKE_EXE="
 set "VS_GENERATOR="
 set "VS_MAJOR="
@@ -53,7 +55,7 @@ if defined VSWHERE (
 
 :cmake_found
 if not defined CMAKE_EXE (
-    echo [错误] 找不�?cmake
+    echo [错误] 找不到 cmake
     pause
     exit /b 1
 )
@@ -72,12 +74,12 @@ if "%VS_MAJOR%"=="15" set "VS_GENERATOR=Visual Studio 15 2017"
 
 cd /d "!PROJECT_DIR!"
 
-REM ============ 清理�?build ============
+REM ============ 清理旧 build ============
 if exist "build\CMakeCache.txt" (
     if defined VS_GENERATOR (
         findstr /c:"%VS_GENERATOR%" "build\CMakeCache.txt" >nul 2>nul
         if errorlevel 1 (
-            echo [信息] 检测到�?generator，清�?build 目录
+            echo [信息] 检测到旧 generator，清空 build 目录
             rmdir /s /q build
         )
     )

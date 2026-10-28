@@ -1,68 +1,68 @@
 @echo off
 chcp 936 >nul
-title NewFogL ¼ÓÔØÆ÷±àÒë
+title NewFogL ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 
 echo ========================================
-echo   NewFogL ¼ÓÔØÆ÷±àÒë
+echo   NewFogL ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 echo ========================================
 echo.
 
-REM Ö»ÈÏ JAVA_HOME£¬²»²ÂÈÎºÎ°²×°Ä¿Â¼
+REM Ö»ï¿½ï¿½ JAVA_HOMEï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ÎºÎ°ï¿½×°Ä¿Â¼
 if not defined JAVA_HOME (
-    echo [´íÎó] Î´ÉèÖÃ JAVA_HOME¡£
-    echo Çë°Ñ JAVA_HOME Ö¸Ïò JDK 21 °²×°Ä¿Â¼ºóÖØÊÔ¡£
+    echo [ï¿½ï¿½ï¿½ï¿½] Î´ï¿½ï¿½ï¿½ï¿½ JAVA_HOMEï¿½ï¿½
+    echo ï¿½ï¿½ï¿½ JAVA_HOME Ö¸ï¿½ï¿½ JDK 21 ï¿½ï¿½×°Ä¿Â¼ï¿½ï¿½ï¿½ï¿½ï¿½Ô¡ï¿½
     pause
     exit /b 1
 )
 if not exist "%JAVA_HOME%\bin\javac.exe" (
-    echo [´íÎó] JAVA_HOME ÏÂÕÒ²»µ½ javac.exe
-    echo µ±Ç° JAVA_HOME: %JAVA_HOME%
+    echo [ï¿½ï¿½ï¿½ï¿½] JAVA_HOME ï¿½ï¿½ï¿½Ò²ï¿½ï¿½ï¿½ javac.exe
+    echo ï¿½ï¿½Ç° JAVA_HOME: %JAVA_HOME%
     pause
     exit /b 1
 )
 
-echo [ÐÅÏ¢] Ê¹ÓÃ JDK: %JAVA_HOME%
+echo [ï¿½ï¿½Ï¢] Ê¹ï¿½ï¿½ JDK: %JAVA_HOME%
 echo.
 
-REM Êä³öÄ¿Â¼
+REM ï¿½ï¿½ï¿½Ä¿Â¼
 set "SRC_DIR=newfog-loader\src\main\java"
 set "OUT_DIR=newfog-loader\build\classes"
 
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
 
-echo [ÐÅÏ¢] ±àÒëÄ¿Â¼: %SRC_DIR%
-echo [ÐÅÏ¢] Êä³öÄ¿Â¼: %OUT_DIR%
-echo [ÐÅÏ¢] ÕýÔÚ±àÒë Java Ô´ÎÄ¼þ...
-for /f %%c in ('dir /s /b "%SRC_DIR%\*.java" ^| find /c /v ""') do echo [ÐÅÏ¢] Ô´ÎÄ¼þÊýÁ¿: %%c
-for /f "delims=" %%f in ('dir /s /b "%SRC_DIR%\*.java"') do echo   ±àÒë %%~nxf
+echo [ï¿½ï¿½Ï¢] ï¿½ï¿½ï¿½ï¿½Ä¿Â¼: %SRC_DIR%
+echo [ï¿½ï¿½Ï¢] ï¿½ï¿½ï¿½Ä¿Â¼: %OUT_DIR%
+echo [ï¿½ï¿½Ï¢] ï¿½ï¿½ï¿½Ú±ï¿½ï¿½ï¿½ Java Ô´ï¿½Ä¼ï¿½...
+for /f %%c in ('dir /s /b "%SRC_DIR%\*.java" ^| find /c /v ""') do echo [ï¿½ï¿½Ï¢] Ô´ï¿½Ä¼ï¿½ï¿½ï¿½ï¿½ï¿½: %%c
+for /f "delims=" %%f in ('dir /s /b "%SRC_DIR%\*.java"') do echo   ï¿½ï¿½ï¿½ï¿½ %%~nxf
 echo.
 
-REM ÊÕ¼¯ËùÓÐ .java ÎÄ¼þµ½ÁÐ±í
+REM ï¿½Õ¼ï¿½ï¿½ï¿½ï¿½ï¿½ .java ï¿½Ä¼ï¿½ï¿½ï¿½ï¿½Ð±ï¿½
 dir /s /b "%SRC_DIR%\*.java" > "%TEMP%\newfogl-sources.txt" 2>nul
 
 if not exist "%TEMP%\newfogl-sources.txt" (
-    echo [´íÎó] ÕÒ²»µ½ÈÎºÎ .java ÎÄ¼þ
+    echo [ï¿½ï¿½ï¿½ï¿½] ï¿½Ò²ï¿½ï¿½ï¿½ï¿½Îºï¿½ .java ï¿½Ä¼ï¿½
     pause
     exit /b 1
 )
 
-REM ¼ÓÔØÆ÷ jar »áÍ¬Ê±½øÈëÓÎÏ·½ø³Ì£¨JRE 17£©µÄ classpath£¬
-REM ËùÒÔ±ØÐëÓÃ --release 17 ±àÒë£¬·ñÔò GameBootstrap ÔÚ JRE 17 ÏÂ»á±¨ UnsupportedClassVersionError
+REM ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ jar ï¿½ï¿½Í¬Ê±ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ï·ï¿½ï¿½ï¿½Ì£ï¿½JRE 17ï¿½ï¿½ï¿½ï¿½ classpathï¿½ï¿½
+REM ï¿½ï¿½ï¿½Ô±ï¿½ï¿½ï¿½ï¿½ï¿½ --release 17 ï¿½ï¿½ï¿½ë£¬ï¿½ï¿½ï¿½ï¿½ GameBootstrap ï¿½ï¿½ JRE 17 ï¿½Â»á±¨ UnsupportedClassVersionError
 "%JAVA_HOME%\bin\javac.exe" --release 17 -encoding UTF-8 -d "%OUT_DIR%" @"%TEMP%\newfogl-sources.txt"
 
 if errorlevel 1 (
     echo.
-    echo [Ê§°Ü] ±àÒë³ö´í
+    echo [Ê§ï¿½ï¿½] ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
     pause
     exit /b 1
 )
 
 echo.
 echo ========================================
-echo   ±àÒë³É¹¦
+echo   ï¿½ï¿½ï¿½ï¿½É¹ï¿½
 echo ========================================
 echo.
-echo Êä³öÄ¿Â¼: %OUT_DIR%
+echo ï¿½ï¿½ï¿½Ä¿Â¼: %OUT_DIR%
 echo.
 
 if not "%~1"=="nopause" pause
