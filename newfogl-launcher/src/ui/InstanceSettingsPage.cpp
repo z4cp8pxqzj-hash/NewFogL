@@ -45,6 +45,7 @@
 #include "core/Logger.h"
 #include "pack/PackExporter.h"
 #include "instance/InstanceManager.h"
+#include "instance/JunctionSync.h"
 #include "resource/ResourceExtractor.h"
 #include "fs/FileUtil.h"
 
@@ -459,7 +460,8 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
         if (dlg.exec() != QDialog::Accepted) return;
 
         const QString newName = dlg.getInputText().trimmed();
-        if (newName.isEmpty() || newName == currentInstanceName_) return;
+        const QString oldName = currentInstanceName_;
+        if (newName.isEmpty() || newName == oldName) return;
 
         // 实例名会进入目录与命令行，规则必须和新建实例完全一致
         if (newName.size() > 64
@@ -472,13 +474,40 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
             return;
         }
 
-        if (NewFogL::InstanceManager::exists(newName.toStdString())) {
+        // Windows 文件系统不区分大小写，只改大小写时 exists 会命中自己，
+        // 这里必须放行，否则这种改名永远被拦下
+        const bool caseOnlyName = oldName.toLower() == newName.toLower();
+
+        if (!caseOnlyName
+            && NewFogL::InstanceManager::exists(newName.toStdString())) {
             NFDialog errDlg("错误", "该实例名已存在！", false, this);
             errDlg.exec();
             return;
         }
 
-        const QString oldName = currentInstanceName_;
+        // exists 只查 instances 下的 json，目录本身可能还残留着旧文件。
+        // 直接改过去时，rename 会在"目标已存在"这一步失败，
+        // 用户看到的是莫名其妙的"重命名失败"，所以先把五个目标路径查一遍
+        if (!caseOnlyName) {
+            const std::string newStrCheck = newName.toStdString();
+            const std::vector<std::string> conflictPaths = {
+                NewFogL::PathResolver::getInstanceDir(newStrCheck),
+                NewFogL::PathResolver::getInstanceCacheDir(newStrCheck),
+                NewFogL::PathResolver::getModsDir() + "\\" + newStrCheck,
+                NewFogL::PathResolver::getInstanceLogDir(newStrCheck),
+                NewFogL::PathResolver::getInstancesDir() + "\\" + newStrCheck + ".json"
+            };
+            for (const auto& path : conflictPaths) {
+                if (!NewFogL::FileUtil::exists(path)) continue;
+
+                NFDialog errDlg("错误",
+                    "该名称下还有残留文件：\n" + QString::fromStdString(path)
+                        + "\n请先删除它们，或换一个名字。",
+                    false, this);
+                errDlg.exec();
+                return;
+            }
+        }
         const std::string oldStr = oldName.toStdString();
         const std::string newStr = newName.toStdString();
 
@@ -506,6 +535,11 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
             NewFogL::InstanceConfig cfg = NewFogL::InstanceManager::load(newStr);
             cfg.instanceName = newStr;
             NewFogL::InstanceManager::save(cfg);
+
+            // 实例目录里的 Junction 存的是绝对路径，改名后全部指向旧目录，
+            // 在资源管理器里会显示成打不开的链接。这里立即重建一次，
+            // 不依赖用户下次启动时才修好
+            NewFogL::JunctionSync::syncAll(newStr);
 
             // QSettings 里的实例级配置按旧名存放，必须整体搬到新名下
             QSettings settings("NewFogL", "Launcher");

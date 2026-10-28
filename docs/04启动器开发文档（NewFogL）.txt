@@ -1390,6 +1390,10 @@ ProcessLauncher.cpp 关键实现：
 
 	· 源（真实存放地）= NewFogL\cache\{实例名}\{dir}
 	· 目标（游戏读取地）= versions\{实例名}\{dir}
+	· 例外：mods 的源是 NewFogL\cache\{实例名}\mods-deployed\{加载器}\
+	  （加载器取自 instance.json 的 loader，缺省 newfog）。
+	  游戏只读部署区，若还指向 cache\{实例名}\mods 这个空目录，
+	  部署出来的 jar 一个也到不了游戏
 	· 只管标准目录，不管单文件（如 options.txt）
 
 

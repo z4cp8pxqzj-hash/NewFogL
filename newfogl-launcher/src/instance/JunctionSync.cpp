@@ -1,5 +1,6 @@
 #include "instance/JunctionSync.h"
 
+#include <cctype>
 #include <set>
 
 #include <windows.h>
@@ -8,6 +9,7 @@
 #include "core/PathResolver.h"
 #include "fs/FileUtil.h"
 #include "fs/Junction.h"
+#include "instance/InstanceManager.h"
 
 /**
  * JunctionSync.cpp - 实例目录 Junction 同步实现
@@ -197,8 +199,22 @@ namespace NewFogL {
     bool JunctionSync::syncDirectory(const std::string& instanceName,
                                      const std::string& dirName) {
         // 真实存放地（源）：NewFogL\cache\{name}\{dir}
-        std::string sourceDir = PathResolver::getInstanceCacheDir(instanceName)
-                              + "\\" + dirName;
+        std::string cacheDir = PathResolver::getInstanceCacheDir(instanceName);
+        std::string sourceDir = cacheDir + "\\" + dirName;
+
+        // mods 是唯一的例外：游戏读的是加载器自己的部署区。
+        // 若仍指向 cache\{name}\mods 这个空目录，部署区里的 jar 永远到不了游戏，
+        // Fabric / Forge / NeoForge 都只会看到一份空列表
+        if (dirName == "mods") {
+            std::string loader = InstanceManager::load(instanceName).loader;
+            for (char& c : loader) {
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            }
+            if (loader != "fabric" && loader != "forge" && loader != "neoforge") {
+                loader = "newfog";
+            }
+            sourceDir = cacheDir + "\\mods-deployed\\" + loader;
+        }
 
         // 游戏读取地（目标）：versions\{name}\{dir}
         std::string targetDir = PathResolver::getInstanceDir(instanceName)
@@ -231,8 +247,14 @@ namespace NewFogL {
                 Logger::instance().info(kLogModule,
                     "检测到普通目录，正在迁移数据: " + targetDir);
 
+                // mods 的老数据不能迁进部署区：那里每次启动都会被清空，
+                // 迁过去等于直接删掉。改迁到 mod 源目录，下一轮扫描会正常部署
+                const std::string migrateDir = (dirName == "mods")
+                    ? PathResolver::getInstanceModsDir(instanceName)
+                    : sourceDir;
+
                 // 把旧目录里的东西复制到源目录
-                if (!FileUtil::copyDirectory(targetDir, sourceDir)) {
+                if (!FileUtil::copyDirectory(targetDir, migrateDir)) {
                     Logger::instance().error(kLogModule,
                         "数据迁移失败，跳过此目录: " + targetDir);
                     return false;
