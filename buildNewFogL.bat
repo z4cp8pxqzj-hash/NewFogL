@@ -1,30 +1,30 @@
 @echo off
 setlocal enabledelayedexpansion
-chcp 65001 >nul
-title NewFogL å¯åŠ¨å™¨ç¼–è¯‘
+chcp 936 >nul
+title NewFogL Æô¶¯Æ÷±àÒë
 
 echo ========================================
-echo   NewFogL å¯åŠ¨å™¨ç¼–è¯‘
+echo   NewFogL Æô¶¯Æ÷±àÒë
 echo ========================================
 echo.
 
-REM ============ å®šä½å¯åŠ¨å™¨é¡¹ç›®ç›®å½• ============
+REM ============ ¶¨Î»Æô¶¯Æ÷ÏîÄ¿Ä¿Â¼ ============
 set "PROJECT_DIR=%~dp0newfogl-launcher\"
 
 if not exist "!PROJECT_DIR!CMakeLists.txt" (
-    echo [é”™è¯¯] æ‰¾ä¸åˆ° CMakeLists.txt
+    echo [´íÎó] ÕÒ²»µ½ CMakeLists.txt
     echo.
-    echo æœŸæœ›è·¯å¾„: !PROJECT_DIR!CMakeLists.txt
-    echo è¯·ç¡®è®¤ newfogl-launcher\CMakeLists.txt å­˜åœ¨
+    echo ÆÚÍûÂ·¾¶: !PROJECT_DIR!CMakeLists.txt
+    echo ÇëÈ·ÈÏ newfogl-launcher\CMakeLists.txt ´æÔÚ
     echo.
     pause
     exit /b 1
 )
 
-echo [ä¿¡æ¯] é¡¹ç›®ç›®å½•: !PROJECT_DIR!
+echo [ĞÅÏ¢] ÏîÄ¿Ä¿Â¼: !PROJECT_DIR!
 echo.
 
-REM ============ æ‰¾ cmake ============
+REM ============ ÕÒ cmake ============
 set "CMAKE_EXE="
 set "VS_GENERATOR="
 set "VS_MAJOR="
@@ -55,17 +55,17 @@ if defined VSWHERE (
 
 :cmake_found
 if not defined CMAKE_EXE (
-    echo [é”™è¯¯] æ‰¾ä¸åˆ° cmake
+    echo [´íÎó] ÕÒ²»µ½ cmake
     pause
     exit /b 1
 )
 if not exist "%CMAKE_EXE%" (
-    echo [é”™è¯¯] cmake è·¯å¾„æ— æ•ˆ: %CMAKE_EXE%
+    echo [´íÎó] cmake Â·¾¶ÎŞĞ§: %CMAKE_EXE%
     pause
     exit /b 1
 )
 
-echo [ä¿¡æ¯] cmake: %CMAKE_EXE%
+echo [ĞÅÏ¢] cmake: %CMAKE_EXE%
 
 if "%VS_MAJOR%"=="18" set "VS_GENERATOR=Visual Studio 18 2026"
 if "%VS_MAJOR%"=="17" set "VS_GENERATOR=Visual Studio 17 2022"
@@ -74,50 +74,50 @@ if "%VS_MAJOR%"=="15" set "VS_GENERATOR=Visual Studio 15 2017"
 
 cd /d "!PROJECT_DIR!"
 
-REM ============ æ¸…ç†æ—§ build ============
+REM ============ ÇåÀí¾É build ============
 if exist "build\CMakeCache.txt" (
     if defined VS_GENERATOR (
         findstr /c:"%VS_GENERATOR%" "build\CMakeCache.txt" >nul 2>nul
         if errorlevel 1 (
-            echo [ä¿¡æ¯] æ£€æµ‹åˆ°æ—§ generatorï¼Œæ¸…ç©º build ç›®å½•
+            echo [ĞÅÏ¢] ¼ì²âµ½¾É generator£¬Çå¿Õ build Ä¿Â¼
             rmdir /s /q build
         )
     )
 )
 
-REM ============ é…ç½® ============
+REM ============ ÅäÖÃ ============
 echo.
-echo [æ­¥éª¤1] é…ç½® CMake å·¥ç¨‹
+echo [²½Öè1] ÅäÖÃ CMake ¹¤³Ì
 if defined VS_GENERATOR (
-    echo [ä¿¡æ¯] generator: !VS_GENERATOR!
+    echo [ĞÅÏ¢] generator: !VS_GENERATOR!
     "%CMAKE_EXE%" -B build -G "!VS_GENERATOR!" -A x64
 ) else (
     "%CMAKE_EXE%" -B build
 )
 if errorlevel 1 (
     echo.
-    echo [å¤±è´¥] CMake é…ç½®å¤±è´¥
+    echo [Ê§°Ü] CMake ÅäÖÃÊ§°Ü
     pause
     exit /b 1
 )
 
-REM ============ ç¼–è¯‘ ============
+REM ============ ±àÒë ============
 echo.
-echo [æ­¥éª¤2] ç¼–è¯‘
+echo [²½Öè2] ±àÒë
 "%CMAKE_EXE%" --build build --config Release
 if errorlevel 1 (
     echo.
-    echo [å¤±è´¥] ç¼–è¯‘å¤±è´¥
+    echo [Ê§°Ü] ±àÒëÊ§°Ü
     pause
     exit /b 1
 )
 
 echo.
 echo ========================================
-echo   ç¼–è¯‘æˆåŠŸ
+echo   ±àÒë³É¹¦
 echo ========================================
 echo.
-echo è¾“å‡º: !PROJECT_DIR!build\Release\NewFogL.exe
+echo Êä³ö: !PROJECT_DIR!build\Release\NewFogL.exe
 echo.
 
 if not "%~1"=="nopause" pause
