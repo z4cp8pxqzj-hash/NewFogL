@@ -1,4 +1,4 @@
-﻿<#
+﻿﻿<#
 .SYNOPSIS
     生成启动器内置的 jre-17.zip 与 jre-21.zip。
 
