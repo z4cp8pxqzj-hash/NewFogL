@@ -1,6 +1,6 @@
 @echo off
-chcp 65001 >nul
-title NewFogL åŠ è½½å™¨ + å¯åŠ¨å™¨ ç¼–è¯‘æ‰“åŒ…
+chcp 936 >nul
+title NewFogL ¼ÓÔØÆ÷ + Æô¶¯Æ÷ ±àÒë´ò°ü
 
 cd /d "%~dp0"
 
@@ -14,37 +14,37 @@ set "MAIN_CLASS=com.newfogl.loader.Main"
 cd /d "%~dp0"
 cls
 echo ========================================
-echo   NewFogL åŠ è½½å™¨ + å¯åŠ¨å™¨ ç¼–è¯‘æ‰“åŒ…
+echo   NewFogL ¼ÓÔØÆ÷ + Æô¶¯Æ÷ ±àÒë´ò°ü
 echo ========================================
 echo.
 
-REM ============ ç¬¬ä¸€æ­¥ï¼šç¼–è¯‘åŠ è½½å™¨ ============
+REM ============ µÚÒ»²½£º±àÒë¼ÓÔØÆ÷ ============
 echo.
-echo [æ­¥éª¤ 1/3] ç¼–è¯‘åŠ è½½å™¨
+echo [²½Öè 1/3] ±àÒë¼ÓÔØÆ÷
 echo.
 call "build.bat" nopause
 if errorlevel 1 (
     echo.
-    echo [å¤±è´¥] åŠ è½½å™¨ç¼–è¯‘å¤±è´¥ï¼Œä¸­æ­¢åŽç»­æµç¨‹ã€‚
+    echo [Ê§°Ü] ¼ÓÔØÆ÷±àÒëÊ§°Ü£¬ÖÐÖ¹ºóÐøÁ÷³Ì¡£
     goto ASK
 )
 
-REM ============ ç¬¬äºŒæ­¥ï¼šæ‰“åŒ…åŠ è½½å™¨ jar ============
+REM ============ µÚ¶þ²½£º´ò°ü¼ÓÔØÆ÷ jar ============
 if not defined JAVA_HOME (
-    echo [é”™è¯¯] æœªè®¾ç½® JAVA_HOMEã€‚
+    echo [´íÎó] Î´ÉèÖÃ JAVA_HOME¡£
     goto ASK
 )
 if not exist "%JAVA_HOME%\bin\jar.exe" (
-    echo [é”™è¯¯] JAVA_HOME ä¸‹æ‰¾ä¸åˆ° jar.exe: %JAVA_HOME%\bin\jar.exe
+    echo [´íÎó] JAVA_HOME ÏÂÕÒ²»µ½ jar.exe: %JAVA_HOME%\bin\jar.exe
     goto ASK
 )
 if not exist "%CLASSES%\com\newfogl\loader\Main.class" (
-    echo [é”™è¯¯] æ‰¾ä¸åˆ° Main.classï¼ŒåŠ è½½å™¨å¯èƒ½æ²¡æœ‰ç¼–è¯‘æˆåŠŸã€‚
+    echo [´íÎó] ÕÒ²»µ½ Main.class£¬¼ÓÔØÆ÷¿ÉÄÜÃ»ÓÐ±àÒë³É¹¦¡£
     goto ASK
 )
 
 echo.
-echo [æ­¥éª¤ 2/3] æ‰“åŒ…åŠ è½½å™¨ jar
+echo [²½Öè 2/3] ´ò°ü¼ÓÔØÆ÷ jar
 echo.
 if not exist "%JAR_EMBED_DIR%" mkdir "%JAR_EMBED_DIR%"
 if not exist "%JAR_OUT_DIR%" mkdir "%JAR_OUT_DIR%"
@@ -53,52 +53,52 @@ if exist "%JAR_EMBED_DIR%\%JAR_NAME%" del /f /q "%JAR_EMBED_DIR%\%JAR_NAME%"
 if exist "%JAR_OUT_DIR%\%JAR_NAME%" del /f /q "%JAR_OUT_DIR%\%JAR_NAME%"
 
 echo JDK:    %JAVA_HOME%
-echo æºç›®å½•: %CLASSES%
-echo åµŒå…¥æº: %JAR_EMBED_DIR%\%JAR_NAME%
-echo è¾“å‡º:   %JAR_OUT_DIR%\%JAR_NAME%
+echo Ô´Ä¿Â¼: %CLASSES%
+echo Ç¶ÈëÔ´: %JAR_EMBED_DIR%\%JAR_NAME%
+echo Êä³ö:   %JAR_OUT_DIR%\%JAR_NAME%
 echo.
 
 "%JAVA_HOME%\bin\jar.exe" --create --file "%JAR_EMBED_DIR%\%JAR_NAME%" --main-class %MAIN_CLASS% -C "%CLASSES%" .
 if errorlevel 1 (
     echo.
-    echo [å¤±è´¥] æ‰“åŒ…å¤±è´¥ã€‚
+    echo [Ê§°Ü] ´ò°üÊ§°Ü¡£
     goto ASK
 )
 
-REM ============ ç¬¬ä¸‰æ­¥ï¼šç¼–è¯‘å¯åŠ¨å™¨ ============
+REM ============ µÚÈý²½£º±àÒëÆô¶¯Æ÷ ============
 echo.
-echo [æ­¥éª¤ 3/3] ç¼–è¯‘å¯åŠ¨å™¨ï¼ˆCMake ä¼šæŠŠåŠ è½½å™¨ jar åµŒå…¥ exeï¼‰
+echo [²½Öè 3/3] ±àÒëÆô¶¯Æ÷£¨CMake »á°Ñ¼ÓÔØÆ÷ jar Ç¶Èë exe£©
 echo.
 call "buildNewFogL.bat" nopause
 if errorlevel 1 (
     echo.
-    echo [å¤±è´¥] å¯åŠ¨å™¨ç¼–è¯‘å¤±è´¥ã€‚
+    echo [Ê§°Ü] Æô¶¯Æ÷±àÒëÊ§°Ü¡£
     goto ASK
 )
 
-REM å¯åŠ¨å™¨ç¼–è¯‘å®ŒæˆåŽ Release ç›®å½•å·²å­˜åœ¨ï¼Œå†æ”¾ä¸€ä»½ jar ä¾¿äºŽç›´æŽ¥æ ¸å¯¹
+REM Æô¶¯Æ÷±àÒëÍê³Éºó Release Ä¿Â¼ÒÑ´æÔÚ£¬ÔÙ·ÅÒ»·Ý jar ±ãÓÚÖ±½ÓºË¶Ô
 copy /y "%JAR_EMBED_DIR%\%JAR_NAME%" "%JAR_OUT_DIR%\%JAR_NAME%" >nul
 
-REM ============ ç»“æžœ ============
+REM ============ ½á¹û ============
 for %%A in ("%JAR_OUT_DIR%\%JAR_NAME%") do set "JAR_SIZE=%%~zA"
 set /a JAR_MB=%JAR_SIZE% / 1048576
 
 echo.
 echo ========================================
-echo   å…¨éƒ¨æˆåŠŸ
+echo   È«²¿³É¹¦
 echo ========================================
 echo.
-echo åŠ è½½å™¨ jar: %JAR_OUT_DIR%\%JAR_NAME%
-echo jar å¤§å°:   %JAR_SIZE% å­—èŠ‚ï¼ˆçº¦ %JAR_MB% MBï¼‰
-echo å¯åŠ¨å™¨ exe: newfogl-launcher\build\Release\NewFogL.exe
-echo ä¸»ç±»:       %MAIN_CLASS%
+echo ¼ÓÔØÆ÷ jar: %JAR_OUT_DIR%\%JAR_NAME%
+echo jar ´óÐ¡:   %JAR_SIZE% ×Ö½Ú£¨Ô¼ %JAR_MB% MB£©
+echo Æô¶¯Æ÷ exe: newfogl-launcher\build\Release\NewFogL.exe
+echo Ö÷Àà:       %MAIN_CLASS%
 echo.
-echo è¯´æ˜Ž: %JAR_EMBED_DIR%\%JAR_NAME% å·²è¢« CMake åµŒå…¥ exeï¼Œ
-echo       é¦–æ¬¡å¯åŠ¨ä¼šè‡ªåŠ¨é‡Šæ”¾åˆ° ^<exeç›®å½•^>\NewFogL\core\newfog-loader.jarã€‚
+echo ËµÃ÷: %JAR_EMBED_DIR%\%JAR_NAME% ÒÑ±» CMake Ç¶Èë exe£¬
+echo       Ê×´ÎÆô¶¯»á×Ô¶¯ÊÍ·Åµ½ ^<exeÄ¿Â¼^>\NewFogL\core\newfog-loader.jar¡£
 
 :ASK
 echo.
-choice /c RQ /n /m "[R] é‡æ–°ç¼–è¯‘å¹¶æ‰“åŒ…    [Q] é€€å‡º "
+choice /c RQ /n /m "[R] ÖØÐÂ±àÒë²¢´ò°ü    [Q] ÍË³ö "
 if errorlevel 2 exit /b 0
 if errorlevel 1 goto START
 goto ASK

@@ -1,6 +1,6 @@
 @echo off
-chcp 65001 >nul
-title NewFogL åŠ è½½å™¨æµ‹è¯•
+chcp 936 >nul
+title NewFogL ¼ÓÔØÆ÷²âÊÔ
 
 cd /d "%~dp0"
 
@@ -15,54 +15,54 @@ set "LOG_FILE=newfog-loader\build\logs\runtime.log"
 cd /d "%~dp0"
 cls
 echo ========================================
-echo   NewFogL åŠ è½½å™¨ ç¼–è¯‘ + è¿è¡Œ
+echo   NewFogL ¼ÓÔØÆ÷ ±àÒë + ÔËÐÐ
 echo ========================================
 echo.
 
-REM ============ è°ƒç”¨ build.bat ç¼–è¯‘ ============
+REM ============ µ÷ÓÃ build.bat ±àÒë ============
 call "build.bat" nopause
 if errorlevel 1 (
     echo.
-    echo [å¤±è´¥] ç¼–è¯‘å¤±è´¥ã€‚
+    echo [Ê§°Ü] ±àÒëÊ§°Ü¡£
     goto ASK_INPUT
 )
 
-REM ============ æ£€æŸ¥ JAVA_HOME ============
+REM ============ ¼ì²é JAVA_HOME ============
 if not defined JAVA_HOME (
-    echo [é”™è¯¯] æœªè®¾ç½® JAVA_HOMEã€‚
+    echo [´íÎó] Î´ÉèÖÃ JAVA_HOME¡£
     goto ASK_INPUT
 )
 if not exist "%JAVA_HOME%\bin\java.exe" (
-    echo [é”™è¯¯] JAVA_HOME ä¸‹æ‰¾ä¸åˆ° java.exe: %JAVA_HOME%\bin\java.exe
+    echo [´íÎó] JAVA_HOME ÏÂÕÒ²»µ½ java.exe: %JAVA_HOME%\bin\java.exe
     goto ASK_INPUT
 )
 
 if not exist "%CLASSES%\com\newfogl\loader\Main.class" (
-    echo [é”™è¯¯] æ‰¾ä¸åˆ° Main.classã€‚
+    echo [´íÎó] ÕÒ²»µ½ Main.class¡£
     goto ASK_INPUT
 )
 if not exist "%MODS_DIR%" (
-    echo [é”™è¯¯] æ‰¾ä¸åˆ° test-mods ç›®å½•ã€‚
+    echo [´íÎó] ÕÒ²»µ½ test-mods Ä¿Â¼¡£
     goto ASK_INPUT
 )
 
-REM ============ å‡†å¤‡æµ‹è¯•ç›®å½• ============
+REM ============ ×¼±¸²âÊÔÄ¿Â¼ ============
 if not exist "%VERSION_DIR%" mkdir "%VERSION_DIR%"
 if not exist "%CACHE_DIR%" mkdir "%CACHE_DIR%"
 if not exist "newfog-loader\build\logs" mkdir "newfog-loader\build\logs"
 
-REM ============ è¿è¡Œ ============
+REM ============ ÔËÐÐ ============
 echo.
 echo ========================================
-echo   å¯åŠ¨åŠ è½½å™¨
+echo   Æô¶¯¼ÓÔØÆ÷
 echo ========================================
 echo.
 echo JDK:     %JAVA_HOME%
 echo mods:    %MODS_DIR%
-echo å®žä¾‹ç›®å½•: %VERSION_DIR%
+echo ÊµÀýÄ¿Â¼: %VERSION_DIR%
 echo.
 
-REM è¾“å‡ºå¿…é¡»å›ºå®š UTF-8ï¼Œå¦åˆ™ä¸­æ–‡è·¯å¾„ä¸Ž [STATE] è¡Œä¼šä¹±ç 
+REM Êä³ö±ØÐë¹Ì¶¨ UTF-8£¬·ñÔòÖÐÎÄÂ·¾¶Óë [STATE] ÐÐ»áÂÒÂë
 "%JAVA_HOME%\bin\java" -Dfile.encoding=UTF-8 -cp "%CLASSES%" com.newfogl.loader.Main ^
  --instance test ^
  --mods-dir "%MODS_DIR%" ^
@@ -74,12 +74,12 @@ set "RC=%ERRORLEVEL%"
 
 echo.
 echo ========================================
-echo   åŠ è½½å™¨ç»“æŸï¼Œé€€å‡ºç : %RC%
+echo   ¼ÓÔØÆ÷½áÊø£¬ÍË³öÂë: %RC%
 echo ========================================
 
 :ASK_INPUT
 echo.
-choice /c RQ /n /m "[R] é‡æ–°ç¼–è¯‘å¹¶è¿è¡Œ    [Q] é€€å‡º "
+choice /c RQ /n /m "[R] ÖØÐÂ±àÒë²¢ÔËÐÐ    [Q] ÍË³ö "
 if errorlevel 2 exit /b 0
 if errorlevel 1 goto START
 goto ASK_INPUT
