@@ -29,7 +29,7 @@ import java.util.stream.Stream;
  * 职责：
  *   · 在临时目录里静默执行官方安装器
  *   · 校验临时目录里确实生成了版本 json
- *   · 把版本目录整体搬进 versions，把 libraries 按缺失补全
+ *   · 把版本目录搬进 NewFogL/loaders（不写进 versions），库按缺失补全
  *   · 成功后删除临时目录，失败时保留以便排查
  *
  * 不负责：
@@ -86,7 +86,12 @@ public final class SilentLoaderInstaller {
                 .resolve("installers")
                 .resolve(spec.kind.getKey() + "-" + spec.loaderVersion + ".done");
 
-        Path installed = readInstalledJson(marker, mcDir);
+        // 安装产物放在启动器自己的目录里，不混进 versions。
+        // 放 versions 时，目录名带着游戏版本号，很容易被当成实验版本删掉，
+        // 删掉后整条启动链就断了
+        Path store = loaderStore(mcDir, spec);
+
+        Path installed = readInstalledJson(marker, store);
         if (installed != null) {
             logger.info(LogModule.Launcher,
                     spec.kind.getLabel() + " 已安装，复用: " + installed.getParent().getFileName());
@@ -121,12 +126,10 @@ public final class SilentLoaderInstaller {
 
             String versionId = tempJson.getParent().getFileName().toString();
 
-            mergeVersion(tempJson.getParent(), mcDir);
+            mergeVersion(tempJson.getParent(), store);
             int copiedLibraries = mergeLibraries(tempDir, mcDir);
 
-            Path mergedJson = mcDir.resolve("versions")
-                    .resolve(versionId)
-                    .resolve(versionId + ".json");
+            Path mergedJson = store.resolve(versionId).resolve(versionId + ".json");
             if (!Files.exists(mergedJson)) {
                 String message = "合并后仍未找到版本 json: " + mergedJson
                         + "\n临时目录保留: " + tempDir;
@@ -277,11 +280,11 @@ public final class SilentLoaderInstaller {
      * @throws IOException 复制失败
      */
     private boolean prepareVanillaSkeleton(Path tempDir, Path mcDir) throws IOException {
-        Path sourceDir = mcDir.resolve("versions").resolve(VANILLA_VERSION);
-        Path sourceJson = sourceDir.resolve(VANILLA_VERSION + ".json");
-        if (!Files.exists(sourceJson)) {
+        Path sourceDir = findVanillaDir(mcDir);
+        if (sourceDir == null) {
             return false;
         }
+        Path sourceJson = sourceDir.resolve(VANILLA_VERSION + ".json");
 
         Path targetDir = tempDir.resolve("versions").resolve(VANILLA_VERSION);
         Files.createDirectories(targetDir);
@@ -301,27 +304,86 @@ public final class SilentLoaderInstaller {
         return true;
     }
 
+    /**
+     * 找一份可用的原版版本目录
+     *
+     * 标准布局是 versions/1.20.1，但导入的实例会把原版文件放在自己的版本目录里，
+     * 例如 versions/实例名/1.20.1.json。这里按运行时实际存在的文件判断，
+     * 不写死目录名，避免导入的实例一律装不上。
+     *
+     * 优先级：
+     *   1. versions/1.20.1/1.20.1.json
+     *   2. versions 下任意含 1.20.1.json 的子目录
+     *
+     * @param mcDir 真实 .minecraft 根
+     * @return 原版版本目录；找不到返回 null
+     * @throws IOException 列目录失败
+     */
+    private Path findVanillaDir(Path mcDir) throws IOException {
+        Path standard = mcDir.resolve("versions").resolve(VANILLA_VERSION);
+        if (Files.exists(standard.resolve(VANILLA_VERSION + ".json"))) {
+            return standard;
+        }
+
+        Path versionsDir = mcDir.resolve("versions");
+        if (!Files.isDirectory(versionsDir)) {
+            return null;
+        }
+
+        try (Stream<Path> stream = Files.list(versionsDir)) {
+            List<Path> dirs = stream.filter(Files::isDirectory).collect(Collectors.toList());
+            for (Path dir : dirs) {
+                String name = dir.getFileName().toString();
+                // 跳过合并过程中的临时目录
+                if (name.contains(".tmp-")) {
+                    continue;
+                }
+                if (Files.exists(dir.resolve(VANILLA_VERSION + ".json"))) {
+                    return dir;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 加载器安装产物的存放目录
+     *
+     * 位置：NewFogL/loaders/加载器/游戏版本
+     * 放在这里而不是 versions，是为了让 versions 目录只保留真正的游戏版本，
+     * 避免安装产物被误认为可以删除的实验版本。
+     *
+     * @param mcDir 真实 .minecraft 根
+     * @param spec  安装器描述
+     * @return 存放根目录
+     */
+    private Path loaderStore(Path mcDir, InstallerCatalog.Spec spec) {
+        return mcDir.resolve("NewFogL")
+                .resolve("loaders")
+                .resolve(spec.kind.getKey())
+                .resolve(spec.mcVersion);
+    }
+
     // ------------------------------------------------------------------
     // 合并到真实目录
     // ------------------------------------------------------------------
 
     /**
-     * 把临时版本目录整体搬到真实 versions 目录
+     * 把临时版本目录整体搬到存放根目录
      *
      * 先复制到同级 .tmp 目录，再删旧目录、改名，避免复制一半断电后
      * 留下一个缺文件的版本目录。
      *
      * @param sourceVersionDir 临时目录里的版本目录
-     * @param mcDir            真实 .minecraft 根
+     * @param storeRoot        安装产物存放根目录
      * @throws IOException 复制或改名失败
      */
-    private void mergeVersion(Path sourceVersionDir, Path mcDir) throws IOException {
+    private void mergeVersion(Path sourceVersionDir, Path storeRoot) throws IOException {
         String versionId = sourceVersionDir.getFileName().toString();
-        Path versionsDir = mcDir.resolve("versions");
-        Files.createDirectories(versionsDir);
+        Files.createDirectories(storeRoot);
 
-        Path target = versionsDir.resolve(versionId);
-        Path staging = versionsDir.resolve(versionId + ".tmp-" + System.nanoTime());
+        Path target = storeRoot.resolve(versionId);
+        Path staging = storeRoot.resolve(versionId + ".tmp-" + System.nanoTime());
 
         copyTree(sourceVersionDir, staging);
         if (Files.exists(target)) {
@@ -416,11 +478,11 @@ public final class SilentLoaderInstaller {
     /**
      * 读取安装标记里记录的版本 json
      *
-     * @param marker 标记文件
-     * @param mcDir  真实 .minecraft 根
+     * @param marker    标记文件
+     * @param storeRoot 安装产物存放根目录
      * @return 版本 json；标记缺失或指向的文件不存在时返回 null
      */
-    private Path readInstalledJson(Path marker, Path mcDir) {
+    private Path readInstalledJson(Path marker, Path storeRoot) {
         if (!Files.exists(marker)) {
             return null;
         }
@@ -433,9 +495,7 @@ public final class SilentLoaderInstaller {
                 if (versionId.isEmpty()) {
                     continue;
                 }
-                Path json = mcDir.resolve("versions")
-                        .resolve(versionId)
-                        .resolve(versionId + ".json");
+                Path json = storeRoot.resolve(versionId).resolve(versionId + ".json");
                 if (Files.exists(json)) {
                     return json;
                 }

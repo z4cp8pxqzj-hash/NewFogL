@@ -33,8 +33,6 @@ public final class LaunchStage {
 
     private static final String GAME_VERSION = "1.20.1";
     private static final int JAVA_VERSION = 17;
-    /** 部署区里的沙盒子目录名，与 ModDeployer 的约定一致 */
-    private static final String SANDBOX_DIR = "newfog";
 
     private LaunchStage() {
     }
@@ -188,6 +186,33 @@ public final class LaunchStage {
                 merged, env, clientJar);
         command.jvmArgs.addAll(0, memoryArgs);
 
+        // Fabric 只扫 gameDir\mods。正常情况下启动器已把这个目录链接到部署区，
+        // 但直接双击 scripts 下的 bat、或 Junction 创建失败时链接会缺失，
+        // 那样部署出来的 jar 一个都加载不到 —— 这里补一次显式声明
+        if ("fabric".equalsIgnoreCase(readConfig(context, "loader", ""))) {
+            Path deployedDir = context.paths.deployedModsDir.resolve("fabric");
+            Path modsDir = context.paths.gameDir.resolve("mods");
+            boolean linked;
+            if (!Files.exists(modsDir)) {
+                linked = false;
+            } else {
+                try {
+                    linked = !Files.exists(deployedDir)
+                            || Files.isSameFile(modsDir, deployedDir);
+                } catch (IOException e) {
+                    // 判断不了就当作已链接：宁可少加参数，
+                    // 也不能让同一个目录被扫两遍，否则 Fabric 会报重复 mod
+                    linked = true;
+                }
+            }
+            if (!linked && Files.isDirectory(deployedDir)) {
+                command.jvmArgs.add("-Dfabric.addMods="
+                        + deployedDir.toAbsolutePath().toString());
+                context.logger.info(LogModule.Game,
+                        "mods 未链接到部署区，改用 -Dfabric.addMods: " + deployedDir);
+            }
+        }
+
         if (context.arguments.disableMultiplayer) {
             command.jvmArgs.add(0, "-Dnewfogl.disableMultiplayer=true");
         }
@@ -222,7 +247,8 @@ public final class LaunchStage {
         boolean fullscreen = context.arguments.gameArgs.contains("--fullscreen");
         String playerName = context.arguments.playerName;
 
-        Path sandboxDir = context.paths.deployedModsDir.resolve(SANDBOX_DIR);
+        // 传部署区根目录：GameBootstrap 按 forge/neoforge/fabric/newfog 子目录分沙盒
+        Path sandboxDir = context.paths.deployedModsDir;
 
         try {
             int exitCode = GameProcessLauncher.launch(

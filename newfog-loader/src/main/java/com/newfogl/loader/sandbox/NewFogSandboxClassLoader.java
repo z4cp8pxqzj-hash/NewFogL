@@ -48,7 +48,10 @@ public class NewFogSandboxClassLoader extends URLClassLoader {
             "net.minecraft.",
             "net.minecraftforge.",
             "net.neoforged.",
-            "net.fabricmc.",
+            // 只把加载器 API 桩交给父加载器；fabric-api 的 net.fabricmc.fabric.*
+            // 必须留在沙盒里子优先，否则 mods 里的 fabric-api jar 永远加载不到
+            "net.fabricmc.api.",
+            "net.fabricmc.loader.api.",
             "org.spongepowered.asm."
     };
 
