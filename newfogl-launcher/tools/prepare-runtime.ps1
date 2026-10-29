@@ -1,12 +1,13 @@
-﻿﻿<#
+﻿<#
 .SYNOPSIS
     生成启动器内置的 jre-17.zip 与 jre-21.zip。
 
 .DESCRIPTION
     用 jlink 生成精简 JRE，再打包成 zip，交给 CMake 的 qt_add_resources 嵌入 exe。
 
-    模块清单必须与 src/core/RuntimeDeployer.cpp 的 kRequiredModules 完全一致：
-    少一个模块，启动期校验就会判定"缺少必需模块"，然后每次启动都重新释放，
+    脚本打进除开发工具外的全部模块，启动器只用 src/java/JavaModules.cpp
+    的必需清单做下限校验，两边不必逐项一致：
+    少一个关键模块，启动期校验就会判定"缺少必需模块"，然后每次启动都重新释放，
     更糟的是游戏跑到一半才抛 NoClassDefFoundError。
 
 .PARAMETER Jdk17
@@ -32,7 +33,7 @@ $ErrorActionPreference = "Stop"
 # 模块清单：把 JDK 里所有运行时模块都打进镜像，只排除开发工具
 #   · 只要游戏、模组或三大加载器安装器可能用到，就留在镜像里
 #   · 排除的都是编译、打包、诊断类工具，运行游戏用不到
-#   · RuntimeDeployer.cpp 的 kRequiredModules 只校验其中 24 个关键模块，
+#   · java/JavaModules.cpp 只校验其中 24 个关键模块，
 #     不再与本清单逐项比对，避免以后加模块还要两边同步
 # ---------------------------------------------------------------------------
 $kExcludedModules = @(
@@ -70,7 +71,7 @@ function Get-RuntimeModules {
              Where-Object { $_ -notlike "jdk.incubator.*" })
 }
 
-# 关键模块（与 RuntimeDeployer.cpp 的 kRequiredModules 一致），
+# 关键模块（与 java/JavaModules.cpp 的必需清单一致），
 # 镜像里必定包含，这里只在日志里提示用途，不参与 jlink 参数
 #   java.compiler   Mixin 0.8.7 注册注入点要用 javax.annotation.processing
 #   java.desktop    三大加载器（Forge / NeoForge / Fabric）安装器要用 AWT

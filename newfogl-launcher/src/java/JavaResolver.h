@@ -5,7 +5,7 @@
 /**
  * JavaResolver.h - 三层 Java 兜底选择
  *
- * 文档依据：04 号文档 13.1 节
+ * 文档依据：04 号文档 13.4 节
  *
  * 职责：
  *   · 按"用户配置 → 内置 JRE → 本机扫描"的顺序选出可用 Java
@@ -35,6 +35,7 @@ struct JavaPick {
     std::string exePath;   // 选中的 java.exe；为空表示没找到
     int         major = 0; // 主版本号
     std::string source;    // 用户配置 / 内置 / 本机搜索
+    std::string reason;    // 失败原因；成功时为空
 
     /**
      * @return 选中了可用 Java 返回 true
@@ -42,7 +43,7 @@ struct JavaPick {
     bool ok() const { return !exePath.empty(); }
 
     /**
-     * @return 日志用的一行描述
+     * @return 日志与弹窗用的一行描述；失败时带上具体原因
      */
     std::string describe() const;
 };

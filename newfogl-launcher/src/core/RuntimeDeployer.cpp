@@ -1,7 +1,5 @@
 #include "core/RuntimeDeployer.h"
 
-#include <set>
-
 #include <QByteArray>
 #include <QDir>
 #include <QFile>
@@ -12,6 +10,7 @@
 #include "core/Logger.h"
 #include "core/PathResolver.h"
 #include "core/Sha1.h"
+#include "java/JavaModules.h"
 #include "process/ProcessLauncher.h"
 
 /**
@@ -34,47 +33,14 @@ namespace {
 constexpr const char* kLogModule = "Runtime";
 
 /**
- * 运行环境必需模块清单
- *
- * 是校验下限，不是镜像清单副本（镜像含除开发工具外的全部模块）：
- *   · java.compiler   - Mixin 0.8.7 注册注入点要用 javax.annotation.processing
- *   · java.desktop    - 三大加载器（Forge / NeoForge / Fabric）安装器要用 AWT
- *   · jdk.crypto.*    - HTTPS 下载与 TLS 握手
- *   · jdk.charsets    - 部分资源包与非 UTF-8 文本
- *   · jdk.localedata  - 中文区域与日期格式
- */
-const char* const kRequiredModules[] = {
-    "java.base",
-    "java.compiler",
-    "java.datatransfer",
-    "java.desktop",
-    "java.instrument",
-    "java.logging",
-    "java.management",
-    "java.naming",
-    "java.net.http",
-    "java.prefs",
-    "java.security.jgss",
-    "java.security.sasl",
-    "java.sql",
-    "java.transaction.xa",
-    "java.xml",
-    "jdk.charsets",
-    "jdk.crypto.ec",
-    "jdk.crypto.cryptoki",
-    "jdk.crypto.mscapi",
-    "jdk.localedata",
-    "jdk.management",
-    "jdk.naming.dns",
-    "jdk.unsupported",
-    "jdk.zipfs"
-};
-
-/**
  * 判断 JRE 是否真的可用
  *
+ * 说明：
+ *   · 模块清单与解析统一由 JavaModules 负责，
+ *     这里不再维护第二份副本，避免改一处漏一处
+ *
  * @param dir     JRE 根目录
- * @param missing 输出：缺失的模块名（顿号分隔）；可为空指针
+ * @param missing 输出：缺失的模块名或失败原因；可为空指针
  * @return 能正常列出模块且包含全部必需模块时返回 true
  */
 bool jreUsable(const QString& dir, QString* missing = nullptr) {
@@ -86,43 +52,19 @@ bool jreUsable(const QString& dir, QString* missing = nullptr) {
         return false;
     }
 
-    // --list-modules 输出到 stdout，每行形如 java.base@17.0.12
-    const std::string cmd = "\"" + javaExe.toStdString() + "\" --list-modules";
-    const ProcessResult result = ProcessLauncher::executeAndWait(cmd, "", nullptr);
-    if (result.exitCode != 0) {
-        if (missing != nullptr) *missing = "镜像无法启动";
+    const JavaModuleReport report =
+        JavaModules::inspect(javaExe.toStdString());
+    if (!report.launched) {
+        if (missing != nullptr) {
+            *missing = QString::fromStdString(report.describe());
+        }
         return false;
     }
-
-    std::set<std::string> present;
-    std::size_t start = 0;
-    while (start < result.output.size()) {
-        std::size_t end = result.output.find('\n', start);
-        if (end == std::string::npos) end = result.output.size();
-
-        std::string line = result.output.substr(start, end - start);
-        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
-            line.pop_back();
+    if (!report.missing.empty()) {
+        if (missing != nullptr) {
+            *missing = QString::fromStdString(
+                JavaModules::join(report.missing));
         }
-        while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) {
-            line.erase(line.begin());
-        }
-
-        const std::size_t at = line.find('@');
-        if (at != std::string::npos) present.insert(line.substr(0, at));
-
-        start = end + 1;
-    }
-
-    QStringList lack;
-    for (const char* module : kRequiredModules) {
-        if (present.find(module) == present.end()) {
-            lack << QString::fromLatin1(module);
-        }
-    }
-
-    if (!lack.isEmpty()) {
-        if (missing != nullptr) *missing = lack.join("、");
         return false;
     }
     return true;

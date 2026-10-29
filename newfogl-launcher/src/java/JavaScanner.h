@@ -6,7 +6,7 @@
 /**
  * JavaScanner.h - 本机 Java 的发现与校验
  *
- * 文档依据：04 号文档 13.1 节（Java 选择）
+ * 文档依据：04 号文档 13.4 节（Java 运行时校验）
  *
  * 职责：
  *   · 列出候选目录（照抄 PCL 的清单，含其它启动器自带的运行时）
@@ -15,7 +15,8 @@
  *
  * 不负责：
  *   · 决定用哪个 Java（由 JavaResolver 负责）
- *   · 内置 JRE 的释放与模块校验（由 RuntimeDeployer 负责）
+ *   · 模块清单体检（由 JavaModules 负责，JavaResolver 选择时调用）
+ *   · 内置 JRE 的释放（由 RuntimeDeployer 负责）
  *
  * 依赖：
  *   · ProcessLauncher / PathResolver / Logger
