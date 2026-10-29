@@ -7,12 +7,10 @@
 
 class NFListWidget;
 class NFButton;
-class NFSwitch;
 class QLabel;
 class QLineEdit;
-class QTimer;
-class QMimeData;
 class QListWidgetItem;
+class QVBoxLayout;
 class QDragEnterEvent;
 class QDragMoveEvent;
 class QDragLeaveEvent;
@@ -22,12 +20,15 @@ class QDropEvent;
  * ModManagePage.h - 实例 Mod 管理页面
  *
  * 职责：
- *   · 用 QDir 扫描当前实例的 mods 目录，列出 jar 及其禁用态（.jar.disabled）
- *   · 用 ModJarReader 读出 modid、显示名与图标，列表按显示名与图标呈现
- *   · 提供搜索过滤、刷新、打开 mods 文件夹
- *   · 选中某个 Mod 后在详情区显示图标、文件名、体积与元数据，并提供启用开关与删除
- *   · 接受从资源管理器拖入的 jar，自动复制到当前实例的 mods 目录
- *   · 长按左键进入多选模式，启用与删除可批量作用于全部选中项
+ *   · 扫描当前实例的 mods 目录，列出 jar（含 .jar.disabled 禁用态）与待下载占位项
+ *   · 列表行两行呈现：显示名 + "modid · 版本 · 加载器 · 体积"；
+ *     禁用行主文字加删除线并挂图标角标
+ *   · 搜索过滤 + 状态过滤标签（全部 / 启用 / 禁用 / 待下载，带计数）
+ *   · 点选即切换选中（PCL 式），Ctrl / Shift 加选与范围选，
+ *     按住左键跨行滑动批量选
+ *   · 选中非空时列表底部浮出操作条：启用 / 禁用 / 删除 / 取消选择
+ *   · 每行悬停右侧浮出操作按钮：打开 / 启用|禁用|下载 / 删除
+ *   · 接受拖入 jar 与「从文件安装」导入，重名自动追加序号
  *
  * 不负责：
  *   · 元数据解析细节（由 ModJarReader 负责）
@@ -35,19 +36,17 @@ class QDropEvent;
  *   · 联网下载 Mod
  *
  * 依赖：
- *   · ModJarReader - 读取 modid、显示名与图标字节
- *   · PathResolver - 推导实例 mods 目录
- *   · FileUtil - 目录创建
- *   · NFListWidget / NFButton / NFSwitch / NFDialog - 自绘控件
+ *   · ModJarReader / PendingMod / PathResolver / FileUtil
+ *   · NFListWidget / NFButton / NFDialog
  *
  * 被依赖：
  *   · InstanceSettingsPage - 作为"Mod 管理"子页面嵌入
  *
  * 说明：
  *   · 启用与禁用通过重命名实现：xxx.jar 与 xxx.jar.disabled 互相改名
- *   · 元数据缺失时优雅回退：显示名退回文件名
- *   · 拖入重名时不覆盖，改为追加 (2)、(3) 之类的序号
- *   · 长按判定放在本页的事件过滤器里，不改动共用的 NFListWidget
+ *   · 删除前弹 NFDialog 二次确认：本项目删除是永久删除，
+ *     比 PCL 的"默认进回收站"策略更保守
+ *   · 过滤标签与搜索可叠加；没有对应项的标签自动收起
  *
  * @author NewFogL
  * @since 1.0.0
@@ -71,43 +70,15 @@ public:
     void setInstanceName(const QString& instanceName);
 
 protected:
-    /**
-     * 拖动进入时判断是否为可导入的 jar，是则显示导入提示层
-     *
-     * @param event 拖拽事件
-     */
     void dragEnterEvent(QDragEnterEvent *event) override;
-
-    /**
-     * 拖动移动中持续保持接受状态
-     *
-     * @param event 拖拽事件
-     */
     void dragMoveEvent(QDragMoveEvent *event) override;
-
-    /**
-     * 拖动离开时收起提示层
-     *
-     * @param event 拖拽事件
-     */
     void dragLeaveEvent(QDragLeaveEvent *event) override;
-
-    /**
-     * 松开鼠标时把 jar 复制到当前实例的 mods 目录
-     *
-     * @param event 拖拽事件
-     */
     void dropEvent(QDropEvent *event) override;
-
-    /**
-     * 尺寸变化时让提示层铺满整页
-     *
-     * @param event 尺寸事件
-     */
     void resizeEvent(QResizeEvent *event) override;
 
     /**
-     * 监听列表 viewport 的鼠标事件，实现长按进入多选与单击切换选中
+     * 监听列表 viewport 的鼠标事件：
+     * 点选切换、空白清空、悬停操作按钮命中、按住左键跨行滑动批量选
      *
      * @param watched 被监听对象
      * @param event   事件
@@ -116,6 +87,9 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    // 状态过滤（与搜索可叠加）
+    enum class Filter { All, Enabled, Disabled, Pending };
+
     /**
      * 初始化界面布局
      */
@@ -128,79 +102,163 @@ private:
 
     /**
      * 扫描当前实例的 mods 目录并重建列表
-     *
-     * 每个 jar 都会读取一次元数据以取得显示名与图标
      */
     void reloadMods();
 
-    /**
-     * 按关键字过滤列表项（仅控制显隐，不重新扫描磁盘）
-     *
-     * @param keyword 关键字，为空则全部显示
-     */
-    void applyFilter(const QString& keyword);
+    // ======================== 过滤与搜索 ========================
 
     /**
-     * 根据当前选中项刷新详情区
-     *
-     * 多选 2 项以上时改为显示选中数量与合计体积
+     * 按当前搜索词与过滤标签刷新列表显隐
      */
-    void refreshDetail();
+    void applyFilter();
 
     /**
-     * 刷新顶部计数文字
+     * 判断某项是否命中搜索词（显示名与 modid 都参与匹配）
      */
-    void updateCountLabel();
+    bool matchesSearch(const QListWidgetItem* item, const QString& key) const;
 
     /**
-     * 进入多选模式
+     * 判断某项是否符合当前过滤标签
      */
-    void enterMultiSelect();
+    bool matchesFilter(const QListWidgetItem* item) const;
 
     /**
-     * 退出多选模式并清空选中
+     * 刷新四个过滤标签的计数文字与显隐，并处理空状态提示
      */
-    void exitMultiSelect();
+    void updateFilterChips();
+
+    /**
+     * 设置标签文字并按文字宽度收紧按钮宽度
+     */
+    void setChip(NFButton* chip, const QString& text);
+
+    // ======================== 选中与浮动操作条 ========================
+
+    /**
+     * 按当前选中状态刷新浮动操作条（显隐、按钮可用性）
+     */
+    void refreshSelectionUi();
+
+    /**
+     * 把浮动操作条定位到页面底部居中
+     */
+    void positionSelectBar();
+
+    /**
+     * 把空状态提示定位到列表中央区域
+     */
+    void positionEmptyLabel();
+
+    /**
+     * 全选或清空当前可见项
+     */
+    void selectAllVisible(bool on);
+
+    /**
+     * "全选"按钮的 toggle 语义：已全部选中则清空，否则全选
+     */
+    void toggleSelectAll();
 
     /**
      * 取出当前操作的目标项
      *
-     * 多选模式取全部选中项，单选模式取当前项，均排除被搜索隐藏的项
-     *
-     * @return 目标项列表
+     * 取全部选中项并排除被搜索过滤隐藏的项；
+     * 没有任何选中时退回当前项，保证单行流程照旧可用
      */
     QList<QListWidgetItem*> targetItems() const;
 
+    // ======================== 操作 ========================
+
+    /**
+     * 批量启用 / 禁用（重命名实现），失败时弹提示
+     */
+    void applyEnable(const QList<QListWidgetItem*>& items, bool on);
+
+    /**
+     * 批量删除：先弹二次确认，再逐个删除
+     */
+    void doDelete(const QList<QListWidgetItem*>& items);
+
+    /**
+     * 打开待下载占位项的下载页
+     */
+    void openPendingUrl(const QListWidgetItem* item);
+
+    /**
+     * 在资源管理器中定位并选中某项的文件
+     */
+    void openLocation(const QListWidgetItem* item);
+
+    /**
+     * 处理行内悬停按钮点击
+     */
+    void handleRowAction(const QString& action, QListWidgetItem* item);
+
+    // ======================== 导入 ========================
+
+    /**
+     * 把一组源文件复制进当前实例的 mods 目录
+     *
+     * 只收 jar，重名自动追加 (2)、(3) 之类的序号，真文件到位后清理同名占位项
+     *
+     * @param sources  源文件路径列表
+     * @param imported 成功导入的文件名（输出）
+     * @param skipped  非 jar 而跳过的文件名（输出）
+     * @param failed   复制失败的文件名（输出）
+     */
+    void importJars(const QStringList& sources,
+                    QStringList& imported,
+                    QStringList& skipped,
+                    QStringList& failed);
+
+    /**
+     * 导入结束后弹结果弹窗（三类都为空时不打扰）
+     */
+    void reportImport(const QStringList& imported,
+                      const QStringList& skipped,
+                      const QStringList& failed);
+
     /**
      * 推导当前实例的 mods 目录
-     *
-     * @return mods 目录路径；未选择实例时返回空字符串
      */
     QString modsDirPath() const;
 
-    QLineEdit    *searchEdit_;
-    NFListWidget *modList_;
-    QLabel       *countLabel_;
-    NFButton     *btnExitMulti_; // 仅多选模式可见
+    // ======================== 控件 ========================
 
-    QLabel   *detailIcon_;
-    QLabel   *detailName_;
-    QLabel   *detailMeta_;
-    QLabel   *detailDesc_;
-    QWidget  *actionBar_;   // 操作行容器，固定高度以稳定卡片高度
-    QLabel   *enableLabel_; // 「启用」文字，与开关一同显隐
-    NFSwitch *enableSwitch_;
-    NFButton *btnOpenPage_; // 「打开下载页」，仅待下载占位项可见
-    NFButton *btnDelete_;
+    QLineEdit    *searchEdit_   = nullptr;
+    NFButton     *btnOpenFolder_ = nullptr;
+    NFButton     *btnInstall_   = nullptr;
+    NFButton     *btnRefresh_   = nullptr;
+    NFButton     *btnSelectAll_ = nullptr;
 
-    QLabel *dragOverlay_; // 拖拽悬停时的整页提示层，平时隐藏
+    NFButton     *chipAll_      = nullptr;
+    NFButton     *chipEnabled_  = nullptr;
+    NFButton     *chipDisabled_ = nullptr;
+    NFButton     *chipPending_  = nullptr;
 
-    // 长按判定
-    QTimer          *longPressTimer_;
-    QListWidgetItem *pressItem_ = nullptr;
-    QPoint           pressPos_;
-    bool             multiSelectMode_ = false;
+    NFListWidget *modList_      = nullptr;
+    QLabel       *emptyLabel_   = nullptr;
 
+    QWidget      *selectBar_    = nullptr;
+    QLabel       *barLabel_     = nullptr;
+    NFButton     *barEnable_    = nullptr;
+    NFButton     *barDisable_   = nullptr;
+    NFButton     *barDelete_    = nullptr;
+    NFButton     *barClear_     = nullptr;
+
+    QLabel       *dragOverlay_  = nullptr;
+
+    // 页面主布局：底部边距随浮动操作条显隐调整
+    QVBoxLayout *pageLayout_    = nullptr;
+
+    // 按住左键跨行滑动批量选的状态
+    bool   swipeActive_   = false;
+    int    swipeAnchor_   = -1;   // 按下所在行
+    int    swipeLast_     = -1;   // 最近一次滑动经过的行
+    bool   swipeTarget_   = false; // 滑动要批量设置的目标选中态
+    QPoint swipePressPos_;         // 按下时的视口坐标，超过容差才算滑动
+    int    lastClickRow_  = -1;   // 最近一次普通单击的行，Shift 范围选的起点
+
+    Filter  activeFilter_ = Filter::All;
     QString instanceName_;
-    bool    loading_ = false; // 程序化填充与回填期间置真，避免误触发启用逻辑
 };

@@ -4,7 +4,6 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
-#include <QTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -12,6 +11,7 @@
 #include <QPixmap>
 #include <QIcon>
 #include <QMouseEvent>
+#include <QItemSelectionModel>
 #include <QDesktopServices>
 #include <QUrl>
 #include <QMimeData>
@@ -19,10 +19,15 @@
 #include <QDragMoveEvent>
 #include <QDragLeaveEvent>
 #include <QDropEvent>
+#include <QProcess>
+#include <QFileDialog>
+#include <QShortcut>
+#include <QKeySequence>
+#include <QFontMetrics>
+#include <QGraphicsDropShadowEffect>
 
 #include "NFListWidget.h"
 #include "NFButton.h"
-#include "NFSwitch.h"
 #include "NFDialog.h"
 #include "NFTheme.h"
 #include "resource/ModJarReader.h"
@@ -37,20 +42,25 @@ const QLatin1String kDisabledSuffix(".disabled");
 
 // 列表项存放的数据角色
 constexpr int kRoleFilePath    = Qt::UserRole;      // 完整文件路径
-constexpr int kRoleDisabled    = Qt::UserRole + 1;  // 是否处于禁用态
 constexpr int kRoleModId       = Qt::UserRole + 2;  // modid
 constexpr int kRoleVersion     = Qt::UserRole + 3;  // 版本号
 constexpr int kRoleLoader      = Qt::UserRole + 4;  // 加载器归属
 constexpr int kRolePending     = Qt::UserRole + 5;  // 是否为待下载占位项
 constexpr int kRolePendingUrl  = Qt::UserRole + 6;  // 占位项的下载 / 项目页地址
 constexpr int kRolePendingDesc = Qt::UserRole + 7;  // 占位项的详细说明
+// 禁用态角色与列表绘制代理共用同一定义
+constexpr int kRoleDisabled    = NFListWidget::kRoleDisabled;
 
-constexpr int kListIconSize    = 24;  // 列表图标尺寸，需与 NFListWidget 的绘制代理一致
-constexpr int kDetailIconSize  = 56;  // 详情区图标尺寸
-constexpr int kActionBarHeight = 32;  // 操作行固定高度，保证控件显隐时卡片不跳动
+constexpr int kListIconSize = 24;  // 列表图标尺寸，与 NFListWidget 绘制代理一致
+constexpr int kIconPixSize  = 48;  // 图标按 2 倍像素生成，高分屏缩放后更清晰
 
-constexpr int kLongPressMs   = 400;  // 长按判定时长
-constexpr int kLongPressSlop = 12;   // 长按期间允许的位移，超过即视为拖动
+// 浮动操作条几何
+constexpr int kBarHeight    = 48;   // 操作条高度
+constexpr int kBarBottomGap = 10;   // 操作条底边距页面底边
+constexpr int kBarReserve   = 76;   // 操作条可见时页面主布局保留的底部边距
+
+// 按下后位移超过该值（曼哈顿距离）才算跨行滑动
+constexpr int kSwipeSlop = 4;
 
 /**
  * 把文件名规整为可读的显示名
@@ -81,7 +91,7 @@ QIcon makeIcon(const QByteArray& data) {
     QPixmap pix;
     if (!pix.loadFromData(data)) return QIcon();
 
-    return QIcon(pix.scaled(kDetailIconSize, kDetailIconSize,
+    return QIcon(pix.scaled(kIconPixSize, kIconPixSize,
                             Qt::KeepAspectRatio, Qt::SmoothTransformation));
 }
 
@@ -111,16 +121,21 @@ bool hasLocalJar(const QMimeData *mime) {
  * ModManagePage.cpp - Mod 管理页面实现
  *
  * 职责：
- *   · setupUi：工具条分两行（搜索一行、按钮一行）+ Mod 列表 + 详情卡片
- *   · reloadMods：用 QDir 扫描 mods 目录，逐个读取元数据后重建列表
- *   · refreshDetail：无选中时隐藏启用开关与删除按钮，有选中时回填信息
- *   · 长按左键可进入多选模式；实际选中多于一个时，启用与删除自动按批量处理
+ *   · setupUi：工具条（搜索 + 打开文件夹 / 从文件安装 / 刷新 / 全选）
+ *     + 状态过滤标签 + 列表 + 空状态提示 + 底部浮动操作条
+ *   · reloadMods：用 QDir 扫描 mods 目录，逐个读取元数据后重建列表，
+ *     普通 Mod 行两行呈现（显示名 + "modid · 版本 · 加载器 · 体积"）
+ *   · 选中：单击切换选中（PCL 式，再点取消），Ctrl 加选，Shift 范围选，
+ *     按住左键跨行滑动批量选，Ctrl+A 全选可见项，Esc 清空选择
+ *   · 选中非空时底部浮出操作条：计数 + 启用 / 禁用 / 删除 / 取消选择，
+ *     按钮可用性按选中集合内容实时计算
+ *   · 每行悬停右侧浮出操作按钮：打开 / 启用|禁用|下载 / 删除
  *   · dropEvent：把拖入的 jar 复制进当前实例的 mods 目录
  *
  * 说明：
- *   · "打开 mod 文件夹" 与 "全选" 常驻显示，分居按钮行左右两端，不会被其它控件推走
- *   · 是否按批量处理以"实际选中数量"为准，不取决于是否走过长按入口
- *   · 全选按钮只作用于当前可见项，被搜索过滤掉的不会被选中
+ *   · 启用与禁用通过重命名实现，数据层逻辑与旧版一致
+ *   · 删除是永久删除，比 PCL 的"默认进回收站"更保守，因此保留二次确认
+ *   · 搜索与过滤标签可叠加；没有对应项的标签自动收起
  *   · 全部颜色取自 NFTheme，本文件不再出现字面色号
  *
  * @author NewFogL
@@ -132,23 +147,25 @@ ModManagePage::ModManagePage(QWidget *parent) : QWidget(parent) {
     setAcceptDrops(true);
     setupUi();
     setupStyle();
-    reloadMods();
 
-    // 长按计时器：按下后启动，到点即进入多选模式
-    longPressTimer_ = new QTimer(this);
-    longPressTimer_->setSingleShot(true);
-    longPressTimer_->setInterval(kLongPressMs);
-    connect(longPressTimer_, &QTimer::timeout, this, [this]() {
-        longPressTimer_->stop();
-        if (!pressItem_) return;
+    // 列表的鼠标事件由本页接管：点选切换、滑动选、悬停按钮命中都自己实现
+    modList_->viewport()->installEventFilter(this);
 
-        enterMultiSelect();
-        pressItem_->setSelected(true);
-        refreshDetail();
+    // 快捷键只在列表持有焦点时生效，避免与搜索框的 Ctrl+A / Esc 冲突
+    auto *selectAllShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_A), this);
+    connect(selectAllShortcut, &QShortcut::activated, this, [this]() {
+        if (modList_->hasFocus()) selectAllVisible(true);
     });
 
-    // 长按判定需要盯着列表的鼠标事件
-    modList_->viewport()->installEventFilter(this);
+    auto *clearShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+    connect(clearShortcut, &QShortcut::activated, this, [this]() {
+        if (modList_->hasFocus()) {
+            modList_->clearSelection();
+            modList_->setCurrentRow(-1);
+        }
+    });
+
+    reloadMods();
 }
 
 void ModManagePage::setInstanceName(const QString& instanceName) {
@@ -164,126 +181,147 @@ QString ModManagePage::modsDirPath() const {
 }
 
 void ModManagePage::setupUi() {
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(20, 20, 20, 20);
-    layout->setSpacing(15);
+    pageLayout_ = new QVBoxLayout(this);
+    pageLayout_->setContentsMargins(20, 20, 20, 20);
+    pageLayout_->setSpacing(12);
 
-    // ===== 1. 工具条（两行） =====
+    // ===== 1. 工具条 =====
     auto *toolbar = new QWidget(this);
     toolbar->setObjectName("modToolbar");
     auto *toolLayout = new QVBoxLayout(toolbar);
     toolLayout->setContentsMargins(15, 12, 15, 12);
     toolLayout->setSpacing(10);
 
-    // 第一行：搜索框独占一行
     searchEdit_ = new QLineEdit(toolbar);
     searchEdit_->setPlaceholderText("搜索 Mod…（支持 modid 与显示名）");
     searchEdit_->setClearButtonEnabled(true);
     toolLayout->addWidget(searchEdit_);
 
-    // 第二行：按钮行。左端常驻"打开 mod 文件夹"，右端常驻"全选"
+    // 按钮行：左端操作按钮，右端全选
     auto *buttonRow = new QHBoxLayout();
     buttonRow->setSpacing(12);
 
-    auto *btnOpen = new NFButton("打开 mod 文件夹", toolbar);
-    btnOpen->setStyleType(NFButton::StyleType::Outline);
-    btnOpen->setFixedHeight(30);
+    // NFButton 没有 sizeHint 覆盖，宽度必须显式给定，否则会被布局撑满
+    btnOpenFolder_ = new NFButton("打开文件夹", toolbar);
+    btnOpenFolder_->setStyleType(NFButton::StyleType::Outline);
+    btnOpenFolder_->setFixedHeight(30);
+    btnOpenFolder_->setFixedWidth(96);
 
-    auto *btnRefresh = new NFButton("刷新", toolbar);
-    btnRefresh->setStyleType(NFButton::StyleType::Outline);
-    btnRefresh->setFixedHeight(30);
+    btnInstall_ = new NFButton("从文件安装", toolbar);
+    btnInstall_->setStyleType(NFButton::StyleType::Outline);
+    btnInstall_->setFixedHeight(30);
+    btnInstall_->setFixedWidth(96);
 
-    // 选中多于一个时才出现；它长在左组，不会把两端的按钮推走
-    btnExitMulti_ = new NFButton("退出多选", toolbar);
-    btnExitMulti_->setStyleType(NFButton::StyleType::Outline);
-    btnExitMulti_->setFixedHeight(30);
-    btnExitMulti_->hide();
+    btnRefresh_ = new NFButton("刷新", toolbar);
+    btnRefresh_->setStyleType(NFButton::StyleType::Outline);
+    btnRefresh_->setFixedHeight(30);
+    btnRefresh_->setFixedWidth(64);
 
-    countLabel_ = new QLabel(toolbar);
-    countLabel_->setObjectName("modCount");
+    btnSelectAll_ = new NFButton("全选", toolbar);
+    btnSelectAll_->setStyleType(NFButton::StyleType::Outline);
+    btnSelectAll_->setFixedHeight(30);
+    btnSelectAll_->setFixedWidth(64);
 
-    auto *btnSelectAll = new NFButton("全选", toolbar);
-    btnSelectAll->setStyleType(NFButton::StyleType::Outline);
-    btnSelectAll->setFixedHeight(30);
-
-    buttonRow->addWidget(btnOpen);
-    buttonRow->addWidget(btnRefresh);
-    buttonRow->addWidget(btnExitMulti_);
+    buttonRow->addWidget(btnOpenFolder_);
+    buttonRow->addWidget(btnInstall_);
+    buttonRow->addWidget(btnRefresh_);
     buttonRow->addStretch();
-    buttonRow->addWidget(countLabel_);
-    buttonRow->addWidget(btnSelectAll);
-
+    buttonRow->addWidget(btnSelectAll_);
     toolLayout->addLayout(buttonRow);
-    layout->addWidget(toolbar);
+    pageLayout_->addWidget(toolbar);
 
-    // ===== 2. Mod 列表 =====
+    // ===== 2. 状态过滤标签行 =====
+    auto *chipRow = new QHBoxLayout();
+    chipRow->setSpacing(8);
+
+    auto makeChip = [this](const QString& text) {
+        auto *chip = new NFButton(text, this);
+        chip->setStyleType(NFButton::StyleType::Outline);
+        chip->setFixedHeight(26);
+        chip->setFontSize(12);
+        chip->setFixedWidth(60); // 初值，setChip() 会按文字收紧
+        chip->hide();            // 初值，updateFilterChips() 决定显隐
+        return chip;
+    };
+
+    chipAll_      = makeChip("全部");
+    chipEnabled_  = makeChip("启用");
+    chipDisabled_ = makeChip("禁用");
+    chipPending_  = makeChip("待下载");
+
+    chipRow->addWidget(chipAll_);
+    chipRow->addWidget(chipEnabled_);
+    chipRow->addWidget(chipDisabled_);
+    chipRow->addWidget(chipPending_);
+    chipRow->addStretch();
+    pageLayout_->addLayout(chipRow);
+
+    // ===== 3. Mod 列表 =====
     modList_ = new NFListWidget(this);
     modList_->setObjectName("modList");
     modList_->setIconSize(QSize(kListIconSize, kListIconSize));
-    // 放开多选，Ctrl / Shift 点击也能用；单次单击仍按单选处理
+    // 放开多选；单击切换 / Ctrl / Shift / 滑动具体语义由本页 eventFilter 实现
     modList_->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    layout->addWidget(modList_, 1);
+    // 行内悬停按钮只对本页打开，版本选择等其它列表页保持默认关闭
+    modList_->setRowActionsEnabled(true);
+    pageLayout_->addWidget(modList_, 1);
 
-    // ===== 3. 详情卡片 =====
-    auto *detail = new QWidget(this);
-    detail->setObjectName("modDetail");
-    auto *detailLayout = new QHBoxLayout(detail);
-    detailLayout->setContentsMargins(15, 15, 15, 15);
-    detailLayout->setSpacing(15);
+    // 空状态提示：铺在列表中央，不拦截鼠标
+    emptyLabel_ = new QLabel(this);
+    emptyLabel_->setObjectName("emptyLabel");
+    emptyLabel_->setAlignment(Qt::AlignCenter);
+    emptyLabel_->setWordWrap(true);
+    emptyLabel_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    emptyLabel_->hide();
 
-    // 左侧图标
-    detailIcon_ = new QLabel(detail);
-    detailIcon_->setObjectName("modIcon");
-    detailIcon_->setFixedSize(kDetailIconSize, kDetailIconSize);
-    detailIcon_->setAlignment(Qt::AlignCenter);
+    // ===== 4. 底部浮动操作条（不进布局，手动定位） =====
+    selectBar_ = new QWidget(this);
+    selectBar_->setObjectName("selectBar");
+    selectBar_->setFixedHeight(kBarHeight);
+    auto *barLayout = new QHBoxLayout(selectBar_);
+    barLayout->setContentsMargins(16, 0, 16, 0);
+    barLayout->setSpacing(8);
 
-    // 右侧文字与操作
-    auto *textLayout = new QVBoxLayout();
-    textLayout->setSpacing(6);
+    barLabel_ = new QLabel(selectBar_);
+    barLabel_->setObjectName("barLabel");
+    barLabel_->setFixedWidth(110); // 留出"已选择 999 个"的宽度
 
-    detailName_ = new QLabel("未选择 Mod", detail);
-    detailName_->setObjectName("modName");
+    barEnable_ = new NFButton("启用", selectBar_);
+    barEnable_->setStyleType(NFButton::StyleType::Normal);
+    barEnable_->setFixedHeight(30);
+    barEnable_->setFixedWidth(64);
 
-    detailMeta_ = new QLabel("在列表中选择一个 Mod 查看详情，或长按左键进入多选", detail);
-    detailMeta_->setObjectName("modMeta");
+    barDisable_ = new NFButton("禁用", selectBar_);
+    barDisable_->setStyleType(NFButton::StyleType::Normal);
+    barDisable_->setFixedHeight(30);
+    barDisable_->setFixedWidth(64);
 
-    detailDesc_ = new QLabel(detail);
-    detailDesc_->setObjectName("modDesc");
-    detailDesc_->setWordWrap(true);
+    barDelete_ = new NFButton("删除", selectBar_);
+    barDelete_->setStyleType(NFButton::StyleType::Danger);
+    barDelete_->setFixedHeight(30);
+    barDelete_->setFixedWidth(64);
 
-    // 操作行单独套一层容器并锁死高度：内部控件随选中状态显隐，卡片高度不跳
-    actionBar_ = new QWidget(detail);
-    actionBar_->setFixedHeight(kActionBarHeight);
-    auto *actionRow = new QHBoxLayout(actionBar_);
-    actionRow->setContentsMargins(0, 0, 0, 0);
-    actionRow->setSpacing(10);
+    barClear_ = new NFButton("取消选择", selectBar_);
+    barClear_->setStyleType(NFButton::StyleType::Outline);
+    barClear_->setFixedHeight(30);
+    barClear_->setFixedWidth(96);
 
-    enableLabel_ = new QLabel("启用", actionBar_);
-    enableSwitch_ = new NFSwitch(actionBar_);
-    btnOpenPage_ = new NFButton("打开下载页", actionBar_);
-    btnOpenPage_->setStyleType(NFButton::StyleType::Outline);
-    btnOpenPage_->setFixedHeight(32);
-    btnOpenPage_->hide(); // 只有待下载占位项才显示
-    btnDelete_ = new NFButton("删除", actionBar_);
-    btnDelete_->setStyleType(NFButton::StyleType::Danger);
-    btnDelete_->setFixedHeight(32);
+    barLayout->addWidget(barLabel_);
+    barLayout->addStretch();
+    barLayout->addWidget(barEnable_);
+    barLayout->addWidget(barDisable_);
+    barLayout->addWidget(barDelete_);
+    barLayout->addWidget(barClear_);
 
-    actionRow->addWidget(enableLabel_);
-    actionRow->addWidget(enableSwitch_);
-    actionRow->addStretch();
-    actionRow->addWidget(btnOpenPage_);
-    actionRow->addWidget(btnDelete_);
+    // 阴影把操作条从列表上"托"起来
+    auto *barShadow = new QGraphicsDropShadowEffect(this);
+    barShadow->setBlurRadius(18);
+    barShadow->setOffset(0, 3);
+    barShadow->setColor(QColor(31, 31, 31, 64));
+    selectBar_->setGraphicsEffect(barShadow);
+    selectBar_->hide();
 
-    textLayout->addWidget(detailName_);
-    textLayout->addWidget(detailMeta_);
-    textLayout->addWidget(detailDesc_, 1);
-    textLayout->addWidget(actionBar_);
-
-    detailLayout->addWidget(detailIcon_);
-    detailLayout->addLayout(textLayout, 1);
-    layout->addWidget(detail);
-
-    // ===== 4. 拖拽提示层 =====
+    // ===== 5. 拖拽提示层 =====
     dragOverlay_ = new QLabel("松开鼠标即可导入到当前实例", this);
     dragOverlay_->setObjectName("dragOverlay");
     dragOverlay_->setAlignment(Qt::AlignCenter);
@@ -292,16 +330,12 @@ void ModManagePage::setupUi() {
     dragOverlay_->setGeometry(rect());
     dragOverlay_->hide();
 
-    // ===== 5. 信号与槽 =====
-    connect(searchEdit_, &QLineEdit::textChanged, this, [this](const QString& text) {
-        applyFilter(text);
+    // ===== 6. 信号与槽 =====
+    connect(searchEdit_, &QLineEdit::textChanged, this, [this](const QString&) {
+        applyFilter();
     });
 
-    connect(btnRefresh, &NFButton::clicked, this, [this]() { reloadMods(); });
-
-    connect(btnExitMulti_, &NFButton::clicked, this, [this]() { exitMultiSelect(); });
-
-    connect(btnOpen, &NFButton::clicked, this, [this]() {
+    connect(btnOpenFolder_, &NFButton::clicked, this, [this]() {
         const QString dirPath = modsDirPath();
         if (dirPath.isEmpty()) {
             NFDialog dlg("提示", "请先选择一个实例。", false, this);
@@ -315,348 +349,112 @@ void ModManagePage::setupUi() {
         QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
     });
 
-    // 全选：只处理当前可见项；全部已选中时再点一次即取消全选并退出多选
-    connect(btnSelectAll, &NFButton::clicked, this, [this]() {
-        QList<QListWidgetItem*> visibleItems;
-        for (int i = 0; i < modList_->count(); ++i) {
-            QListWidgetItem* item = modList_->item(i);
-            if (!item->isHidden()) visibleItems.append(item);
-        }
-        if (visibleItems.isEmpty()) return;
-
-        bool allSelected = true;
-        for (QListWidgetItem* item : visibleItems) {
-            if (!item->isSelected()) {
-                allSelected = false;
-                break;
-            }
-        }
-
-        if (allSelected) {
-            // 取消全选：清空选中并退出多选
-            exitMultiSelect();
-            return;
-        }
-
-        // 批量选中期间屏蔽信号，避免每设一项都触发一次详情刷新
-        multiSelectMode_ = true;
-        modList_->blockSignals(true);
-        for (QListWidgetItem* item : visibleItems) item->setSelected(true);
-        modList_->blockSignals(false);
-
-        refreshDetail();
-    });
-
-    connect(modList_, &QListWidget::itemSelectionChanged, this,
-        [this]() { refreshDetail(); });
-
-    // 启用开关：逐项按当前状态决定是否改名，混杂选中也不能误伤
-    connect(enableSwitch_, &NFSwitch::toggled, this, [this](bool on) {
-        if (loading_) return; // 回填详情时触发的信号，不动磁盘
-
-        const QList<QListWidgetItem*> items = targetItems();
-        if (items.isEmpty()) return;
-
-        int failed = 0;
-        int changed = 0;
-        for (QListWidgetItem* item : items) {
-            // 占位文件不是 jar，不能被改名成启用状态
-            if (item->data(kRolePending).toBool()) continue;
-
-            const QString oldPath = item->data(kRoleFilePath).toString();
-            const bool isDisabled = oldPath.endsWith(kDisabledSuffix, Qt::CaseInsensitive);
-
-            // 已经是目标状态就跳过。
-            // 不能无条件改名：对正常 jar 取掉 .disabled 的长度会截断文件名，
-            // 对已禁用项再加后缀会变成 .jar.disabled.disabled
-            if (on == !isDisabled) continue;
-
-            const QString newPath = on
-                ? oldPath.left(oldPath.size() - kDisabledSuffix.size())
-                : oldPath + kDisabledSuffix;
-
-            if (QFile::rename(oldPath, newPath)) {
-                ++changed;
-            } else {
-                ++failed;
-            }
-        }
-
-        // 一项都不需要改：只把开关状态刷回与磁盘一致
-        if (changed == 0 && failed == 0) {
-            reloadMods();
-            return;
-        }
-
-        // 只要这次是批量语义（含 Ctrl 多选与全选），操作完就收拾干净
-        const bool wasBatch = multiSelectMode_ || items.size() > 1;
-        if (wasBatch) exitMultiSelect();
-        reloadMods();
-
-        if (failed > 0) {
-            NFDialog dlg("部分操作失败",
-                         QString("%1 个文件重命名失败，请确认未被游戏占用。").arg(failed),
-                         false, this);
-            dlg.exec();
-
-            // 单个操作失败时把开关拨回原位，避免状态与磁盘不符
-            if (!wasBatch) {
-                loading_ = true;
-                enableSwitch_->setOn(!on, false);
-                loading_ = false;
-            }
-        }
-    });
-
-    connect(btnDelete_, &NFButton::clicked, this, [this]() {
-        const QList<QListWidgetItem*> items = targetItems();
-        if (items.isEmpty()) return;
-
-        const QString message = (items.size() == 1)
-            ? "确定要删除 ["
-                  + QFileInfo(items.first()->data(kRoleFilePath).toString()).fileName()
-                  + "] 吗？\n删除后无法恢复。"
-            : QString("确定要删除选中的 %1 个 Mod 吗？\n删除后无法恢复。").arg(items.size());
-
-        NFDialog dlg("确认删除", message, false, this);
-        if (dlg.exec() != QDialog::Accepted) return;
-
-        int failed = 0;
-        for (QListWidgetItem* item : items) {
-            if (!QFile::remove(item->data(kRoleFilePath).toString())) ++failed;
-        }
-
-        if (multiSelectMode_ || items.size() > 1) exitMultiSelect();
-        reloadMods();
-
-        if (failed > 0) {
-            NFDialog err("部分删除失败",
-                         QString("%1 个文件删除失败，请关闭游戏后重试。").arg(failed),
-                         false, this);
-            err.exec();
-        }
-    });
-
-    // 打开下载页：占位项带着获取地址，点开交给系统浏览器
-    connect(btnOpenPage_, &NFButton::clicked, this, [this]() {
-        const QList<QListWidgetItem*> items = targetItems();
-        if (items.isEmpty()) return;
-
-        const QString url = items.first()->data(kRolePendingUrl).toString();
-        if (url.isEmpty()) {
-            NFDialog dlg("提示",
-                         "这个占位文件没有附带下载地址，请向整合包作者索取。",
-                         false, this);
+    connect(btnInstall_, &NFButton::clicked, this, [this]() {
+        const QString dirPath = modsDirPath();
+        if (dirPath.isEmpty()) {
+            NFDialog dlg("提示", "请先选择一个实例。", false, this);
             dlg.exec();
             return;
         }
-        QDesktopServices::openUrl(QUrl(url));
+
+        const QStringList files = QFileDialog::getOpenFileNames(
+            this, "从文件安装 Mod", QString(), "Mod 压缩包 (*.jar)");
+        if (files.isEmpty()) return;
+
+        // 用户真选了文件才建目录，避免取消选择也留下空目录
+        if (!NewFogL::FileUtil::exists(dirPath.toStdString())) {
+            NewFogL::FileUtil::createDirectories(dirPath.toStdString());
+        }
+
+        QStringList imported, skipped, failed;
+        importJars(files, imported, skipped, failed);
+        reloadMods();
+        reportImport(imported, skipped, failed);
+    });
+
+    connect(btnRefresh_, &NFButton::clicked, this, [this]() { reloadMods(); });
+    connect(btnSelectAll_, &NFButton::clicked, this, [this]() { toggleSelectAll(); });
+
+    connect(chipAll_, &NFButton::clicked, this, [this]() {
+        activeFilter_ = Filter::All;
+        applyFilter();
+    });
+    connect(chipEnabled_, &NFButton::clicked, this, [this]() {
+        activeFilter_ = Filter::Enabled;
+        applyFilter();
+    });
+    connect(chipDisabled_, &NFButton::clicked, this, [this]() {
+        activeFilter_ = Filter::Disabled;
+        applyFilter();
+    });
+    connect(chipPending_, &NFButton::clicked, this, [this]() {
+        activeFilter_ = Filter::Pending;
+        applyFilter();
+    });
+
+    connect(modList_, &QListWidget::itemSelectionChanged, this, [this]() {
+        refreshSelectionUi();
+    });
+
+    connect(barEnable_, &NFButton::clicked, this, [this]() {
+        applyEnable(targetItems(), true);
+    });
+    connect(barDisable_, &NFButton::clicked, this, [this]() {
+        applyEnable(targetItems(), false);
+    });
+    connect(barDelete_, &NFButton::clicked, this, [this]() {
+        doDelete(targetItems());
+    });
+    connect(barClear_, &NFButton::clicked, this, [this]() {
+        modList_->clearSelection();
+        modList_->setCurrentRow(-1);
     });
 }
 
-bool ModManagePage::eventFilter(QObject *watched, QEvent *event) {
-    if (watched != modList_->viewport())
-        return QWidget::eventFilter(watched, event);
+void ModManagePage::setupStyle() {
+    this->setStyleSheet(NFTheme::styleSheet(R"(
+        ModManagePage { background-color: @bgPage; }
 
-    switch (event->type()) {
-    case QEvent::MouseButtonPress: {
-        auto* mouseEvent = static_cast<QMouseEvent*>(event);
-        if (mouseEvent->button() != Qt::LeftButton) break;
-
-        const QPoint pos = mouseEvent->pos();
-        QListWidgetItem* item = modList_->itemAt(pos);
-
-        if (multiSelectMode_) {
-            // 多选模式下单击即切换该项，吃掉事件以免基类清掉其他选中项
-            if (item) {
-                item->setSelected(!item->isSelected());
-                refreshDetail();
-            }
-            return true;
+        QWidget#modToolbar {
+            background-color: @bgPanel;
+            border: 1px solid @borderSoft;
+            border-radius: 8px;
         }
 
-        // 空白处按下交给基类处理（清空选中）
-        if (!item) break;
-
-        // 记录长按起点，等着计时器判定
-        pressPos_ = pos;
-        pressItem_ = item;
-        longPressTimer_->start();
-        break;
-    }
-    case QEvent::MouseMove: {
-        if (longPressTimer_->isActive()) {
-            auto* mouseEvent = static_cast<QMouseEvent*>(event);
-            // 按住后鼠标挪动了就按拖动处理，取消长按判定
-            if ((mouseEvent->pos() - pressPos_).manhattanLength() > kLongPressSlop)
-                longPressTimer_->stop();
+        QLineEdit {
+            background-color: @bgInput;
+            border: 1px solid @borderInput;
+            border-radius: 4px;
+            padding: 6px;
+            font-size: 13px;
         }
-        break;
-    }
-    case QEvent::MouseButtonRelease: {
-        longPressTimer_->stop();
-        pressItem_ = nullptr;
-        if (multiSelectMode_)
-            return true; // 与多选模式下的按下配对，一并吃掉
-        break;
-    }
-    default:
-        break;
-    }
-
-    return QWidget::eventFilter(watched, event);
-}
-
-void ModManagePage::enterMultiSelect() {
-    if (multiSelectMode_) return;
-
-    multiSelectMode_ = true;
-    btnExitMulti_->show();
-    updateCountLabel();
-}
-
-void ModManagePage::exitMultiSelect() {
-    multiSelectMode_ = false;
-    btnExitMulti_->hide();
-
-    modList_->clearSelection();
-    modList_->setCurrentRow(-1);
-    updateCountLabel();
-    refreshDetail();
-}
-
-QList<QListWidgetItem*> ModManagePage::targetItems() const {
-    // 以"实际选中"为准：Ctrl 多选、长按多选、全选一视同仁
-    QList<QListWidgetItem*> candidates = modList_->selectedItems();
-
-    // 没有任何选中时退回当前项，保证单选流程照旧可用
-    if (candidates.isEmpty() && modList_->currentItem())
-        candidates.append(modList_->currentItem());
-
-    // 被搜索隐藏的项不该参与批量操作
-    QList<QListWidgetItem*> result;
-    for (QListWidgetItem* item : candidates) {
-        if (!item->isHidden()) result.append(item);
-    }
-    return result;
-}
-
-void ModManagePage::dragEnterEvent(QDragEnterEvent *event) {
-    if (!hasLocalJar(event->mimeData())) {
-        event->ignore();
-        return;
-    }
-
-    dragOverlay_->setGeometry(rect());
-    dragOverlay_->show();
-    dragOverlay_->raise();
-    event->acceptProposedAction();
-}
-
-void ModManagePage::dragMoveEvent(QDragMoveEvent *event) {
-    // 移动过程中持续接受，否则拖进页面后会再次被判定为"不接受"
-    if (hasLocalJar(event->mimeData())) event->acceptProposedAction();
-    else event->ignore();
-}
-
-void ModManagePage::dragLeaveEvent(QDragLeaveEvent *event) {
-    dragOverlay_->hide();
-    event->accept();
-}
-
-void ModManagePage::dropEvent(QDropEvent *event) {
-    dragOverlay_->hide();
-
-    const QMimeData *mime = event->mimeData();
-    if (!mime || !mime->hasUrls()) {
-        event->ignore();
-        return;
-    }
-
-    const QString dirPath = modsDirPath();
-    if (dirPath.isEmpty()) {
-        NFDialog dlg("提示", "请先选择一个实例。", false, this);
-        dlg.exec();
-        event->ignore();
-        return;
-    }
-
-    // 目录不存在时先建出来
-    if (!NewFogL::FileUtil::exists(dirPath.toStdString())) {
-        NewFogL::FileUtil::createDirectories(dirPath.toStdString());
-    }
-
-    QDir dir(dirPath);
-    QStringList imported; // 成功导入的文件名
-    QStringList skipped;  // 非 jar 而跳过的文件名
-    QStringList failed;   // 复制失败的文件名
-
-    const QList<QUrl> urls = mime->urls();
-    for (const QUrl& url : urls) {
-        if (!url.isLocalFile()) continue;
-
-        const QFileInfo sourceInfo(url.toLocalFile());
-        if (!sourceInfo.isFile()) continue;
-
-        // 只收 jar，其它类型一律跳过
-        if (!sourceInfo.fileName().endsWith(".jar", Qt::CaseInsensitive)) {
-            skipped << sourceInfo.fileName();
-            continue;
+        QLineEdit:focus {
+            border: 1px solid @accent;
+            background-color: @bgPanel;
         }
 
-        // 重名时不覆盖，追加 (2)、(3) 之类的序号直到找到空位
-        QString targetName = sourceInfo.fileName();
-        int index = 2;
-        while (dir.exists(targetName)) {
-            targetName = QString("%1 (%2).jar").arg(sourceInfo.completeBaseName()).arg(index);
-            ++index;
+        QLabel { font-size: 13px; color: @textPrimary; }
+        QLabel#emptyLabel { color: @textMuted; font-size: 14px; }
+        QLabel#barLabel { color: @textMuted; font-size: 13px; }
+
+        QWidget#selectBar {
+            background-color: @bgPanel;
+            border: 1px solid @borderSoft;
+            border-radius: 10px;
         }
 
-        const QString targetPath = dir.absoluteFilePath(targetName);
-        if (QFile::copy(sourceInfo.absoluteFilePath(), targetPath)) {
-            imported << targetName;
-
-            // 真文件到位后，同名占位项已无意义
-            const QString pendingPath = targetPath + ".pending";
-            if (QFileInfo::exists(pendingPath)) QFile::remove(pendingPath);
-        } else {
-            failed << sourceInfo.fileName();
+        QLabel#dragOverlay {
+            background-color: @overlayBlue;
+            border: 2px dashed @accent;
+            border-radius: 8px;
+            color: @accent;
+            font-size: 15px;
+            font-weight: bold;
         }
-    }
-
-    // 导入后立即刷新列表，用户能马上看到新增的 Mod
-    reloadMods();
-
-    if (!imported.isEmpty() || !skipped.isEmpty() || !failed.isEmpty()) {
-        QString message;
-        if (!imported.isEmpty()) {
-            message += QString("已导入 %1 个 Mod：\n%2\n")
-                           .arg(imported.size()).arg(imported.join("\n"));
-        }
-        if (!skipped.isEmpty()) {
-            message += QString("\n已跳过 %1 个非 jar 文件。").arg(skipped.size());
-        }
-        if (!failed.isEmpty()) {
-            message += QString("\n%1 个文件复制失败，请确认源文件未被占用。")
-                           .arg(failed.size());
-        }
-
-        NFDialog dlg(failed.isEmpty() ? "导入完成" : "部分导入失败",
-                     message.trimmed(), false, this);
-        dlg.exec();
-    }
-
-    event->acceptProposedAction();
-}
-
-void ModManagePage::resizeEvent(QResizeEvent *event) {
-    QWidget::resizeEvent(event);
-    // 提示层始终铺满整页
-    if (dragOverlay_) dragOverlay_->setGeometry(rect());
+    )"));
 }
 
 void ModManagePage::reloadMods() {
-    loading_ = true;
     modList_->clear();
 
     const QString dirPath = modsDirPath();
@@ -674,9 +472,9 @@ void ModManagePage::reloadMods() {
             const NewFogL::ModJarReader::ModInfo meta =
                 NewFogL::ModJarReader::read(fileInfo.absoluteFilePath());
 
+            // 禁用态交给绘制代理表达（删除线 + 图标角标），名字不再拼后缀
             QString displayName = meta.ok ? meta.name : baseFileName(fileName);
             if (displayName.isEmpty()) displayName = baseFileName(fileName);
-            if (disabled) displayName += "（已禁用）";
 
             auto* item = new QListWidgetItem(displayName, modList_);
             item->setData(kRoleFilePath, fileInfo.absoluteFilePath());
@@ -686,11 +484,20 @@ void ModManagePage::reloadMods() {
             item->setData(kRoleLoader, meta.loaderName);
             item->setIcon(makeIcon(meta.iconData));
 
-            item->setToolTip(QString("%1\nmodid：%2\n版本：%3\n加载器：%4")
+            // 第二行：modid · 版本 · 加载器 · 体积，缺哪个省哪个
+            QStringList parts;
+            if (!meta.modId.isEmpty()) parts << meta.modId;
+            if (!meta.version.isEmpty()) parts << meta.version;
+            if (!meta.loaderName.isEmpty()) parts << meta.loaderName;
+            parts << QString::number(fileInfo.size() / 1048576.0, 'f', 1) + " MB";
+            item->setData(NFListWidget::kRoleSubText, parts.join(QStringLiteral(" · ")));
+
+            item->setToolTip(QString("%1\nmodid：%2\n版本：%3\n加载器：%4\n体积：%5 MB")
                                  .arg(fileName)
                                  .arg(meta.modId.isEmpty() ? "未知" : meta.modId)
                                  .arg(meta.version.isEmpty() ? "未知" : meta.version)
-                                 .arg(meta.loaderName.isEmpty() ? "未知" : meta.loaderName));
+                                 .arg(meta.loaderName.isEmpty() ? "未知" : meta.loaderName)
+                                 .arg(fileInfo.size() / 1048576.0, 0, 'f', 1));
         }
 
         // 待下载占位项：来自整合包导入，红色显示，不参与加载
@@ -739,215 +546,547 @@ void ModManagePage::reloadMods() {
         }
     }
 
-    loading_ = false;
-
-    // 扫描后不自动选中，避免详情区显示一个不该显示的名字
+    // 重建后选中自然清空；不再自动选中任何一行
     modList_->setCurrentRow(-1);
-    updateCountLabel();
-    refreshDetail();
-
-    // 让搜索框里已有的关键字对新列表继续生效
-    applyFilter(searchEdit_->text());
+    lastClickRow_ = -1;
+    applyFilter();
+    refreshSelectionUi();
 }
 
-void ModManagePage::applyFilter(const QString& keyword) {
-    const QString key = keyword.trimmed();
+void ModManagePage::applyFilter() {
+    const QString key = searchEdit_->text().trimmed();
     for (int i = 0; i < modList_->count(); ++i) {
         QListWidgetItem* item = modList_->item(i);
-
-        // 显示名与 modid 都参与匹配
-        const bool hit = key.isEmpty()
-                         || item->text().contains(key, Qt::CaseInsensitive)
-                         || item->data(kRoleModId).toString().contains(key, Qt::CaseInsensitive);
-        item->setHidden(!hit);
+        const bool visible = matchesSearch(item, key) && matchesFilter(item);
+        item->setHidden(!visible);
     }
-    updateCountLabel();
+    updateFilterChips();
 }
 
-void ModManagePage::updateCountLabel() {
-    int total = 0;
-    int enabled = 0;
-    int pending = 0;
+bool ModManagePage::matchesSearch(const QListWidgetItem* item, const QString& key) const {
+    if (key.isEmpty()) return true;
+    // 显示名与 modid 都参与匹配
+    return item->text().contains(key, Qt::CaseInsensitive)
+        || item->data(kRoleModId).toString().contains(key, Qt::CaseInsensitive);
+}
+
+bool ModManagePage::matchesFilter(const QListWidgetItem* item) const {
+    const bool pending = item->data(kRolePending).toBool();
+    const bool disabled = item->data(kRoleDisabled).toBool();
+    switch (activeFilter_) {
+    case Filter::Enabled:  return !pending && !disabled;
+    case Filter::Disabled: return !pending && disabled;
+    case Filter::Pending:  return pending;
+    case Filter::All:      return true;
+    }
+    return true;
+}
+
+void ModManagePage::updateFilterChips() {
+    int total = 0, enabled = 0, disabled = 0, pending = 0;
     for (int i = 0; i < modList_->count(); ++i) {
         QListWidgetItem* item = modList_->item(i);
-        if (item->isHidden()) continue; // 被搜索过滤掉的不计入
-
         ++total;
         if (item->data(kRolePending).toBool()) {
             ++pending;
             continue;
         }
-        if (!item->data(kRoleDisabled).toBool()) ++enabled;
+        if (item->data(kRoleDisabled).toBool()) ++disabled;
+        else ++enabled;
     }
 
-    // 选中多于一个（无论长按、Ctrl 还是全选）都按多选语义显示
-    const int selectedCount = modList_->selectedItems().size();
-    if (multiSelectMode_ || selectedCount > 1) {
-        countLabel_->setText(QString("多选：已选 %1 / 共 %2").arg(selectedCount).arg(total));
-        return;
+    // "全部"常驻；其余标签没有对应项时收起，保持这一行干净
+    setChip(chipAll_, QString("全部 (%1)").arg(total));
+    chipAll_->show();
+    setChip(chipEnabled_, QString("启用 (%1)").arg(enabled));
+    chipEnabled_->setVisible(enabled > 0);
+    setChip(chipDisabled_, QString("禁用 (%1)").arg(disabled));
+    chipDisabled_->setVisible(disabled > 0);
+    setChip(chipPending_, QString("待下载 (%1)").arg(pending));
+    chipPending_->setVisible(pending > 0);
+
+    // 当前激活的标签被收起时回落"全部"，并重新过一遍显隐
+    bool fellBack = false;
+    if (activeFilter_ == Filter::Enabled && enabled == 0) {
+        activeFilter_ = Filter::All;
+        fellBack = true;
+    } else if (activeFilter_ == Filter::Disabled && disabled == 0) {
+        activeFilter_ = Filter::All;
+        fellBack = true;
+    } else if (activeFilter_ == Filter::Pending && pending == 0) {
+        activeFilter_ = Filter::All;
+        fellBack = true;
     }
 
-    const int realTotal = total - pending;
-    QString text = QString("共 %1 个 · 启用 %2 · 禁用 %3")
-                       .arg(realTotal).arg(enabled).arg(realTotal - enabled);
-    if (pending > 0) text += QString(" · 待下载 %1").arg(pending);
-    countLabel_->setText(text);
+    // 空状态提示
+    int visibleCount = 0;
+    for (int i = 0; i < modList_->count(); ++i) {
+        if (!modList_->item(i)->isHidden()) ++visibleCount;
+    }
+    if (visibleCount == 0) {
+        emptyLabel_->setText(modList_->count() == 0
+            ? "该实例还没有 Mod\n把 jar 拖进来，或点「从文件安装」"
+            : "没有匹配的 Mod");
+        emptyLabel_->show();
+        positionEmptyLabel();
+    } else {
+        emptyLabel_->hide();
+    }
+
+    if (fellBack) applyFilter();
 }
 
-void ModManagePage::refreshDetail() {
-    const QList<QListWidgetItem*> selected = modList_->selectedItems();
-    const bool batch = multiSelectMode_ || selected.size() > 1;
+void ModManagePage::setChip(NFButton* chip, const QString& text) {
+    chip->setText(text);
+    // 按文字宽度收紧按钮（标签字体 12px），最小 60 保证点得到
+    QFont f = chip->font();
+    f.setPixelSize(12);
+    const QFontMetrics fm(f);
+    chip->setFixedWidth(qMax(60, fm.horizontalAdvance(text) + 24));
+}
 
-    // 选中多于一个就露出"退出多选"，方便一键清空
-    btnExitMulti_->setVisible(batch);
+void ModManagePage::refreshSelectionUi() {
+    if (!selectBar_) return;
 
-    updateCountLabel();
+    // 取全部选中项，排除被搜索 / 过滤隐藏的
+    QList<QListWidgetItem*> items;
+    for (QListWidgetItem* item : modList_->selectedItems()) {
+        if (!item->isHidden()) items.append(item);
+    }
 
-    loading_ = true;
-
-    if (batch) {
-        // 进入多选但一个都没选：收起操作控件，避免误触批量删除
-        if (selected.isEmpty()) {
-            detailIcon_->clear();
-            detailName_->setText("未选择 Mod");
-            detailMeta_->setText("在列表中选择要批量操作的 Mod");
-            detailDesc_->clear();
-            enableLabel_->setVisible(false);
-            enableSwitch_->setVisible(false);
-            btnOpenPage_->setVisible(false);
-            btnDelete_->setVisible(false);
-            loading_ = false;
-            return;
-        }
-
-        qint64 totalSize = 0;
-        bool allDisabled = true;
-        bool hasRealMod = false;
-        for (QListWidgetItem* item : selected) {
-            totalSize += QFileInfo(item->data(kRoleFilePath).toString()).size();
-            if (item->data(kRolePending).toBool()) continue;
-            hasRealMod = true;
-            if (!item->data(kRoleDisabled).toBool()) allDisabled = false;
-        }
-
-        detailIcon_->clear();
-        detailName_->setText(QString("已选择 %1 个 Mod").arg(selected.size()));
-        detailMeta_->setText(QString("合计 %1 MB · %2")
-                                 .arg(totalSize / 1048576.0, 0, 'f', 1)
-                                 .arg(allDisabled ? "均为已禁用" : "含已启用项"));
-        detailDesc_->setText("启用开关与删除按钮会作用于全部选中项");
-
-        // 只有选中项里存在真正的 jar 时才给启用开关
-        enableLabel_->setVisible(hasRealMod);
-        enableSwitch_->setVisible(hasRealMod);
-        btnOpenPage_->setVisible(false);
-        btnDelete_->setVisible(true);
-        enableSwitch_->setEnabled(hasRealMod);
-        btnDelete_->setEnabled(true);
-        enableSwitch_->setOn(!allDisabled, false);
-        loading_ = false;
+    if (items.isEmpty()) {
+        selectBar_->hide();
+        pageLayout_->setContentsMargins(20, 20, 20, 20);
         return;
     }
 
-    // 单选：优先用选中的那一项，其次退回当前项
-    QListWidgetItem* item = selected.isEmpty() ? modList_->currentItem() : selected.first();
-    const bool hasItem = (item != nullptr) && !item->isHidden();
-    const bool isPending = hasItem && item->data(kRolePending).toBool();
+    // 选中非空：露出操作条，并给页面底部让位
+    selectBar_->show();
+    pageLayout_->setContentsMargins(20, 20, 20, kBarReserve);
 
-    // 待下载占位项没有启用概念，只保留「打开下载页」与「删除」
-    enableLabel_->setVisible(hasItem && !isPending);
-    enableSwitch_->setVisible(hasItem && !isPending);
-    enableSwitch_->setEnabled(hasItem && !isPending);
-    btnOpenPage_->setVisible(isPending);
-    btnDelete_->setVisible(hasItem);
-    btnDelete_->setEnabled(hasItem);
+    barLabel_->setText(QString("已选择 %1 个").arg(items.size()));
 
-    if (!hasItem) {
-        detailIcon_->clear();
-        detailName_->setText("未选择 Mod");
-        detailMeta_->setText("在列表中选择一个 Mod 查看详情，或长按左键进入多选");
-        detailDesc_->clear();
-        enableSwitch_->setOn(true, false);
-        loading_ = false;
-        return;
+    // 按钮可用性按选中集合内容实时计算（占位项没有启用/禁用概念，跳过）
+    int enabledCount = 0, disabledCount = 0;
+    for (QListWidgetItem* item : items) {
+        if (item->data(kRolePending).toBool()) continue;
+        if (item->data(kRoleDisabled).toBool()) ++disabledCount;
+        else ++enabledCount;
+    }
+    barEnable_->setEnabled(disabledCount > 0);
+    barDisable_->setEnabled(enabledCount > 0);
+    barDelete_->setEnabled(true);
+
+    // 最后定位：宽度会随按钮显隐变化，必须在内容定型后量
+    positionSelectBar();
+}
+
+void ModManagePage::positionSelectBar() {
+    if (!selectBar_ || !selectBar_->isVisible()) return;
+    const int w = selectBar_->sizeHint().width();
+    // 窗口比操作条还窄时贴左留 8px，保证整条都能点到
+    const int x = qMax(8, (width() - w) / 2);
+    selectBar_->setGeometry(x, height() - kBarHeight - kBarBottomGap, w, kBarHeight);
+    selectBar_->raise();
+}
+
+void ModManagePage::positionEmptyLabel() {
+    if (!emptyLabel_ || !emptyLabel_->isVisible()) return;
+    const QRect g = modList_->geometry();
+    emptyLabel_->setGeometry(g.adjusted(16, 16, -16, -16));
+}
+
+void ModManagePage::selectAllVisible(bool on) {
+    // 批量设置期间屏蔽信号，避免每设一项都触发一次操作条刷新
+    modList_->blockSignals(true);
+    for (int i = 0; i < modList_->count(); ++i) {
+        QListWidgetItem* item = modList_->item(i);
+        if (!item->isHidden()) item->setSelected(on);
+    }
+    modList_->blockSignals(false);
+    if (!on) {
+        modList_->setCurrentRow(-1);
+        lastClickRow_ = -1;
+    }
+    refreshSelectionUi();
+}
+
+void ModManagePage::toggleSelectAll() {
+    // 可见项已全部选中则清空，否则全选
+    int visible = 0, selected = 0;
+    for (int i = 0; i < modList_->count(); ++i) {
+        QListWidgetItem* item = modList_->item(i);
+        if (item->isHidden()) continue;
+        ++visible;
+        if (item->isSelected()) ++selected;
+    }
+    if (visible == 0) return;
+    selectAllVisible(selected < visible);
+}
+
+QList<QListWidgetItem*> ModManagePage::targetItems() const {
+    // 以"实际选中"为准
+    QList<QListWidgetItem*> candidates = modList_->selectedItems();
+
+    // 没有任何选中时退回当前项，保证单行流程照旧可用
+    if (candidates.isEmpty() && modList_->currentItem())
+        candidates.append(modList_->currentItem());
+
+    // 被过滤隐藏的项不该参与批量操作
+    QList<QListWidgetItem*> result;
+    for (QListWidgetItem* item : candidates) {
+        if (!item->isHidden()) result.append(item);
+    }
+    return result;
+}
+
+void ModManagePage::applyEnable(const QList<QListWidgetItem*>& items, bool on) {
+    int failed = 0, changed = 0;
+    for (QListWidgetItem* item : items) {
+        // 占位文件不是 jar，不能被改名成启用状态
+        if (item->data(kRolePending).toBool()) continue;
+
+        const QString oldPath = item->data(kRoleFilePath).toString();
+        const bool isDisabled = oldPath.endsWith(kDisabledSuffix, Qt::CaseInsensitive);
+
+        // 已经是目标状态就跳过。
+        // 不能无条件改名：对正常 jar 取掉 .disabled 的长度会截断文件名，
+        // 对已禁用项再加后缀会变成 .jar.disabled.disabled
+        if (on == !isDisabled) continue;
+
+        const QString newPath = on
+            ? oldPath.left(oldPath.size() - kDisabledSuffix.size())
+            : oldPath + kDisabledSuffix;
+
+        if (QFile::rename(oldPath, newPath)) ++changed;
+        else ++failed;
     }
 
-    // 占位项：直接把下载说明摆在详情区
-    if (isPending) {
-        detailIcon_->clear();
-        detailName_->setText(item->text());
-        detailMeta_->setText("待下载占位文件 · 不参与游戏加载");
-        detailDesc_->setText(item->data(kRolePendingDesc).toString());
-        loading_ = false;
-        return;
+    // 一项都不需要改：磁盘没有变化，什么都不做
+    if (changed == 0 && failed == 0) return;
+
+    reloadMods();
+
+    if (failed > 0) {
+        NFDialog dlg("部分操作失败",
+                     QString("%1 个文件重命名失败，请确认未被游戏占用。").arg(failed),
+                     false, this);
+        dlg.exec();
+    }
+}
+
+void ModManagePage::doDelete(const QList<QListWidgetItem*>& items) {
+    if (items.isEmpty()) return;
+
+    const QString message = (items.size() == 1)
+        ? "确定要删除 ["
+              + QFileInfo(items.first()->data(kRoleFilePath).toString()).fileName()
+              + "] 吗？\n删除后无法恢复。"
+        : QString("确定要删除选中的 %1 个文件吗？\n删除后无法恢复。").arg(items.size());
+
+    NFDialog dlg("确认删除", message, false, this, "删除", "取消", true);
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    int failed = 0;
+    for (QListWidgetItem* item : items) {
+        if (!QFile::remove(item->data(kRoleFilePath).toString())) ++failed;
     }
 
+    reloadMods();
+
+    if (failed > 0) {
+        NFDialog err("部分删除失败",
+                     QString("%1 个文件删除失败，请关闭游戏后重试。").arg(failed),
+                     false, this);
+        err.exec();
+    }
+}
+
+void ModManagePage::openPendingUrl(const QListWidgetItem* item) {
+    if (!item) return;
+    const QString url = item->data(kRolePendingUrl).toString();
+    if (url.isEmpty()) {
+        NFDialog dlg("提示",
+                     "这个占位文件没有附带下载地址，请向整合包作者索取。",
+                     false, this);
+        dlg.exec();
+        return;
+    }
+    QDesktopServices::openUrl(QUrl(url));
+}
+
+void ModManagePage::openLocation(const QListWidgetItem* item) {
+    if (!item) return;
     const QString path = item->data(kRoleFilePath).toString();
-    const bool disabled = item->data(kRoleDisabled).toBool();
-    const QFileInfo fileInfo(path);
-
-    detailIcon_->setPixmap(item->icon().pixmap(kDetailIconSize, kDetailIconSize));
-    detailName_->setText(item->text());
-    detailMeta_->setText(QString("%1 · %2 MB · %3 · %4")
-                             .arg(fileInfo.fileName())
-                             .arg(fileInfo.size() / 1048576.0, 0, 'f', 1)
-                             .arg(disabled ? "已禁用" : "已启用")
-                             .arg(item->data(kRoleLoader).toString().isEmpty()
-                                      ? "加载器未知"
-                                      : item->data(kRoleLoader).toString()));
-
-    const QString modId = item->data(kRoleModId).toString();
-    const QString version = item->data(kRoleVersion).toString();
-    QStringList descParts;
-    if (!modId.isEmpty()) descParts << QString("modid：%1").arg(modId);
-    if (!version.isEmpty()) descParts << QString("版本：%1").arg(version);
-    detailDesc_->setText(descParts.join("    "));
-
-    enableSwitch_->setOn(!disabled, false);
-    loading_ = false;
+    if (!QFileInfo::exists(path)) return;
+    // 资源管理器 /select 直接定位并高亮文件本身
+    QProcess::startDetached("explorer.exe",
+                            QStringList() << QString("/select,\"%1\"").arg(path));
 }
 
-void ModManagePage::setupStyle() {
-    this->setStyleSheet(NFTheme::styleSheet(R"(
-        ModManagePage { background-color: @bgPage; }
+void ModManagePage::handleRowAction(const QString& action, QListWidgetItem* item) {
+    if (!item) return;
 
-        QWidget#modToolbar, QWidget#modDetail {
-            background-color: @bgPanel;
-            border: 1px solid @borderSoft;
-            border-radius: 8px;
+    QList<QListWidgetItem*> single;
+    single << item;
+
+    if (action == NFListWidget::kActionOpen) {
+        openLocation(item);
+    } else if (action == NFListWidget::kActionEnable) {
+        applyEnable(single, true);
+    } else if (action == NFListWidget::kActionDisable) {
+        applyEnable(single, false);
+    } else if (action == NFListWidget::kActionDownload) {
+        openPendingUrl(item);
+    } else if (action == NFListWidget::kActionDelete) {
+        doDelete(single);
+    }
+}
+
+void ModManagePage::importJars(const QStringList& sources,
+                               QStringList& imported,
+                               QStringList& skipped,
+                               QStringList& failed) {
+    const QString dirPath = modsDirPath();
+    if (dirPath.isEmpty()) return;
+
+    QDir dir(dirPath);
+    for (const QString& source : sources) {
+        const QFileInfo sourceInfo(source);
+        if (!sourceInfo.isFile()) {
+            failed << sourceInfo.fileName();
+            continue;
         }
 
-        QLineEdit {
-            background-color: @bgInput;
-            border: 1px solid @borderInput;
-            border-radius: 4px;
-            padding: 6px;
-            font-size: 13px;
-        }
-        QLineEdit:focus {
-            border: 1px solid @accent;
-            background-color: @bgPanel;
+        // 只收 jar，其它类型一律跳过
+        if (!sourceInfo.fileName().endsWith(".jar", Qt::CaseInsensitive)) {
+            skipped << sourceInfo.fileName();
+            continue;
         }
 
-        QLabel { font-size: 13px; color: @textPrimary; }
-        QLabel#modCount { color: @textMuted; font-size: 12px; }
-        QLabel#modName  { color: @textPrimary; font-size: 15px; font-weight: bold; }
-        QLabel#modMeta  { color: @textMuted; font-size: 12px; }
-        QLabel#modDesc  { color: @textSecondary; font-size: 12px; }
-
-        QLabel#modIcon {
-            background-color: @bgInput;
-            border: 1px solid @borderSoft;
-            border-radius: 8px;
+        // 重名时不覆盖，追加 (2)、(3) 之类的序号直到找到空位
+        QString targetName = sourceInfo.fileName();
+        int index = 2;
+        while (dir.exists(targetName)) {
+            targetName = QString("%1 (%2).jar").arg(sourceInfo.completeBaseName()).arg(index);
+            ++index;
         }
 
-        QLabel#dragOverlay {
-            background-color: @overlayBlue;
-            border: 2px dashed @accent;
-            border-radius: 8px;
-            color: @accent;
-            font-size: 15px;
-            font-weight: bold;
+        const QString targetPath = dir.absoluteFilePath(targetName);
+        if (QFile::copy(sourceInfo.absoluteFilePath(), targetPath)) {
+            imported << targetName;
+
+            // 真文件到位后，同名占位项已无意义
+            const QString pendingPath = targetPath + ".pending";
+            if (QFileInfo::exists(pendingPath)) QFile::remove(pendingPath);
+        } else {
+            failed << sourceInfo.fileName();
         }
-    )"));
+    }
+}
+
+void ModManagePage::reportImport(const QStringList& imported,
+                                 const QStringList& skipped,
+                                 const QStringList& failed) {
+    if (imported.isEmpty() && skipped.isEmpty() && failed.isEmpty()) return;
+
+    QString message;
+    if (!imported.isEmpty()) {
+        message += QString("已导入 %1 个 Mod：\n%2\n")
+                       .arg(imported.size()).arg(imported.join("\n"));
+    }
+    if (!skipped.isEmpty()) {
+        message += QString("\n已跳过 %1 个非 jar 文件。").arg(skipped.size());
+    }
+    if (!failed.isEmpty()) {
+        message += QString("\n%1 个文件复制失败，请确认源文件未被占用。")
+                       .arg(failed.size());
+    }
+
+    NFDialog dlg(failed.isEmpty() ? "导入完成" : "部分导入失败",
+                 message.trimmed(), false, this);
+    dlg.exec();
+}
+
+void ModManagePage::dragEnterEvent(QDragEnterEvent *event) {
+    if (!hasLocalJar(event->mimeData())) {
+        event->ignore();
+        return;
+    }
+
+    dragOverlay_->setGeometry(rect());
+    dragOverlay_->show();
+    dragOverlay_->raise();
+    event->acceptProposedAction();
+}
+
+void ModManagePage::dragMoveEvent(QDragMoveEvent *event) {
+    // 移动过程中持续接受，否则拖进页面后会再次被判定为"不接受"
+    if (hasLocalJar(event->mimeData())) event->acceptProposedAction();
+    else event->ignore();
+}
+
+void ModManagePage::dragLeaveEvent(QDragLeaveEvent *event) {
+    dragOverlay_->hide();
+    event->accept();
+}
+
+void ModManagePage::dropEvent(QDropEvent *event) {
+    dragOverlay_->hide();
+
+    const QMimeData *mime = event->mimeData();
+    if (!mime || !mime->hasUrls()) {
+        event->ignore();
+        return;
+    }
+
+    const QString dirPath = modsDirPath();
+    if (dirPath.isEmpty()) {
+        NFDialog dlg("提示", "请先选择一个实例。", false, this);
+        dlg.exec();
+        event->ignore();
+        return;
+    }
+
+    // 目录不存在时先建出来
+    if (!NewFogL::FileUtil::exists(dirPath.toStdString())) {
+        NewFogL::FileUtil::createDirectories(dirPath.toStdString());
+    }
+
+    QStringList sources;
+    for (const QUrl& url : mime->urls()) {
+        if (!url.isLocalFile()) continue;
+        sources << url.toLocalFile();
+    }
+    if (sources.isEmpty()) {
+        event->ignore();
+        return;
+    }
+
+    QStringList imported, skipped, failed;
+    importJars(sources, imported, skipped, failed);
+
+    // 导入后立即刷新列表，用户能马上看到新增的 Mod
+    reloadMods();
+    reportImport(imported, skipped, failed);
+
+    event->acceptProposedAction();
+}
+
+void ModManagePage::resizeEvent(QResizeEvent *event) {
+    QWidget::resizeEvent(event);
+    // 提示层始终铺满整页
+    if (dragOverlay_) dragOverlay_->setGeometry(rect());
+    // 浮动操作条与空状态提示跟随窗口位置
+    positionSelectBar();
+    positionEmptyLabel();
+}
+
+bool ModManagePage::eventFilter(QObject *watched, QEvent *event) {
+    if (watched != modList_->viewport())
+        return QWidget::eventFilter(watched, event);
+
+    switch (event->type()) {
+    case QEvent::MouseButtonPress: {
+        auto* mouseEvent = static_cast<QMouseEvent*>(event);
+        if (mouseEvent->button() != Qt::LeftButton) break;
+
+        const QPoint pos = mouseEvent->pos();
+
+        // 行内悬停按钮的点击优先于一切选择行为
+        const QString action = modList_->actionButtonAt(pos);
+        if (!action.isEmpty()) {
+            handleRowAction(action, modList_->itemAt(pos));
+            return true;
+        }
+
+        const Qt::KeyboardModifiers mods = mouseEvent->modifiers();
+        QListWidgetItem* item = modList_->itemAt(pos);
+
+        if (!item) {
+            // 空白处按下：清空选择；事件继续传给基类，保留拖动滚动
+            modList_->clearSelection();
+            modList_->setCurrentRow(-1);
+            lastClickRow_ = -1;
+            swipeActive_ = false;
+            // 事件被过滤层拦截前基类不会自动给焦点，这里显式补上，
+            // 保证之后的 Ctrl+A / Esc 快捷键守卫能生效
+            modList_->setFocus(Qt::MouseFocusReason);
+            break;
+        }
+
+        // 选中语义全部自己接管：单击切换（PCL 式）、Ctrl 加选、Shift 范围选
+        modList_->setFocus(Qt::MouseFocusReason);
+        modList_->setCurrentItem(item, QItemSelectionModel::NoUpdate);
+        const int row = modList_->row(item);
+
+        if (mods & Qt::ShiftModifier) {
+            // 从最近一次普通单击的行到本行，选中区间内全部可见项
+            modList_->blockSignals(true);
+            modList_->clearSelection();
+            if (lastClickRow_ >= 0) {
+                const int lo = qMin(lastClickRow_, row);
+                const int hi = qMax(lastClickRow_, row);
+                for (int i = lo; i <= hi; ++i) {
+                    QListWidgetItem* it = modList_->item(i);
+                    if (it && !it->isHidden()) it->setSelected(true);
+                }
+            } else {
+                item->setSelected(true);
+            }
+            modList_->blockSignals(false);
+            refreshSelectionUi();
+            return true;
+        }
+
+        if (mods & Qt::ControlModifier) {
+            // Ctrl 点击：只切换本项，不动其它选中，也不移动范围选起点
+            item->setSelected(!item->isSelected());
+            refreshSelectionUi();
+            return true;
+        }
+
+        // 普通单击：切换本项选中，并记下锚点供 Shift 范围选 / 滑动选使用
+        swipeTarget_ = !item->isSelected();
+        item->setSelected(swipeTarget_);
+        lastClickRow_ = row;
+        swipeActive_ = true;
+        swipeAnchor_ = row;
+        swipeLast_ = row;
+        swipePressPos_ = pos;
+        refreshSelectionUi();
+        return true;
+    }
+    case QEvent::MouseMove: {
+        if (!swipeActive_) break;
+        auto* mouseEvent = static_cast<QMouseEvent*>(event);
+        // 位移没超过容差仍算单击，不触发批量
+        if ((mouseEvent->pos() - swipePressPos_).manhattanLength() <= kSwipeSlop) break;
+
+        QListWidgetItem* under = modList_->itemAt(mouseEvent->pos());
+        if (!under) break;
+        const int row = modList_->row(under);
+        if (row == swipeLast_) break;
+        swipeLast_ = row;
+
+        // [锚点行..光标行] 区间内的可见项全部设为按下时的目标态
+        const int lo = qMin(swipeAnchor_, row);
+        const int hi = qMax(swipeAnchor_, row);
+        modList_->blockSignals(true);
+        for (int i = lo; i <= hi; ++i) {
+            QListWidgetItem* it = modList_->item(i);
+            if (it && !it->isHidden()) it->setSelected(swipeTarget_);
+        }
+        modList_->blockSignals(false);
+        refreshSelectionUi();
+        break;
+    }
+    case QEvent::MouseButtonRelease:
+        swipeActive_ = false;
+        break;
+    default:
+        break;
+    }
+
+    return QWidget::eventFilter(watched, event);
 }
