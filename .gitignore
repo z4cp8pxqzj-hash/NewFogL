@@ -60,3 +60,4 @@ runtime-build/
 # 允许提交内嵌用的加载器 jar（约 170 KB，保证干净克隆后能直接构建出自包含 exe）
 !newfogl-launcher/resources/loader/*.jar
 
+AGENTS.md
