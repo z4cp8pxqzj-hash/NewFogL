@@ -39,13 +39,26 @@ public class PreFlightChecker {
      * 执行完整静态预检
      *
      * @param mods     所有已解析的模组
-     * @param cacheDir 缓存目录（供 SkinModChecker 使用）
+     * @param cacheDir 缓存目录（供 SkinModChecker 与多版本报告使用）
      * @throws FatalArbitrationError 任意一道红线触发时抛出
      */
     public void check(List<ModDescriptor> mods, Path cacheDir) {
+        check(mods, cacheDir, null);
+    }
+
+    /**
+     * 执行完整静态预检
+     *
+     * @param mods     所有已解析的模组
+     * @param cacheDir 缓存目录（供 SkinModChecker 与多版本报告使用）
+     * @param instance 实例名，用于多版本报告
+     * @throws FatalArbitrationError 任意一道红线触发时抛出
+     */
+    public void check(List<ModDescriptor> mods, Path cacheDir, String instance) {
         logger.info(LogModule.PreFlight, "开始静态预检");
 
-        runCheck("多版本拦截", () -> MultiVersionChecker.check(mods));
+        runCheck("多版本拦截",
+                () -> MultiVersionChecker.check(mods, cacheDir, instance, logger));
         runCheck("缝合怪拦截", () -> CrossLoaderChecker.check(mods, logger));
         runCheck("依赖模糊拦截", () -> DependencyChecker.check(mods, logger));
         runCheck("套壳模组拦截", () -> SkinModChecker.check(mods, cacheDir));

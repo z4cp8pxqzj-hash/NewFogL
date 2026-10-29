@@ -33,7 +33,7 @@ public final class PreflightStage {
     public static void check(LoaderContext context, List<ModDescriptor> mods)
             throws FatalArbitrationError {
         PreFlightChecker checker = new PreFlightChecker(context.logger);
-        checker.check(mods, context.paths.cacheDir);
+        checker.check(mods, context.paths.cacheDir, context.arguments.instance);
         context.logger.info(LogModule.PreFlight, "静态预检通过");
     }
 }

@@ -23,7 +23,17 @@ import java.util.List;
  * 退出码：
  *   · 0 成功、1 预检失败、2 依赖解析失败、3 部署失败、
  *     4 沙盒失败、5 内部错误、6 参数错误、7 游戏拉起失败、
- *     8 三大加载器安装失败
+ *     8 三大加载器安装失败、9 游戏异常退出
+ *
+ * 多版本冲突约定：
+ *   · 预检失败且带有处理报告时，额外输出
+ *     [NEWFOG_MULTIVERSION] <报告路径>
+ *   · 启动器按行首标记读取报告，弹出"选择保留版本"窗口
+ *
+ * 说明：
+ *   · 游戏自己的退出码不再原样返回，否则游戏退出码 1 会被启动器
+ *     误判成"静态预检失败"
+ *   · 原始退出码写进日志和 [STATE] GAME_EXIT，供排查使用
  */
 public final class LoaderPipeline {
 
@@ -35,6 +45,7 @@ public final class LoaderPipeline {
     private static final int EXIT_INTERNAL_ERROR = 5;
     private static final int EXIT_LAUNCH_FAILED = 7;
     private static final int EXIT_INSTALL_FAILED = 8;
+    private static final int EXIT_GAME_CRASHED = 9;
 
     private LoaderPipeline() {
     }
@@ -82,11 +93,29 @@ public final class LoaderPipeline {
             LaunchStage.Result launched = LaunchStage.launch(
                     context, mods, sandbox, resolved, deployed, install);
 
-            return launched.gameExitCode;
+            // 负数表示加载器没能拉起游戏，属于阶段失败
+            if (launched.gameExitCode < 0) {
+                context.logger.error(LogModule.Game, "游戏进程拉起失败");
+                return EXIT_LAUNCH_FAILED;
+            }
+
+            // 游戏退出码单独分域：非 0 时统一返回 9，
+            // 原始值留给日志与 [STATE]，避免和加载器阶段码 1~8 混淆
+            if (launched.gameExitCode != 0) {
+                context.logger.error(LogModule.Game,
+                        "游戏进程异常退出，原始退出码: "
+                                + launched.gameExitCode);
+                StateReporter.state("GAME_EXIT",
+                        String.valueOf(launched.gameExitCode));
+                return EXIT_GAME_CRASHED;
+            }
+
+            return EXIT_OK;
 
         } catch (FatalArbitrationError e) {
             StateReporter.state("ABORT", safe(e.getMessage()));
             context.logger.error(LogModule.Launcher, "静态预检失败: " + e.getMessage());
+            emitMultiVersionReport(e.getReportPath());
             return EXIT_PREFLIGHT_FAILED;
         } catch (ResolveStage.ResolveException e) {
             StateReporter.state("ABORT", safe(e.getMessage()));
@@ -113,5 +142,24 @@ public final class LoaderPipeline {
 
     private static String safe(String value) {
         return (value == null || value.isEmpty()) ? "unknown" : value;
+    }
+
+    /**
+     * 输出多版本报告路径标记
+     *
+     * 文档依据：04 号文档 13.5 节
+     *
+     * 说明：
+     *   · 只有多版本冲突会带报告路径，其他红线不输出
+     *   · 启动器只认行首 [NEWFOG_MULTIVERSION]
+     *
+     * @param path 报告路径，可为空
+     */
+    private static void emitMultiVersionReport(String path) {
+        if (path == null || path.isEmpty()) {
+            return;
+        }
+        System.out.println("[NEWFOG_MULTIVERSION] " + path);
+        System.out.flush();
     }
 }
