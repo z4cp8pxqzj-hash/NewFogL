@@ -80,6 +80,8 @@ set(SOURCES
     src/ipc/LogForwarder.cpp
     src/ipc/RulesParser.h
     src/ipc/RulesParser.cpp
+    src/ipc/MultiVersionReport.h
+    src/ipc/MultiVersionReport.cpp
 
     src/resource/VersionChecker.h
     src/resource/VersionChecker.cpp
@@ -126,8 +128,12 @@ set(SOURCES
     src/ui/NFListWidget.cpp
     src/ui/NFSwitch.h
     src/ui/NFSwitch.cpp
+    src/ui/NFDialogShell.h
+    src/ui/NFDialogShell.cpp
     src/ui/NFDialog.h
     src/ui/NFDialog.cpp
+    src/ui/MultiVersionDialog.h
+    src/ui/MultiVersionDialog.cpp
     src/ui/ModManagePage.h
     src/ui/ModManagePage.cpp
     src/ui/ExportPage.h
@@ -147,6 +153,8 @@ set(SOURCES
     src/java/JavaScanner.cpp
     src/java/JavaResolver.h
     src/java/JavaResolver.cpp
+    src/java/JavaModules.h
+    src/java/JavaModules.cpp
 
 )
 

@@ -12,6 +12,7 @@
 #include <QCloseEvent>
 #include "LoginDialog.h"
 #include "NFDialog.h"
+#include "MultiVersionDialog.h"
 #include "NFTheme.h"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -20,6 +21,10 @@
 #include <QMetaObject>
 #include <QApplication>
 #include <QVariantAnimation>
+#include <QFile>
+#include <QDir>
+#include <QStringList>
+#include <QVector>
 #include <cmath>
 #include "app/LaunchFlow.h"
 #include "resource/GameDownloader.h"
@@ -29,8 +34,6 @@
 #include <QRegion>
 #include <QResizeEvent>
 #include <QEvent>
-#include <QDesktopServices>
-#include <QUrl>
 
 namespace {
 
@@ -357,30 +360,24 @@ void MainWindow::setupUi() {
     launcherNameLabel_->setObjectName("launcherName");
 
     // 「启动」「设置」是启动界面与设置界面的二选一开关，用选中态表示当前在哪一边
-    auto *btnHome = new QPushButton("启动", titleBar_);
-    auto *btnSettings = new QPushButton("设置", titleBar_);
-    btnHome->setObjectName("btnNav");
-    btnSettings->setObjectName("btnNav");
-    btnHome->setCheckable(true);
-    btnSettings->setCheckable(true);
-    btnHome->setChecked(true);
+    btnHome_ = new QPushButton("启动", titleBar_);
+    btnSettings_ = new QPushButton("设置", titleBar_);
+    btnHome_->setObjectName("btnNav");
+    btnSettings_->setObjectName("btnNav");
+    btnHome_->setCheckable(true);
+    btnSettings_->setCheckable(true);
+    btnHome_->setChecked(true);
 
     // 导航按钮给足点击面积，避免只能点中文字本身
-    btnHome->setFixedSize(64, 32);
-    btnSettings->setFixedSize(64, 32);
-    btnHome->setCursor(Qt::PointingHandCursor);
-    btnSettings->setCursor(Qt::PointingHandCursor);
-
-    // 切换两个导航按钮的选中态，供各处切页时同步
-    auto selectNav = [btnHome, btnSettings](bool home) {
-        btnHome->setChecked(home);
-        btnSettings->setChecked(!home);
-    };
+    btnHome_->setFixedSize(64, 32);
+    btnSettings_->setFixedSize(64, 32);
+    btnHome_->setCursor(Qt::PointingHandCursor);
+    btnSettings_->setCursor(Qt::PointingHandCursor);
 
     titleLayout->addWidget(launcherNameLabel_);
     titleLayout->addSpacing(24);
-    titleLayout->addWidget(btnHome);
-    titleLayout->addWidget(btnSettings);
+    titleLayout->addWidget(btnHome_);
+    titleLayout->addWidget(btnSettings_);
     titleLayout->addStretch();
 
     btnMin_ = new QPushButton("—", titleBar_);
@@ -453,7 +450,7 @@ void MainWindow::setupUi() {
     });
 
     // 顶部导航：启动界面（未同意条款时回到条款页）
-    connect(btnHome, &QPushButton::clicked, this, [this, selectNav]() {
+    connect(btnHome_, &QPushButton::clicked, this, [this]() {
         sidebar_->show();
         contentArea_->layout()->activate();
         animatePageSwitch(homePage());
@@ -461,7 +458,7 @@ void MainWindow::setupUi() {
     });
 
     // 顶部导航：全局设置界面
-    connect(btnSettings, &QPushButton::clicked, this, [this, selectNav]() {
+    connect(btnSettings_, &QPushButton::clicked, this, [this]() {
         sidebar_->hide();
         contentArea_->layout()->activate();
         animatePageSwitch(settingsPage_);
@@ -486,7 +483,7 @@ void MainWindow::setupUi() {
     });
 
     // 实例选择 —— 属于启动这一支，导航高亮不动
-    connect(sidebar_, &Sidebar::openInstanceSelect, this, [this, selectNav]() {
+    connect(sidebar_, &Sidebar::openInstanceSelect, this, [this]() {
         sidebar_->hide();
         contentArea_->layout()->activate();
         animatePageSwitch(versionSelectPage_);
@@ -494,7 +491,7 @@ void MainWindow::setupUi() {
     });
 
     // 实例设置 —— 等同于顶部的「设置」
-    connect(sidebar_, &Sidebar::openInstanceSettings, this, [this, selectNav](const QString& name) {
+    connect(sidebar_, &Sidebar::openInstanceSettings, this, [this](const QString& name) {
         sidebar_->hide();
         instanceSettingsPage_->setInstanceName(name);
         contentArea_->layout()->activate();
@@ -503,7 +500,7 @@ void MainWindow::setupUi() {
     });
 
     // 从实例选择返回
-    connect(versionSelectPage_, &VersionSelectPage::goBack, this, [this, selectNav]() {
+    connect(versionSelectPage_, &VersionSelectPage::goBack, this, [this]() {
         sidebar_->show();
         contentArea_->layout()->activate();
         animatePageSwitch(homePage());
@@ -511,7 +508,7 @@ void MainWindow::setupUi() {
     });
 
     // 从实例设置返回
-    connect(instanceSettingsPage_, &InstanceSettingsPage::goBack, this, [this, selectNav]() {
+    connect(instanceSettingsPage_, &InstanceSettingsPage::goBack, this, [this]() {
         sidebar_->show();
         contentArea_->layout()->activate();
         animatePageSwitch(homePage());
@@ -519,7 +516,7 @@ void MainWindow::setupUi() {
     });
 
     // 从全局设置返回
-    connect(settingsPage_, &SettingsPage::goBack, this, [this, selectNav]() {
+    connect(settingsPage_, &SettingsPage::goBack, this, [this]() {
         sidebar_->show();
         contentArea_->layout()->activate();
         animatePageSwitch(homePage());
@@ -531,7 +528,7 @@ void MainWindow::setupUi() {
             this, &MainWindow::reloadBackgroundSettings);
 
     // 条款页：同意后切回日志并解锁启动
-    connect(disclaimerPanel_, &DisclaimerPanel::agreed, this, [this, selectNav]() {
+    connect(disclaimerPanel_, &DisclaimerPanel::agreed, this, [this]() {
         disclaimerAgreed_ = true;
         sidebar_->setLaunchEnabled(true);
         sidebar_->show();
@@ -568,6 +565,11 @@ void MainWindow::setupUi() {
 QWidget* MainWindow::homePage() const {
     return disclaimerAgreed_ ? static_cast<QWidget*>(logPanel_)
                              : static_cast<QWidget*>(disclaimerPanel_);
+}
+
+void MainWindow::selectNav(bool home) {
+    if (btnHome_ != nullptr) btnHome_->setChecked(home);
+    if (btnSettings_ != nullptr) btnSettings_->setChecked(!home);
 }
 
 void MainWindow::handleLaunch(const QString& instanceName) {
@@ -610,6 +612,9 @@ void MainWindow::handleLaunch(const QString& instanceName) {
     QPointer<MainWindow> self(this);
 
     QThread *thread = QThread::create([self, instanceName, hideOnLaunch, minimizeOnLaunch]() {
+        // 加载器写出的多版本报告路径；保存到线程结束再交给 UI 线程
+        std::string multiVersionReport;
+
         try {
             NewFogL::LaunchFlow::run(instanceName.toStdString(), [self](const std::string& msg) {
                 if (!self) return;
@@ -620,25 +625,55 @@ void MainWindow::handleLaunch(const QString& instanceName) {
                     self->logPanel_->setLaunchProgress(-1, qmsg.left(40));
                     self->logPanel_->appendLog(qmsg);
                 }, Qt::QueuedConnection);
-            }, [self](const std::string&) {
-                // 运行环境缺失：切回 UI 线程弹窗，引导换完整 JDK
-                // 文档依据：04 号文档 13.2 节
+            }, [self, instanceName](const std::string& reason) {
+                // 运行环境缺失：切回 UI 线程弹窗，并直达实例的 Java 设置
+                // 文档依据：04 号文档 13.8 节
                 if (!self) return;
-                QMetaObject::invokeMethod(self, [self]() {
+
+                const QString detail = QString::fromStdString(reason).trimmed();
+                QMetaObject::invokeMethod(self, [self, instanceName, detail]() {
                     if (!self) return;
+
+                    QString shown = detail.isEmpty()
+                        ? QStringLiteral("未找到模块完整的 Java 17 / 21。")
+                        : detail;
+
+                    // 完整路径可能很长，弹窗只显示前 300 个字符，
+                    // 完整原因已经写进 launcher.log
+                    if (shown.size() > 300) {
+                        shown = shown.left(300)
+                              + QStringLiteral("\n（完整内容见 launcher.log）");
+                    }
+
                     self->logPanel_->appendLog(
-                        "[环境] 检测到运行环境缺失，可能是精简 JRE 缺少必要模块。");
+                        QStringLiteral("[环境] 运行环境缺失：") + shown);
+
+                    QString message = QStringLiteral(
+                        "当前 Java 环境没有通过模块体检，游戏无法启动。\n\n"
+                        "原因：\n");
+                    message += shown;
+                    message += QStringLiteral(
+                        "\n\n可以这样处理：\n"
+                        "1. 打开“实例设置 → Java”，为当前实例选择 Java 17 "
+                        "或填入可用的 java.exe；\n"
+                        "2. 或打开“设置 → Java 运行环境”，检查内置 "
+                        "JRE 17 / 21 是否完整；\n"
+                        "3. 也可以安装完整 JDK 17（Temurin）后重新选择。");
+
                     NFDialog dialog(
-                        "运行环境缺失",
-                        "当前 Java 环境无法加载游戏所需模块。\n"
-                        "建议安装完整 JDK 17（Temurin），装好后在配置文件 "
-                        "java.gameJavaPath 填入其 bin\\java.exe 路径。",
-                        false, self, "打开下载页", "知道了");
+                        "运行环境缺失", message,
+                        false, self, "实例设置", "知道了");
                     if (dialog.exec() == QDialog::Accepted) {
-                        QDesktopServices::openUrl(
-                            QUrl("https://adoptium.net/temurin/releases/?version=17"));
+                        self->sidebar_->hide();
+                        self->instanceSettingsPage_->setInstanceName(instanceName);
+                        self->contentArea_->layout()->activate();
+                        self->animatePageSwitch(self->instanceSettingsPage_);
+                        self->selectNav(false);
                     }
                 }, Qt::QueuedConnection);
+            }, [&multiVersionReport](const std::string& path) {
+                // 报告解析与弹窗都放到 UI 线程，这里只记录路径
+                multiVersionReport = path;
             });
         } catch (...) {
             QMetaObject::invokeMethod(self, [self]() {
@@ -648,7 +683,8 @@ void MainWindow::handleLaunch(const QString& instanceName) {
             }, Qt::QueuedConnection);
         }
 
-        QMetaObject::invokeMethod(self, [self, hideOnLaunch, minimizeOnLaunch]() {
+        QMetaObject::invokeMethod(self, [self, instanceName, multiVersionReport,
+                                          hideOnLaunch, minimizeOnLaunch]() {
             if (!self) return;
             self->launching_ = false;
             self->sidebar_->setLaunching(false);
@@ -660,6 +696,13 @@ void MainWindow::handleLaunch(const QString& instanceName) {
                 self->showNormal();
                 self->raise();
                 self->activateWindow();
+            }
+
+            // 预检发现重复版本：进程已经退出，这里再弹选择框
+            if (!multiVersionReport.empty()) {
+                self->showMultiVersionDialog(
+                    instanceName,
+                    QString::fromStdString(multiVersionReport));
             }
         }, Qt::QueuedConnection);
     });
@@ -876,4 +919,199 @@ void MainWindow::setupStyle() {
 
         #rightStack { background-color: transparent; }
     )"));
+}
+
+void MainWindow::showMultiVersionDialog(const QString& instanceName,
+                                        const QString& reportPath) {
+    NewFogL::MultiVersionReport report;
+    std::string parseError;
+
+    if (!NewFogL::LaunchFlow::loadMultiVersionReport(reportPath.toStdString(),
+                                                     report, parseError)) {
+        const QString detail = QString::fromStdString(parseError);
+        logPanel_->appendLog("[多版本] 报告解析失败：" + detail);
+
+        NFDialog dialog(
+            "重复版本处理失败",
+            QStringLiteral(
+                "加载器检测到了重复版本，但启动器无法读取处理报告。\n\n"
+                "报告路径：\n%1\n\n"
+                "原因：\n%2\n\n"
+                "请打开实例的 mods 目录，手动只保留一个版本后重试。")
+                .arg(reportPath, detail),
+            false, this);
+        dialog.exec();
+        return;
+    }
+
+    logPanel_->appendLog(
+        QStringLiteral("[多版本] 检测到 %1 组重复版本，等待选择保留版本。")
+            .arg(static_cast<int>(report.conflicts.size())));
+
+    MultiVersionDialog dialog(report, instanceName, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        logPanel_->appendLog("[多版本] 已取消处理，本次启动中止。");
+        return;
+    }
+
+    const QString modsDir = QString::fromStdString(
+        NewFogL::PathResolver::getInstanceModsDir(instanceName.toStdString()));
+
+    QStringList kept;
+    QStringList disabled;
+    QStringList failed;
+
+    for (int i = 0; i < static_cast<int>(report.conflicts.size()); ++i) {
+        const NewFogL::MultiVersionConflict& conflict = report.conflicts[i];
+
+        const QString displayName = QString::fromStdString(conflict.displayName);
+        const QString modId = QString::fromStdString(conflict.modId);
+        const QString label = displayName.isEmpty()
+            ? modId
+            : QStringLiteral("%1（%2）").arg(displayName, modId);
+
+        const QString selected = dialog.selectedJarPath(i);
+        if (selected.isEmpty()) {
+            failed << QStringLiteral("%1：没有选中要保留的版本").arg(label);
+            continue;
+        }
+
+        // 先算清每个候选的真实路径，确认选中的文件确实存在
+        QStringList candidatePaths;
+        candidatePaths.reserve(static_cast<int>(conflict.candidates.size()));
+        for (const auto& candidate : conflict.candidates) {
+            QString jarPath = QString::fromStdString(candidate.jarPath);
+            if (jarPath.isEmpty() || QFileInfo(jarPath).isRelative()) {
+                jarPath = QDir(modsDir).filePath(
+                    QString::fromStdString(candidate.jarFile));
+            }
+            candidatePaths.append(QFileInfo(jarPath).absoluteFilePath());
+        }
+
+        const QString selectedPath = QFileInfo(
+            QFileInfo(selected).isRelative()
+                ? QDir(modsDir).filePath(selected)
+                : selected).absoluteFilePath();
+        const int selectedIndex = candidatePaths.indexOf(selectedPath);
+        if (selectedIndex < 0) {
+            failed << QStringLiteral("%1：选中的文件不在候选列表中").arg(label);
+            continue;
+        }
+        if (!QFileInfo::exists(selectedPath)) {
+            failed << QStringLiteral("%1：选中的文件已不存在，本组未做改动").arg(label);
+            continue;
+        }
+
+        // 先检查目标文件，避免改名到一半才发现冲突
+        QVector<int> pending;
+        bool blocked = false;
+        for (int j = 0; j < candidatePaths.size(); ++j) {
+            if (j == selectedIndex) {
+                continue;
+            }
+
+            const QString jarPath = candidatePaths.at(j);
+            if (!QFileInfo::exists(jarPath)) {
+                continue;
+            }
+            if (jarPath.endsWith(QStringLiteral(".disabled"),
+                                 Qt::CaseInsensitive)) {
+                continue;
+            }
+
+            const QString targetPath = jarPath + QStringLiteral(".disabled");
+            if (QFileInfo::exists(targetPath)) {
+                failed << QStringLiteral("%1：已存在 %2，未覆盖")
+                    .arg(QFileInfo(jarPath).fileName(),
+                         QFileInfo(targetPath).fileName());
+                blocked = true;
+                continue;
+            }
+            pending.append(j);
+        }
+
+        // 目标冲突时整组跳过，保证不会只停用一半
+        if (blocked) {
+            continue;
+        }
+
+        struct RenameRecord {
+            QString from;
+            QString to;
+        };
+        QVector<RenameRecord> renamed;
+        QString renameError;
+
+        for (int j : pending) {
+            const QString jarPath = candidatePaths.at(j);
+            const QString targetPath = jarPath + QStringLiteral(".disabled");
+            if (!QFile::rename(jarPath, targetPath)) {
+                renameError = QStringLiteral("%1：改名失败")
+                    .arg(QFileInfo(jarPath).fileName());
+                break;
+            }
+            renamed.append(RenameRecord{jarPath, targetPath});
+        }
+
+        // 改名失败时回滚本组已改名的文件，保持 mods 目录原状
+        if (!renameError.isEmpty()) {
+            failed << renameError;
+            for (int k = renamed.size() - 1; k >= 0; --k) {
+                const RenameRecord& record = renamed.at(k);
+                if (QFile::rename(record.to, record.from)) {
+                    logPanel_->appendLog(
+                        "[多版本] 已回滚 " + QFileInfo(record.from).fileName());
+                } else {
+                    failed << QStringLiteral(
+                        "%1：回滚失败，请手动改回原名")
+                        .arg(QFileInfo(record.from).fileName());
+                }
+            }
+            continue;
+        }
+
+        kept << QStringLiteral("%1  %2")
+            .arg(label,
+                 QString::fromStdString(
+                     conflict.candidates[selectedIndex].version));
+
+        for (const RenameRecord& record : renamed) {
+            disabled << QStringLiteral("%1 → %2")
+                .arg(QFileInfo(record.from).fileName(),
+                     QFileInfo(record.to).fileName());
+            logPanel_->appendLog(
+                "[多版本] 已停用 " + QFileInfo(record.from).fileName());
+        }
+    }
+
+    QString message;
+    if (!kept.isEmpty()) {
+        message += QStringLiteral("已保留：\n")
+            + kept.join(QStringLiteral("\n")) + QStringLiteral("\n\n");
+    }
+    if (!disabled.isEmpty()) {
+        message += QStringLiteral("已停用：\n")
+            + disabled.join(QStringLiteral("\n")) + QStringLiteral("\n\n");
+    }
+    if (!failed.isEmpty()) {
+        message += QStringLiteral("未能处理：\n")
+            + failed.join(QStringLiteral("\n")) + QStringLiteral("\n\n");
+    }
+    message += QStringLiteral(
+        "说明：停用只是把文件名改为 .jar.disabled，文件仍然留在 mods 目录，"
+        "随时可以改回来。\n\n");
+
+    const bool canRetry = failed.isEmpty();
+    message += canRetry
+        ? QStringLiteral("现在可以重新启动实例。")
+        : QStringLiteral("请先按上面的提示手动处理后，再重新启动。");
+
+    NFDialog resultDialog(
+        "重复版本处理结果", message, false, this,
+        canRetry ? QStringLiteral("重新启动") : QStringLiteral("知道了"),
+        canRetry ? QStringLiteral("稍后") : QStringLiteral("关闭"));
+    if (resultDialog.exec() == QDialog::Accepted && canRetry) {
+        logPanel_->appendLog("[多版本] 已按选择调整版本，准备重新启动。");
+        handleLaunch(instanceName);
+    }
 }

@@ -114,6 +114,31 @@ private:
     void handleLaunch(const QString& instanceName);
 
     /**
+     * 展示重复版本选择窗口，并按玩家选择停用多余版本
+     *
+     * 文档依据：03 号文档 7.2 节、04 号文档 13.8 节
+     *
+     * @param instanceName 当前实例名
+     * @param reportPath   加载器写出的 multi-version-report.json 路径
+     *
+     * 说明：
+     *   · 读取失败时退回提示玩家手动处理
+     *   · 玩家确认后只把未选中的 jar 改名为 .jar.disabled
+     *   · 全部改名成功时提供"重新启动"按钮
+     */
+    void showMultiVersionDialog(const QString& instanceName,
+                                const QString& reportPath);
+
+    /**
+     * 切换顶部导航按钮的选中态
+     *
+     * 供页面切换与“运行环境缺失”弹窗共用，避免两处逻辑漂移
+     *
+     * @param home true 高亮“启动”，false 高亮“设置”
+     */
+    void selectNav(bool home);
+
+    /**
      * 新建实例后下载游戏文件
      *
      * 在后台线程调用 GameDownloader，进度同步到日志区状态条
@@ -182,6 +207,9 @@ private:
 
     // 标题栏左侧的启动器名
     QLabel *launcherNameLabel_;
+
+    QPushButton *btnHome_;      // 顶部导航：启动
+    QPushButton *btnSettings_;  // 顶部导航：设置
 
     QPushButton *btnClose_;    // 关闭按钮
     QPushButton *btnMax_;      // 最大化/还原按钮

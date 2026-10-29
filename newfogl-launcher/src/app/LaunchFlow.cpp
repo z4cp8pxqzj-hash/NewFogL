@@ -252,29 +252,78 @@ namespace NewFogL {
         }
 
         /**
-         * 判断一行输出是否代表"运行环境缺失"
+         * 找出输出里加载器主动发出的环境缺失标记
          *
-         * 文档依据：04 号文档 13.2 节
+         * 文档依据：04 号文档 13.4 / 13.5 节
          *
-         * @param line 加载器/游戏的一行输出
-         * @return 命中返回 true
+         * @param text 单行或整段输出
+         * @return 第一条以 [NEWFOG_ENV] 开头的行；没有命中时返回空串
          *
          * 说明：
-         *   · [NEWFOG_ENV] 是引导类主动打出的标记，优先认它
-         *   · 其余关键词兜底，覆盖精简 JRE 缺模块、JDK 版本过低等情况
+         *   · 只认行首标记，不再扫描 NoClassDefFoundError /
+         *     ClassNotFoundException
+         *   · 模组探测可选类时会正常打印这两个异常名，按关键词扫描会把
+         *     正常启动误判成环境缺失
+         *   · 真正的模块缺失由启动前的 JavaModules 体检负责
          */
-        bool looksLikeEnvMissing(const std::string& line) {
-            static const char* kKeywords[] = {
-                "[NEWFOG_ENV]",
-                "NoClassDefFoundError",
-                "ClassNotFoundException",
-                "UnsupportedClassVersionError",
-                "java.lang.module.FindException"
-            };
-            for (const char* keyword : kKeywords) {
-                if (line.find(keyword) != std::string::npos) return true;
+        std::string findEnvMarkerLine(const std::string& text) {
+            static const std::string kMarker = "[NEWFOG_ENV]";
+
+            std::size_t start = 0;
+            while (start <= text.size()) {
+                std::size_t end = text.find('\n', start);
+                if (end == std::string::npos) end = text.size();
+
+                std::string line = text.substr(start, end - start);
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+
+                if (line.compare(0, kMarker.size(), kMarker) == 0) {
+                    return line;
+                }
+
+                if (end == text.size()) break;
+                start = end + 1;
             }
-            return false;
+            return std::string();
+        }
+
+        /**
+         * 取出加载器标记行后面的值
+         *
+         * 文档依据：04 号文档 13.5 节
+         *
+         * @param text   单行或整段输出
+         * @param marker 行首标记，如 "[NEWFOG_MULTIVERSION]"
+         * @return 标记后的内容（去首尾空白）；没有命中返回空串
+         *
+         * 说明：
+         *   · 只认行首标记，避免日志正文里的同名字样误触发
+         *   · 多版本报告路径可能带空格，所以只去首尾空白，不切分
+         */
+        std::string findMarkerValue(const std::string& text,
+                                    const std::string& marker) {
+            std::size_t start = 0;
+            while (start <= text.size()) {
+                std::size_t end = text.find('\n', start);
+                if (end == std::string::npos) end = text.size();
+
+                std::string line = text.substr(start, end - start);
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+
+                if (line.compare(0, marker.size(), marker) == 0) {
+                    std::string value = line.substr(marker.size());
+                    const std::size_t begin = value.find_first_not_of(" \t");
+                    if (begin == std::string::npos) {
+                        return std::string();
+                    }
+                    const std::size_t last = value.find_last_not_of(" \t");
+                    return value.substr(begin, last - begin + 1);
+                }
+
+                if (end == text.size()) break;
+                start = end + 1;
+            }
+            return std::string();
         }
 
         /**
@@ -295,14 +344,32 @@ namespace NewFogL {
 
     }
 
+    bool LaunchFlow::loadMultiVersionReport(const std::string& reportPath,
+                                            MultiVersionReport& report,
+                                            std::string& error) {
+        return MultiVersionReport::load(reportPath, report, error);
+    }
+
     int LaunchFlow::run(const std::string& instanceName,
                         std::function<void(const std::string&)> onOutput,
-                        std::function<void(const std::string&)> onEnvMissing) {
+                        std::function<void(const std::string&)> onEnvMissing,
+                        std::function<void(const std::string&)> onMultiVersionReport) {
 
         // 统一的内部状态上报函数，同时写日志和回调给 UI
         auto report = [&](const std::string& msg) {
             Logger::instance().info(kLogModule, msg);
             if (onOutput) onOutput("[Launcher] " + msg);
+        };
+
+        // 多版本报告只回调一次，避免流式与整段补扫重复触发
+        bool multiVersionReported = false;
+        auto notifyMultiVersion = [&](const std::string& path) {
+            if (multiVersionReported || path.empty()) return;
+            multiVersionReported = true;
+            report("检测到重复版本，等待玩家选择保留版本");
+            Logger::instance().info(kLogModule,
+                "多版本冲突报告: " + path);
+            if (onMultiVersionReport) onMultiVersionReport(path);
         };
 
         report("========== 开始启动实例: " + instanceName + " ==========");
@@ -357,24 +424,46 @@ namespace NewFogL {
         const std::string bundledJre21 =
             PathResolver::getRuntimeDir() + "\\jre-21\\bin\\java.exe";
 
-        // 游戏 Java：优先用 gameJavaPath，没填则退回 jre17Path，两者都空就交给兜底
-        const std::string gameJavaSetting = global.java.gameJavaPath.empty()
-            ? global.java.jre17Path
-            : global.java.gameJavaPath;
+        // 游戏 Java 取值顺序：实例自定义路径 → 实例 Java 主版本 → 全局默认
+        // 实例主版本选 21 时，游戏也跑 Java 21；加载器始终是 Java 21
+        std::string gameJavaSetting;
+        std::string gameBundled;
+        int gameJavaRequired = 17;
+
+        if (!cfg.javaPath.empty()) {
+            gameJavaSetting = cfg.javaPath;
+            gameBundled = bundledJre17;
+            report("实例指定游戏 Java: " + cfg.javaPath);
+        } else if (cfg.javaVersion == 21) {
+            gameJavaSetting = global.java.jre21Path;
+            gameBundled = bundledJre21;
+            gameJavaRequired = 21;
+            report("实例选择游戏 Java 21");
+        } else {
+            gameJavaSetting = global.java.gameJavaPath.empty()
+                ? global.java.jre17Path
+                : global.java.gameJavaPath;
+            gameBundled = bundledJre17;
+        }
 
         const JavaPick newfogLoaderJava =
             JavaResolver::resolveNewFogLoaderJava(global.java.jre21Path, bundledJre21);
         const JavaPick gameJava =
-            JavaResolver::resolveGameJava(gameJavaSetting, bundledJre17, 17);
+            JavaResolver::resolveGameJava(gameJavaSetting, gameBundled, gameJavaRequired);
 
         report("NewFog 加载器 Java: " + newfogLoaderJava.describe());
         report("游戏 Java: " + gameJava.describe());
 
         // 三层都没找到：直接停在这里，别等加载器抛一堆看不懂的异常
         if (!newfogLoaderJava.ok() || !gameJava.ok()) {
-            report("[错误] 未找到可用的 Java 运行环境（NewFog 加载器需要 21，游戏需要 17）");
+            const std::string javaDetail =
+                "NewFog 加载器: " + newfogLoaderJava.describe()
+                + "\n游戏: " + gameJava.describe();
+
+            report("[错误] 未找到模块完整的 Java 运行环境"
+                   "（NewFog 加载器需要 21，游戏需要实例所选主版本）");
             if (onOutput) onOutput("[Launcher] 检测到运行环境缺失");
-            if (onEnvMissing) onEnvMissing(std::string());
+            if (onEnvMissing) onEnvMissing(javaDetail);
             return 1;
         }
 
@@ -449,12 +538,31 @@ namespace NewFogL {
             newfogLoaderJava.exePath, newfogLoaderJar, instanceName,
             modsDir, cacheDir, versionsDir, configPath, logFilePath,
             [&](const std::string& line) {
-                // 6.0 运行环境缺失：精简 JRE 缺模块或 JDK 版本过低
-                // 文档依据：04 号文档 13.2 节
-                if (!envMissingReported && looksLikeEnvMissing(line)) {
-                    envMissingReported = true;
-                    if (onOutput) onOutput("[Launcher] 检测到运行环境缺失");
-                    if (onEnvMissing) onEnvMissing(line);
+                // 6.0 多版本冲突：只认加载器主动发出的行首标记
+                // 文档依据：04 号文档 13.5 节
+                if (!multiVersionReported) {
+                    const std::string reportPath =
+                        findMarkerValue(line, "[NEWFOG_MULTIVERSION]");
+                    if (!reportPath.empty()) {
+                        notifyMultiVersion(reportPath);
+                        // 标记只用于启动器处理，不把原文转发到日志面板
+                        return;
+                    }
+                }
+
+                // 6.0.1 运行环境缺失：只认加载器主动发出的行首标记
+                // 文档依据：04 号文档 13.5 节
+                if (!envMissingReported) {
+                    const std::string markerLine = findEnvMarkerLine(line);
+                    if (!markerLine.empty()) {
+                        envMissingReported = true;
+                        Logger::instance().warn(kLogModule,
+                            "检测到运行环境缺失标记: " + markerLine);
+                        if (onOutput) {
+                            onOutput("[Launcher] 检测到运行环境缺失");
+                        }
+                        if (onEnvMissing) onEnvMissing(markerLine);
+                    }
                 }
 
                 // 6.1 解析 [STATE] 行
@@ -483,11 +591,25 @@ namespace NewFogL {
             playerName, playerUuid, true /* 禁用多人游戏 */,
             allocMB, jvmArgs, gameArgs, gameJava.exePath);
 
-        // 关键词可能跨行出现，进程结束后再补一次检查
-        if (!envMissingReported && looksLikeEnvMissing(result.output)) {
-            envMissingReported = true;
-            report("检测到运行环境缺失");
-            if (onEnvMissing) onEnvMissing(std::string());
+        // 流式回调可能因管道分块漏掉半行，进程结束后按整段输出再扫一次
+        if (!multiVersionReported) {
+            const std::string reportPath =
+                findMarkerValue(result.output, "[NEWFOG_MULTIVERSION]");
+            if (!reportPath.empty()) {
+                notifyMultiVersion(reportPath);
+            }
+        }
+
+        // 运行环境缺失同样按整段输出补扫
+        if (!envMissingReported) {
+            const std::string markerLine = findEnvMarkerLine(result.output);
+            if (!markerLine.empty()) {
+                envMissingReported = true;
+                Logger::instance().warn(kLogModule,
+                    "退出后补扫到运行环境缺失标记: " + markerLine);
+                report("检测到运行环境缺失");
+                if (onEnvMissing) onEnvMissing(markerLine);
+            }
         }
 
         // 7. 处理加载器退出结果
