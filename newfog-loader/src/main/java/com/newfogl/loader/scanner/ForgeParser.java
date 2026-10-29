@@ -8,13 +8,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.HashSet;
-import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
-import java.util.zip.ZipInputStream;
 
 /**
  * ForgeParser - Forge / NeoForge 模组元数据解析器
@@ -39,7 +36,6 @@ public class ForgeParser {
 
     private static final String MODS_TOML = "META-INF/mods.toml";
     private static final String NEOFORGE_MODS_TOML = "META-INF/neoforge.mods.toml";
-    private static final String JARJAR_PREFIX = "META-INF/jarjar/";
 
     private static final Pattern STRING_KV =
             Pattern.compile("(\\w+)\\s*=\\s*[\"']([^\"']*)[\"']");
@@ -89,8 +85,7 @@ public class ForgeParser {
 
             parseDependenciesBlocks(toml, mod);
 
-            Set<String> bundled = readBundledModIds(zip);
-            mod.getBundledModIds().addAll(bundled);
+            mod.getBundledModIds().addAll(NestedJarScanner.scan(zip));
         }
 
         return mod;
@@ -147,7 +142,8 @@ public class ForgeParser {
             String modId = null;
             String versionRange = null;
             String side = "BOTH";
-            boolean mandatory = false;
+            // Forge / NeoForge 的 mandatory 默认是 true，只有显式写 false 才算软依赖
+            boolean mandatory = true;
 
             Matcher stringKv = STRING_KV.matcher(block);
             while (stringKv.find()) {
@@ -162,6 +158,14 @@ public class ForgeParser {
                         break;
                     case "side":
                         side = value;
+                        break;
+                    case "type":
+                        // NeoForge 新写法用 type = "required" / "optional"
+                        if ("optional".equalsIgnoreCase(value)) {
+                            mandatory = false;
+                        } else if ("required".equalsIgnoreCase(value)) {
+                            mandatory = true;
+                        }
                         break;
                     default:
                         break;
@@ -207,48 +211,5 @@ public class ForgeParser {
             }
         }
         return null;
-    }
-
-    /**
-     * 读取 META-INF/jarjar/ 下所有嵌套 jar 的 modId
-     */
-    private static Set<String> readBundledModIds(ZipFile zip) {
-        Set<String> modIds = new HashSet<>();
-
-        zip.stream()
-                .filter(e -> !e.isDirectory())
-                .filter(e -> e.getName().startsWith(JARJAR_PREFIX))
-                .filter(e -> e.getName().endsWith(".jar"))
-                .forEach(entry -> {
-                    try (InputStream in = zip.getInputStream(entry);
-                         ZipInputStream zin = new ZipInputStream(in)) {
-                        ZipEntry inner;
-                        while ((inner = zin.getNextEntry()) != null) {
-                            String name = inner.getName();
-                            if (name.equals("META-INF/mods.toml")
-                                    || name.equals("META-INF/neoforge.mods.toml")) {
-                                String content = new String(zin.readAllBytes(), StandardCharsets.UTF_8);
-                                Matcher m = Pattern.compile(
-                                        "modId\\s*=\\s*[\"']([^\"']+)[\"']").matcher(content);
-                                if (m.find()) {
-                                    modIds.add(m.group(1));
-                                }
-                                break;
-                            } else if (name.equals("fabric.mod.json")) {
-                                String content = new String(zin.readAllBytes(), StandardCharsets.UTF_8);
-                                Matcher m = Pattern.compile(
-                                        "\"id\"\\s*:\\s*\"([^\"]+)\"").matcher(content);
-                                if (m.find()) {
-                                    modIds.add(m.group(1));
-                                }
-                                break;
-                            }
-                        }
-                    } catch (IOException e) {
-                        // 嵌套 jar 读取失败，跳过
-                    }
-                });
-
-        return modIds;
     }
 }
