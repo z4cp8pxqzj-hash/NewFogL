@@ -28,11 +28,21 @@ REM 输出目录
 set "SRC_DIR=newfog-loader\src\main\java"
 set "OUT_DIR=newfog-loader\build\classes"
 
+REM 全量编译：先清空输出目录，避免已删除源文件留下旧 class
+if exist "%OUT_DIR%" (
+    echo [信息] 清理旧输出目录: %OUT_DIR%
+    rmdir /s /q "%OUT_DIR%"
+)
+if exist "%OUT_DIR%" (
+    echo [错误] 无法清空输出目录，可能仍被占用: %OUT_DIR%
+    pause
+    exit /b 1
+)
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
 
 echo [信息] 编译目录: %SRC_DIR%
 echo [信息] 输出目录: %OUT_DIR%
-echo [信息] 正在编译 Java 源文件...
+echo [信息] 正在全量编译 Java 源文件...
 for /f %%c in ('dir /s /b "%SRC_DIR%\*.java" ^| find /c /v ""') do echo [信息] 源文件数量: %%c
 for /f "delims=" %%f in ('dir /s /b "%SRC_DIR%\*.java"') do echo   编译 %%~nxf
 echo.
