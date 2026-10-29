@@ -5,8 +5,22 @@
 #include <QPainter>
 #include <QMouseEvent>
 #include <QGraphicsDropShadowEffect>
+#include <QScrollArea>
+#include <QFrame>
+#include <QFont>
+#include <QSizePolicy>
 #include "NFButton.h"
 #include "NFTheme.h"
+#include "NFDialogShell.h"
+
+namespace {
+
+// 普通弹窗固定宽度；需要滚动时再为竖向滚动条留出 20px
+constexpr int kDialogWidth      = 380;
+constexpr int kTextWidth        = kDialogWidth - 48;
+constexpr int kScrollbarReserve = 20;
+
+}  // namespace
 
 /**
  * NFDialog.cpp - 纯自绘通用弹窗实现
@@ -38,17 +52,41 @@ NFDialog::NFDialog(const QString& title,
     // 1. 无边框、半透明底
     setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
     setAttribute(Qt::WA_TranslucentBackground);
-    setFixedWidth(380);
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(24, 52, 24, 20);
     layout->setSpacing(15);
 
-    // 2. 提示文本 (QLabel)
+    // 2. 提示文本放进滚动区，正文再长也不会把弹窗撑出父窗口
     auto *label = new QLabel(message, this);
     label->setObjectName("dialogMessage");
     label->setWordWrap(true);
-    layout->addWidget(label);
+
+    // 先固定字号再测高，避免 QSS 延迟生效导致正文被裁掉
+    QFont messageFont = label->font();
+    messageFont.setPixelSize(14);
+    label->setFont(messageFont);
+
+    auto *scroll = new QScrollArea(this);
+    scroll->setObjectName("dialogScroll");
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setMinimumSize(0, 0);
+    scroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    scroll->viewport()->setAutoFillBackground(false);
+
+    auto *body = new QWidget(scroll);
+    body->setObjectName("dialogBody");
+    body->setAutoFillBackground(false);
+    auto *bodyLayout = new QVBoxLayout(body);
+    bodyLayout->setContentsMargins(0, 0, 0, 0);
+    bodyLayout->setSpacing(0);
+    bodyLayout->addWidget(label, 0, Qt::AlignLeft | Qt::AlignTop);
+    bodyLayout->addStretch();
+
+    scroll->setWidget(body);
+    layout->addWidget(scroll, 1);
 
     // 3. 输入框 (如果需要)
     if (isInput_) {
@@ -128,29 +166,55 @@ NFDialog::NFDialog(const QString& title,
             border: 1px solid @accent;
             background-color: @bgPanel;
         }
+        QScrollArea#dialogScroll,
+        QWidget#dialogBody {
+            background: transparent;
+            border: none;
+        }
     )"));
+
+    // 6. 先按完整宽度测高；不出现滚动条时正文左右对称
+    ensurePolished();
+    label->ensurePolished();
+
+    label->setFixedWidth(kTextWidth);
+    int textHeight = label->heightForWidth(kTextWidth);
+    if (textHeight <= 0) {
+        textHeight = label->sizeHint().height();
+    }
+    label->setFixedHeight(qMax(1, textHeight));
+
+    layout->invalidate();
+    layout->activate();
+
+    QSize preferred(kDialogWidth, layout->sizeHint().height());
+    const QSize limit = NFDialogShell::maxSizeFor(this);
+
+    // 7. 需要滚动时缩窄正文，给竖向滚动条留位置，避免遮住最后一列文字
+    if (preferred.height() >= limit.height()) {
+        const int narrowWidth = kTextWidth - kScrollbarReserve;
+        label->setFixedWidth(narrowWidth);
+
+        int narrowHeight = label->heightForWidth(narrowWidth);
+        if (narrowHeight <= 0) {
+            narrowHeight = label->sizeHint().height();
+        }
+        label->setFixedHeight(qMax(1, narrowHeight));
+
+        layout->invalidate();
+        layout->activate();
+        preferred.setHeight(layout->sizeHint().height());
+    }
+
+    // 8. 由外壳限制总高并居中
+    NFDialogShell::fit(this, preferred);
+    NFDialogShell::center(this);
 }
 
 void NFDialog::paintEvent(QPaintEvent *event) {
     Q_UNUSED(event);
     QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-
-    // 绘制白色圆角背景
-    QRect rect = this->rect().adjusted(5, 5, -5, -5);
-    painter.setPen(QPen(QColor(NFTheme::kBorderSoft), 1));
-    painter.setBrush(QColor(NFTheme::kBgPanel));
-    painter.drawRoundedRect(rect, 8, 8);
-
-    // 绘制顶部标题
-    painter.setPen(QColor(NFTheme::kTextStrong));
-    QFont font = painter.font();
-    font.setPixelSize(16);
-    font.setBold(true);
-    painter.setFont(font);
-
-    painter.drawText(QRect(24, 20, width() - 48, 30),
-                     Qt::AlignLeft | Qt::AlignVCenter, title_);
+    NFDialogShell::paint(painter, *this, title_, NFDialogShell::standardChrome());
 }
 
 QString NFDialog::getInputText() const {

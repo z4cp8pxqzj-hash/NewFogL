@@ -18,6 +18,7 @@
 
 #include "NFButton.h"
 #include "NFTheme.h"
+#include "NFDialogShell.h"
 
 /**
  * LoginDialog.cpp - 微软正版登录窗口实现
@@ -33,7 +34,6 @@
 LoginDialog::LoginDialog(QWidget* parent) : QDialog(parent) {
     setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
     setAttribute(Qt::WA_TranslucentBackground);
-    setFixedSize(520, 340);
 
     setupUi();
 
@@ -48,7 +48,7 @@ LoginDialog::~LoginDialog() {
 
 void LoginDialog::setupUi() {
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(24, 54, 24, 20);
+    layout->setContentsMargins(24, 52, 24, 20);
     layout->setSpacing(10);
 
     auto* hint = new QLabel(
@@ -133,9 +133,9 @@ void LoginDialog::setupUi() {
         }
     )"));
 
-    if (QScreen* screen = QGuiApplication::primaryScreen()) {
-        move(screen->availableGeometry().center() - rect().center());
-    }
+    // 与其余弹窗共用同一套尺寸上限与居中规则
+    NFDialogShell::fit(this, QSize(520, 340));
+    NFDialogShell::center(this);
 }
 
 void LoginDialog::startDeviceFlow() {
@@ -216,20 +216,8 @@ void LoginDialog::onLoginFinished(const NewFogL::LoginResult& result) {
 
 void LoginDialog::paintEvent(QPaintEvent*) {
     QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-
-    const QRect rect = this->rect().adjusted(5, 5, -5, -5);
-    painter.setPen(QPen(QColor(NFTheme::kBorderSoft), 1));
-    painter.setBrush(QColor(NFTheme::kBgPanel));
-    painter.drawRoundedRect(rect, 8, 8);
-
-    painter.setPen(QColor(NFTheme::kTextStrong));
-    QFont font = painter.font();
-    font.setPixelSize(16);
-    font.setBold(true);
-    painter.setFont(font);
-    painter.drawText(QRect(24, 20, width() - 48, 30),
-                     Qt::AlignLeft | Qt::AlignVCenter, "正版登录");
+    NFDialogShell::paint(painter, *this, QStringLiteral("正版登录"),
+                         NFDialogShell::standardChrome());
 }
 
 void LoginDialog::closeEvent(QCloseEvent* event) {

@@ -1,18 +1,17 @@
 #include "DisclaimerDialog.h"
 
 #include <QCloseEvent>
-#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QScreen>
 #include <QTextBrowser>
 #include <QTimer>
 #include <QVBoxLayout>
 
 #include "NFButton.h"
 #include "NFTheme.h"
+#include "NFDialogShell.h"
 
 namespace {
 
@@ -37,10 +36,9 @@ DisclaimerDialog::DisclaimerDialog(int seconds, QWidget* parent)
     : QDialog(parent), remainSeconds_(seconds) {
     setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
     setAttribute(Qt::WA_TranslucentBackground);
-    setFixedSize(640, 560);
 
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(24, 54, 24, 20);
+    layout->setContentsMargins(24, 52, 24, 20);
     layout->setSpacing(12);
 
     text_ = new QTextBrowser(this);
@@ -97,10 +95,9 @@ DisclaimerDialog::DisclaimerDialog(int seconds, QWidget* parent)
         }
     )"));
 
-    // 无父窗口时默认位置不固定，这里主动居中
-    if (QScreen* screen = QGuiApplication::primaryScreen()) {
-        move(screen->availableGeometry().center() - rect().center());
-    }
+    // 与其余弹窗共用同一套尺寸上限与居中规则
+    NFDialogShell::fit(this, QSize(640, 560));
+    NFDialogShell::center(this);
 }
 
 QString DisclaimerDialog::buildHtml() {
@@ -158,23 +155,10 @@ void DisclaimerDialog::updateAgreeButton() {
 void DisclaimerDialog::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event);
 
+    // 警示配色只改颜色，外框与标题几何和普通弹窗完全一致
     QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-
-    // 警示底 + 2px 警示红描边，与普通弹窗明显区分
-    const QRect rect = this->rect().adjusted(5, 5, -5, -5);
-    painter.setPen(QPen(QColor(NFTheme::kWarnBorder), 2));
-    painter.setBrush(QColor(NFTheme::kWarnBg));
-    painter.drawRoundedRect(rect, 8, 8);
-
-    // 顶部标题
-    painter.setPen(QColor(NFTheme::kWarnText));
-    QFont font = painter.font();
-    font.setPixelSize(16);
-    font.setBold(true);
-    painter.setFont(font);
-    painter.drawText(QRect(24, 20, width() - 48, 30),
-                     Qt::AlignLeft | Qt::AlignVCenter, "重要声明");
+    NFDialogShell::paint(painter, *this, QStringLiteral("重要声明"),
+                         NFDialogShell::warningChrome());
 }
 
 void DisclaimerDialog::mousePressEvent(QMouseEvent* event) {
