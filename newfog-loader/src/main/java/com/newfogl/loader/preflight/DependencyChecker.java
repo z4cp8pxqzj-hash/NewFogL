@@ -5,6 +5,8 @@ import com.newfogl.loader.log.NewFogLogger;
 import com.newfogl.loader.model.Dependency;
 import com.newfogl.loader.model.LoaderTag;
 import com.newfogl.loader.model.ModDescriptor;
+import com.newfogl.loader.version.VersionPredicate;
+import com.newfogl.loader.version.VersionStyle;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -22,7 +24,7 @@ import java.util.Set;
  * 职责：
  *   · 检查加载器归属不明的模组（UNKNOWN）
  *   · 检查硬依赖是否缺失
- *   · 检查硬依赖版本是否匹配（支持 Maven 区间、操作符、复合范围）
+ *   · 检查硬依赖版本是否匹配（统一交给 VersionPredicate 判定）
  *   · 检查软依赖是否缺失（缺失打 WARN，不拦）
  *   · 支持 jar-in-jar：捆绑的嵌套 mod 视为已提供
  *   · 跳过 Fabric API 子模块（fabric-* 前缀）
@@ -73,6 +75,7 @@ public class DependencyChecker {
                     affected.add(mod.getJarFileName());
 
                     String message = "模组 " + mod.getModId()
+                            + "（" + mod.getJarFileName() + "）"
                             + " 依赖 " + depId
                             + " 版本 " + decodeUnicode(dep.getVersionRange())
                             + "，但本地未找到";
@@ -80,15 +83,18 @@ public class DependencyChecker {
                     throw new FatalArbitrationError("DependencyMissing", message, affected);
                 }
 
-                if (!versionMatches(depMod.getVersion(), dep.getVersionRange())) {
+                if (!VersionPredicate.matches(depMod.getVersion(),
+                        dep.getVersionRange(), versionStyle(mod))) {
                     List<String> affected = new ArrayList<>();
                     affected.add(mod.getJarFileName());
                     affected.add(depMod.getJarFileName());
 
                     String message = "模组 " + mod.getModId()
+                            + "（" + mod.getJarFileName() + "）"
                             + " 依赖 " + depId
                             + " 版本 " + decodeUnicode(dep.getVersionRange())
-                            + "，但本地版本是 " + depMod.getVersion();
+                            + "，但本地 " + depMod.getJarFileName()
+                            + " 的版本是 " + depMod.getVersion();
 
                     throw new FatalArbitrationError("DependencyMissing", message, affected);
                 }
@@ -123,42 +129,21 @@ public class DependencyChecker {
         return false;
     }
 
-    private static boolean versionMatches(String version, String range) {
-        if (range == null || range.isEmpty() || "*".equals(range.trim())) {
-            return true;
-        }
-        if (version == null || version.isEmpty()) {
-            return false;
-        }
-
-        version = stripSuffix(version.trim());
-        range = decodeUnicode(range.trim());
-
-        // 复合范围：空格分隔的多段约束，全部满足才算匹配
-        // 例：">=0.6.3 <1.0.0"
-        if (!range.startsWith("[") && !range.startsWith("(")
-                && range.contains(" ")) {
-            String[] parts = range.split("\\s+");
-            for (String part : parts) {
-                if (!part.isEmpty() && !versionMatches(version, part)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        if (range.startsWith("[") || range.startsWith("(")) {
-            return checkMavenRange(version, range);
-        }
-        return checkOperatorRange(version, range);
-    }
-
-    private static String stripSuffix(String version) {
-        int plus = version.indexOf('+');
-        if (plus > 0) version = version.substring(0, plus);
-        int dash = version.indexOf('-');
-        if (dash > 0) version = version.substring(0, dash);
-        return version;
+    /**
+     * 按声明依赖的模组选择版本语义
+     *
+     * @param mod 声明依赖的模组
+     * @return Fabric 语义或 Maven 语义
+     *
+     * 说明：
+     *   · Fabric 的减号是预发布段，1.20.1-2.6.22 < 1.20.1
+     *   · Forge / NeoForge 的减号是分隔符，1.20.1-47.2.0 > 1.20.1
+     *   · 两者不能混用，否则修好一家会弄坏另一家
+     */
+    private static VersionStyle versionStyle(ModDescriptor mod) {
+        return mod.getLoaderType() == LoaderTag.FABRIC
+                ? VersionStyle.FABRIC
+                : VersionStyle.MAVEN;
     }
 
     private static String decodeUnicode(String input) {
@@ -181,83 +166,5 @@ public class DependencyChecker {
             i++;
         }
         return sb.toString();
-    }
-
-    private static int[] parseVersion(String version) {
-        String[] parts = version.split("\\.");
-        int[] nums = new int[parts.length];
-        for (int i = 0; i < parts.length; i++) {
-            try {
-                nums[i] = Integer.parseInt(parts[i].replaceAll("[^0-9]", ""));
-            } catch (NumberFormatException e) {
-                nums[i] = 0;
-            }
-        }
-        return nums;
-    }
-
-    private static int compareVersions(String v1, String v2) {
-        int[] a = parseVersion(v1);
-        int[] b = parseVersion(v2);
-        int len = Math.max(a.length, b.length);
-        for (int i = 0; i < len; i++) {
-            int ai = i < a.length ? a[i] : 0;
-            int bi = i < b.length ? b[i] : 0;
-            if (ai != bi) return Integer.compare(ai, bi);
-        }
-        return 0;
-    }
-
-    private static boolean checkMavenRange(String version, String range) {
-        boolean inclLow = range.startsWith("[");
-        boolean inclHigh = range.endsWith("]");
-        String inner = range.substring(1, range.length() - 1);
-        int comma = inner.indexOf(',');
-
-        if (comma < 0) {
-            return compareVersions(version, inner.trim()) == 0;
-        }
-
-        String low = inner.substring(0, comma).trim();
-        String high = inner.substring(comma + 1).trim();
-
-        if (!low.isEmpty()) {
-            int c = compareVersions(version, low);
-            if (inclLow ? c < 0 : c <= 0) return false;
-        }
-        if (!high.isEmpty()) {
-            int c = compareVersions(version, high);
-            if (inclHigh ? c > 0 : c >= 0) return false;
-        }
-        return true;
-    }
-
-    private static boolean checkOperatorRange(String version, String range) {
-        String op;
-        String target;
-
-        if (range.startsWith(">=")) {
-            op = ">="; target = range.substring(2).trim();
-        } else if (range.startsWith("<=")) {
-            op = "<="; target = range.substring(2).trim();
-        } else if (range.startsWith(">")) {
-            op = ">"; target = range.substring(1).trim();
-        } else if (range.startsWith("<")) {
-            op = "<"; target = range.substring(1).trim();
-        } else if (range.startsWith("=")) {
-            op = "="; target = range.substring(1).trim();
-        } else {
-            op = "="; target = range;
-        }
-
-        int c = compareVersions(version, target);
-        switch (op) {
-            case ">=": return c >= 0;
-            case "<=": return c <= 0;
-            case ">":  return c > 0;
-            case "<":  return c < 0;
-            case "=":
-            default:   return c == 0;
-        }
     }
 }
