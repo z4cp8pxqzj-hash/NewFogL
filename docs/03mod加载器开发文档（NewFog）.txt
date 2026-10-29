@@ -98,12 +98,19 @@ newfog-loader/
 	│	│		│	├── DeployManifest.java
 	│	│		│	└── ArbitrationRules.java
 	│	│		│
+	│	│		├── version/                     # 版本语义
+	│	│		│	├── ModVersion.java
+	│	│		│	├── VersionPredicate.java
+	│	│		│	├── VersionStyle.java
+	│	│		│	└── VersionRuleSelfTest.java
+	│	│		│
 	│	│		├── scanner/                     # 扫描器
 	│	│		│	├── MetadataScanner.java
 	│	│		│	├── FabricParser.java
 	│	│		│	├── ForgeParser.java
 	│	│		│	├── NeoForgeParser.java
 	│	│		│	├── LoaderDetector.java
+	│	│		│	├── NestedJarScanner.java
 	│	│		│	└── ForbiddenCompatChecker.java
 	│	│		│
 	│	│		├── preflight/                   # 静态预检
@@ -371,7 +378,7 @@ descriptor			ModDescriptor		关联的描述符
 6.3  FabricParser（Fabric 元数据解析器）
 --------------------------------------------------------------------------------
 
-解析文件：fabric.mod.json
+解析文件：fabric.mod.json（用 com.newfogl.loader.util.Json 完整解析，不再用正则）
 
 提取字段：
 
@@ -380,12 +387,32 @@ descriptor			ModDescriptor		关联的描述符
 	· name			→ displayName
 	· depends		→ hardDeps
 	· recommends	→ softDeps
+	· breaks		→ conflicts
 	· conflicts		→ conflicts
+	· META-INF/jars/*.jar	→ bundledModIds
 
 依赖格式：
 
 	JSON 对象，key 为 modId，value 为版本范围字符串
 	如："fabric-api": ">=0.92.0"
+
+	value 也可以是字符串数组，表示任一条件满足即可：
+		"minecraft": ["1.20.1"]
+	解析时用 " || " 连接，交给 VersionPredicate 判定。
+
+	depends / recommends / breaks / conflicts 还支持数组写法：
+		[{"id": "sodium", "version": ">=0.5.0"}, ...]
+	字符串数组 ["sodium"] 等价于任意版本。
+
+	breaks / conflicts 只登记 modId，版本区间不参与冲突判定。
+
+嵌套 jar：
+
+	扫描 jars 字段登记的路径，以及 META-INF/jars/ 下所有 .jar，
+	读取内部的 fabric.mod.json、quilt.mod.json 或 META-INF/mods.toml，
+	把 id 记入 bundledModIds。
+	嵌套 mod 随外层 jar 一起加载，预检时视为已提供。
+	扫描逻辑由 NestedJarScanner 统一实现，Forge / NeoForge 共用。
 
 示例：
 
@@ -413,7 +440,8 @@ descriptor			ModDescriptor		关联的描述符
 	· version		→ version
 	· displayName	→ displayName
 	· dependencies	→ hardDeps / softDeps
-	· 读取 META-INF/jarjar/ 下的嵌套 jar，提取其 modId
+	· 读取 META-INF/jars/ 与 META-INF/jarjar/ 下的嵌套 jar，
+	  提取其 modId（与 Fabric 共用 NestedJarScanner）
 
 依赖格式：
 
@@ -424,8 +452,10 @@ descriptor			ModDescriptor		关联的描述符
 		ordering = "NONE"
 		side = "BOTH"
 
+	mandatory 缺省为 true（Forge / NeoForge 语义）
 	mandatory = true  → hardDeps
 	mandatory = false → softDeps
+	NeoForge 新写法 type = "required" / "optional" 同样识别
 	side = SERVER     → 忽略（只做客户端）
 
 示例：
@@ -518,23 +548,77 @@ descriptor			ModDescriptor		关联的描述符
 	}
 	for (entry : groupByLoaderAndModId) {
 		if (entry.getValue().size() > 1) {
-			throw FatalArbitrationError;
+			conflicts.add(buildConflict(entry));
 		}
 	}
+	if (!conflicts.isEmpty()) {
+		write(cacheDir/multi-version-report.json);
+		throw FatalArbitrationError;
+	}
 
-弹窗标题：检测到多版本模组
+报告与推荐：
 
-弹窗内容：
+	· 收集全部重复组，不再只报第一组
+	· 依赖方只取同一加载器下声明了该 modid 的模组；
+	  硬依赖参与推荐判定，软依赖只展示区间
+	· 候选按版本从高到低排序，版本语义按加载器选择：
+		- Fabric 用 Fabric 语义（减号后是预发布段）
+		- Forge / NeoForge 用 Maven 语义（减号是分隔符）
+	· 推荐顺序：
+		1. 满足全部硬依赖方区间的候选里，取版本最高者
+		2. 没有候选满足全部时，取满足硬依赖方数量最多者，
+		   再取版本最高者
+		3. 没有硬依赖方时，直接取版本最高者
+	· 推荐结果只是默认选中项，玩家仍可改选其他版本
 
-	模组 {modid} 存在多个版本：
-	- sodium-0.5.8.jar
-	- sodium-0.6.0.jar
-	请移除多余版本后重试。
+报告文件：
+
+	cacheDir/multi-version-report.json
+
+	字段：
+	· schemaVersion      报告结构版本，当前为 1
+	· generatedAt        生成时间戳（毫秒）
+	· instance           实例名
+	· conflicts[]        冲突组
+		- loader / loaderLabel / modId / displayName
+		- recommendedJar  推荐保留的 jar 文件名
+		- recommendationReason  推荐理由
+		- candidates[]    候选版本
+			· jarFile / jarPath / version
+			· recommended / satisfiesAll
+			· satisfiedCount / requiredCount
+			· unsatisfied[]  不满足的依赖方与区间
+		- dependents[]    依赖方
+			· modId / displayName / jarFile / range
+			· mandatory
+			· recommendedSatisfies  推荐版本是否满足
+
+标记行：
+
+	预检失败时加载器额外输出：
+
+	[NEWFOG_MULTIVERSION] <报告绝对路径>
+
+	启动器只认行首标记，读取报告后弹出选择框。
+
+启动器行为：
+
+	弹窗标题：检测到重复版本
+
+	弹窗内容：
+	· 每组显示 modid、加载器、候选版本与文件名
+	· 推荐项标"【推荐保留】"，并显示推荐理由
+	· 列出依赖方需要的版本范围，以及推荐版本是否满足
+	· 玩家逐组单选要保留的版本
+	· 确认后只把未选中的 jar 改名为 .jar.disabled，
+	  不删除文件；失败项逐条列出，不覆盖已有的 .disabled
+	· 全部改名成功时提供"重新启动"，否则提示手动处理
 
 日志示例：
 
-	[ERROR] [PreFlight] MultiVersion: sodium 存在多个版本
-	[ERROR] [PreFlight] 涉及模组: sodium-0.5.8.jar, sodium-0.6.0.jar
+	[INFO] [PreFlight] 多版本报告已写入: ...\multi-version-report.json
+	[ERROR] [PreFlight] MultiVersion: 检测到 1 组重复版本：geckolib（4.8.3、4.7.2）
+	[ERROR] [Launcher] 静态预检失败: ...
 
 
 --------------------------------------------------------------------------------
@@ -584,7 +668,6 @@ descriptor			ModDescriptor		关联的描述符
 触发条件：
 
 	· loaderType == UNKNOWN（无法判定加载器归属）
-	· 元数据解析失败
 	· 缺少硬依赖
 	· 硬依赖版本范围不匹配
 
@@ -595,21 +678,58 @@ descriptor			ModDescriptor		关联的描述符
 		不存在 → 拦截
 		存在但版本不匹配 → 拦截
 	跳过规则：
-		· 当前 mod 的硬依赖，如果在自己或其他 mod 的 bundledModIds 里 → 跳过
+		· 系统依赖（minecraft、java、forge、neoforge、fabricloader、
+		  fabric-api、fabric、mcp）→ 跳过
+		· 该 id 已在当前 mod 或其他 mod 的 bundledModIds 里 → 跳过
 		· modId 以 "fabric-" 开头的，视作 Fabric API 子模块 → 跳过
+
+版本规则（ModVersion + VersionPredicate，区间写法共用，比较语义按加载器区分）：
+
+	Fabric 语义（依赖声明方是 FABRIC）：
+		· 加号之后是构建元数据，不参与比较
+			0.92.12+1.20.1 按 0.92.12 比较
+		· 第一个减号之后是预发布段，低于同基线正式版
+			1.20.1-2.6.22 < 1.20.1
+			1.20.1-2.6.22 > 1.20.1-2.4.32
+
+	Forge / NeoForge 语义（依赖声明方是 FORGE 或 NEOFORGE）：
+		· 减号是分隔符，不是预发布标记
+			1.20.1-47.2.0 > 1.20.1
+			1.20.1-47.2.0 满足 [1.20.1,1.21)
+		· 限定词按 Maven 顺序比较
+			alpha < beta < milestone < rc < snapshot < 正式版
+			1.0.0-beta < 1.0.0
+		· 数字追加段高于正式版，1.0.0-1 > 1.0.0
+
+	通用规则：
+		· 缺段按 0 补齐，1.20 与 1.20.0 相等
+		· 支持 *、1.2.x、>=、<=、>、<、=、==、~、^
+		· 支持 Maven 区间 [1.0,2.0)、(1.0,2.0]、[1.0,)
+		· 空格并列表示同时满足：">=1.0 <2.0"
+		· 双竖线表示任一满足：">=3.0 || >=1.0"
+		· Fabric 的数组依赖按"任一满足"拼成双竖线后交给同一套判定
+
+	旧实现的 stripSuffix 会把 1.20.1-2.6.22 截成 1.20.1，
+	parseVersion 又会把 1.20.1-2.4.32 的 1-2 粘成 12，
+	这是 voicechat 被误判的直接原因，已整体删除。
 
 弹窗标题：依赖解析失败
 
 弹窗内容：
 
-	模组 {modid} 依赖 {depId} 版本 {versionRange}，
-	但本地未找到匹配版本。
+	模组 {modid}（{jarFileName}）依赖 {depId} 版本 {versionRange}，
+	但本地 {depFileName} 的版本是 {version}。
 	请安装对应依赖后重试。
 
 日志示例：
 
-	[ERROR] [PreFlight] DependencyMissing: create 需要 flywheel >= 0.6.0
-	[ERROR] [PreFlight] 涉及模组: create-1.20.1-0.5.1.f.jar
+	[ERROR] [PreFlight] DependencyMissing: 模组 voicechat（voicechat-fabric-1.20.1-2.6.22.jar）依赖 fabric-api 版本 >=0.92.0
+	[ERROR] [PreFlight] 涉及模组: voicechat-fabric-1.20.1-2.6.22.jar
+
+自检：
+
+	java -cp newfog-loader.jar com.newfogl.loader.version.VersionRuleSelfTest
+	退出码 0 表示版本规则全部通过，1 表示有失败项。
 
 
 --------------------------------------------------------------------------------
@@ -1546,9 +1666,13 @@ SandboxPlan 结构：
 	   stdout 编码固定 UTF-8。
 	7. 游戏本体 Java 取值顺序：--game-java → instance.json 的 javaPath
 	   → 路径规则默认值；加载器自身固定跑 jre-21。
-	8. GameBootstrap 捕获到缺类异常时必须先输出
-	   "[NEWFOG_ENV] MISSING_MODULE <类名>: <消息>"，再原样抛出，
-	   供启动器捕获后引导用户安装完整 JDK。
+	8. GameBootstrap 只对 JDK 自身的问题输出环境标记，再原样抛出：
+	   "[NEWFOG_ENV] <类别> <类名>: <消息>"。
+	   类别限定为 MISSING_CLASS / MISSING_MODULE / UNSUPPORTED_VERSION /
+	   BROKEN_CHARSET，且 MISSING_CLASS 只认 java、javax、jdk、sun、
+	   com.sun 命名空间。模组缺前置、入口类不存在属于模组问题，只打普通
+	   日志，不能冒充运行环境缺失。GameProcessLauncher 在沙盒路径转发时
+	   必须把该行原样重发到自己的 stdout，保证外层看到行首标记。
 
 	当前实现状态：
 		· Main 已由测试入口改为正式入口，按 02 号接口文档解析具名参数。
@@ -1569,6 +1693,8 @@ SandboxPlan 结构：
 	· 部署失败 → 输出 ERROR 日志，退出码 3
 	· 三大加载器安装失败 → 输出 ERROR 日志，退出码 8
 	· 游戏拉起失败 → 输出 ERROR 日志，退出码 7
+	· 游戏进程非 0 退出 → 原始退出码写日志和 [STATE] GAME_EXIT，
+	  加载器统一返回退出码 9，不再把游戏退出码原样透传
 
 
 --------------------------------------------------------------------------------
@@ -1586,6 +1712,7 @@ SandboxPlan 结构：
 	6		参数错误
 	7		游戏进程拉起失败
 	8		三大加载器安装失败
+	9		游戏异常退出（原始退出码见日志与 [STATE] GAME_EXIT）
 
 
 ================================================================================

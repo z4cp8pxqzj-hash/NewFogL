@@ -32,10 +32,11 @@ NewFogL 补充文档 4 —— 模块依赖图
 
 	加载器（Java 侧）：
 		第1层：model（数据模型，被所有层依赖）
-		第1层：util（通用工具，无依赖，被 launcher 依赖）
+		第1层：util（通用工具，无依赖，被 launcher、scanner 依赖）
+		第2层：version（版本语义，无依赖，被 preflight 依赖）
 		第2层：log（日志，被所有层依赖）
-		第3层：scanner（扫描器，依赖 model + log）
-		第4层：preflight（预检，依赖 model + log + scanner）
+		第3层：scanner（扫描器，依赖 model + log + util）
+		第4层：preflight（预检，依赖 model + log + scanner + version）
 		第5层：resolver（解析，依赖 model + log + preflight）
 		第6层：deploy（部署，依赖 model + log + resolver）
 		第7层：sandbox（沙盒，依赖 model + log + resolver）
@@ -97,7 +98,7 @@ NewFogL 补充文档 4 —— 模块依赖图
 2.3  scanner 包（第3层）
 --------------------------------------------------------------------------------
 
-	依赖：model、log
+	依赖：model、log、util
 
 	被依赖：preflight、resolver、Main
 
@@ -107,6 +108,7 @@ NewFogL 补充文档 4 —— 模块依赖图
 		· FabricParser
 		· ForgeParser
 		· NeoForgeParser
+		· NestedJarScanner
 		· ForbiddenCompatChecker
 
 
@@ -114,13 +116,14 @@ NewFogL 补充文档 4 —— 模块依赖图
 2.4  preflight 包（第4层）
 --------------------------------------------------------------------------------
 
-	依赖：model、log、scanner
+	依赖：model、log、scanner、version
 
 	被依赖：resolver、Main
 
 	类清单：
 		· PreFlightChecker
 		· MultiVersionChecker
+		· MultiVersionReport
 		· CrossLoaderChecker
 		· DependencyChecker
 		· SkinModChecker
@@ -236,6 +239,31 @@ NewFogL 补充文档 4 —— 模块依赖图
 	职责：串起所有阶段，处理命令行参数，返回退出码
 
 
+--------------------------------------------------------------------------------
+2.12  version 包（第2层，与 log 同层）
+--------------------------------------------------------------------------------
+
+	依赖：无
+
+	被依赖：preflight
+
+	类清单：
+		· ModVersion
+		· VersionPredicate
+		· VersionStyle
+		· VersionRuleSelfTest
+
+	职责：
+		· ModVersion 解析版本号并按加载器语义比较
+		· VersionPredicate 判断版本是否满足依赖区间
+		· VersionStyle 区分 Fabric 预发布语义与 Forge / NeoForge Maven 语义
+		· VersionRuleSelfTest 提供不依赖游戏启动的回归自检
+
+	约束：
+		· 本包不得依赖 model / scanner / preflight，避免反向依赖
+		· DependencyChecker 只调用 VersionPredicate，不再自己实现版本比较
+
+
 ================================================================================
 第三部分  启动器模块依赖图（C++ 侧）
 ================================================================================
@@ -297,11 +325,14 @@ NewFogL 补充文档 4 —— 模块依赖图
 		· StateParser.h / .cpp		解析 [STATE] 行
 		· LogForwarder.h / .cpp		转发日志行到 UI
 		· RulesParser.h / .cpp		解析 newfog-rules.json
+		· MultiVersionReport.h / .cpp	解析 multi-version-report.json
 
 	说明：
 		· 原设计中的 stdout 读取器（读管道 + 逐行拆分）
 		  已合并至 process/ProcessLauncher::executeAndWait
 		· ipc 层不再单独实现该读取器
+		· UI 不直接调用 MultiVersionReport::load，
+		  统一走 app/LaunchFlow::loadMultiVersionReport
 
 
 --------------------------------------------------------------------------------
@@ -400,7 +431,9 @@ NewFogL 补充文档 4 —— 模块依赖图
 		· NFButton.h / .cpp
 		· NFListWidget.h / .cpp
 		· NFSwitch.h / .cpp
+		· NFDialogShell.h / .cpp
 		· NFDialog.h / .cpp
+		· MultiVersionDialog.h / .cpp
 		· InstanceWidgets.h
 		· MemoryGuard.h
 
@@ -567,6 +600,14 @@ NewFogL 补充文档 4 —— 模块依赖图
 ================================================================================
 第七部分  变更记录
 ================================================================================
+
+	v1.2.0（2026-10-28）
+		· 3.10 ui 增补 NFDialogShell.h / .cpp（统一弹窗外壳与尺寸上限）
+		· 四个自绘弹窗统一外框、标题、内容边距、居中与父窗口尺寸约束
+		· 2.4 preflight 增补 MultiVersionReport（多版本报告生成与推荐）
+		· 3.4 ipc 增补 MultiVersionReport.h / .cpp（解析多版本报告）
+		· 3.10 ui 增补 MultiVersionDialog.h / .cpp（玩家选择保留版本）
+		· UI 读取报告统一走 app/LaunchFlow::loadMultiVersionReport
 
 	v1.1.0（2026-10-17）
 		· 1.2 节启动器（C++ 侧）层次划分更新为 11 层，新增第9层 app

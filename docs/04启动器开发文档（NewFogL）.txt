@@ -153,6 +153,7 @@ NewFogL/
 │		├── NFButton.h / .cpp               # 自绘按钮
 │		├── NFListWidget.h / .cpp           # 自绘列表
 │		├── NFSwitch.h / .cpp               # 自绘开关
+│		├── NFDialogShell.h / .cpp          # 弹窗外壳（统一外观与尺寸上限）
 │		├── NFDialog.h / .cpp               # 自绘弹窗
 │		├── InstanceWidgets.h               # 实例卡片等小控件
 │		└── MemoryGuard.h                   # 内存不足提醒（头文件）
@@ -832,14 +833,18 @@ ProcessLauncher.cpp 关键实现：
 		PARAM_ERROR,
 		GAME_LAUNCH_FAILED,
 		INSTALL_FAILED,
+		GAME_CRASHED,
 		UNKNOWN
 	};
 
 	// 退出码 → 崩溃类型的映射（detect 内部 switch）：
 	//   0→NONE  1→PREFLIGHT_FAILED  2→RESOLVE_FAILED  3→DEPLOY_FAILED
 	//   4→SANDBOX_FAILED  5→INTERNAL_ERROR  6→PARAM_ERROR  7→GAME_LAUNCH_FAILED
-	//   8→INSTALL_FAILED
+	//   8→INSTALL_FAILED  9→GAME_CRASHED
 	//   其他→UNKNOWN
+	//
+	// 游戏退出码不原样返回：加载器统一返回 9，原始退出码写日志与
+	// [STATE] GAME_EXIT，避免游戏退出码 1 被误判成静态预检失败
 	// exitCode 用 unsigned long（与 ProcessResult::exitCode 一致）
 	static CrashType detect(unsigned long exitCode);
 
@@ -854,6 +859,7 @@ ProcessLauncher.cpp 关键实现：
 	职责：
 
 	· 读取日志最后 100 行，关键词匹配崩溃原因
+	· 跳过模组探测可选类产生的 Error loading class 噪音
 	· 返回一句用户可读的中文结论
 
 	方法（均为静态方法）：
@@ -870,6 +876,9 @@ ProcessLauncher.cpp 关键实现：
 	//    → "内置运行环境缺少模块"
 	//    因为这是精简 JRE 缺 java.desktop / java.compiler 之类的典型症状，
 	//    报成"缺少依赖库"会把用户引向排查 mod
+	//
+	// 含 "Error loading class:" 且带 ClassNotFoundException /
+	// NoClassDefFoundError 的行是模组在探测可选类，不是崩溃原因，跳过
 	//
 	// 无法识别时返回兜底文案（不返回空串）
 	static std::string analyze(const std::string& logFilePath);
@@ -1460,7 +1469,7 @@ ProcessLauncher.cpp 关键实现：
 --------------------------------------------------------------------------------
 
 	参照 PCL 的三层兜底，选择交由 java/JavaResolver，发现与校验交由
-	java/JavaScanner：
+	java/JavaScanner，模块体检交由 java/JavaModules：
 
 	1. NewFog 加载器 Java：java.jre21Path（用户配置）→ runtime\jre-21\bin\java.exe
 	   （内置）→ 扫描本机已装 Java，取主版本 ≥ 21 且差距最小者
@@ -1468,15 +1477,18 @@ ProcessLauncher.cpp 关键实现：
 	   → 扫描本机，要求主版本 ≥ 17
 	3. 只接受 64 位、未残留 lib/ext、版本号在 5~99 之间的 Java；
 	   校验方式为 "<java.exe> -XshowSettings:properties -version"
-	4. 三层都失败时不拉起加载器，直接走环境缺失提示，避免用户看到一堆
-	   UnsupportedClassVersionError 之类的栈
-	5. 两个路径分别通过启动参数与 --game-java 传给加载器，加载器不自行猜测
+	4. 每一层候选还要跑 "<java.exe> --list-modules"，缺少清单内必需模块的
+	   候选直接跳过，并在 launcher.log 记下缺了哪些模块
+	5. 三层都失败时不拉起加载器，直接走环境缺失提示；原因带上加载器 Java
+	   与游戏 Java 的实际路径，避免用户改错配置项
+	6. 两个路径分别通过启动参数与 --game-java 传给加载器，加载器不自行猜测
 
 	内置 JRE 的校验（core/RuntimeDeployer）：
 
-		· 跑 "<java.exe> --list-modules"，逐项核对必需模块清单
-		  （与 RuntimeDeployer.cpp 的 kRequiredModules 一致，是校验下限；
-		   镜像本身由 prepare-runtime.ps1 生成，含除开发工具外的全部模块）
+		· 复用 java/JavaModules 的同一份清单，不再维护第二份副本
+		· 跑 "<java.exe> --list-modules"，逐项核对必需模块
+		  （这是校验下限；镜像本身由 prepare-runtime.ps1 生成，
+		   含除开发工具外的全部模块）
 		· 目录存在但缺模块时视为不可用，直接重新释放，不只看 java -version
 
 	说明：
@@ -1497,6 +1509,7 @@ ProcessLauncher.cpp 关键实现：
 	1. 校验实例（InstanceManager::exists / load）
 	2. 同步目录（JunctionSync::syncAll）
 	3. 解析路径（PathResolver + JavaResolver 三层兜底，见 13.4）：
+		· 每一层候选先跑 java --list-modules，缺必需模块就降级到下一层
 		· newfogLoaderJava = java.jre21Path → runtime\jre-21\bin\java.exe → 本机扫描
 		· gameJava         = java.gameJavaPath → java.jre17Path
 		                     → runtime\jre-17\bin\java.exe → 本机扫描
@@ -1520,14 +1533,20 @@ ProcessLauncher.cpp 关键实现：
 		  / --game-java）
 		· 工作目录 = versionsDir；stdout 与 stderr 合并到同一条管道
 	5. 逐行处理回调输出：
-		· 命中环境缺失关键词（[NEWFOG_ENV]、NoClassDefFoundError、
-		  ClassNotFoundException、UnsupportedClassVersionError、
-		  java.lang.module.FindException）→ 只触发一次 onEnvMissing 回调，
-		  由 UI 弹窗引导安装完整 JDK
+		· 只有行首是 [NEWFOG_ENV] 的行才触发 onEnvMissing（最多一次），
+		  并把该行原样写进 launcher.log
+		· 只有行首是 [NEWFOG_MULTIVERSION] 的行才触发
+		  onMultiVersionReport（最多一次），参数为报告绝对路径；
+		  该行只用于启动器处理，不转发到日志面板
+		· 不再扫描 NoClassDefFoundError / ClassNotFoundException：
+		  模组探测可选类时会正常打印这两个异常名，按裸关键词扫描会误报
+		· 启动前的 JavaModules 体检失败也会触发 onEnvMissing，原因带上
+		  加载器 Java 与游戏 Java 的实际路径
 		· 以 [STATE] 开头 → StateParser::parseState 解析
 			- 命中 PLAN_READY → RulesParser::load(cacheDir\newfog-rules.json)
 		· 其他行 → LogForwarder::forward 转发到 UI 回调
-	6. 进程退出后再扫一遍完整输出，兜底处理关键词跨行的情况
+	6. 进程退出后再扫一遍完整输出，兜底处理 [NEWFOG_ENV] 或
+	   [NEWFOG_MULTIVERSION] 标记行被管道分块截断的情况
 
 
 --------------------------------------------------------------------------------
@@ -1578,20 +1597,50 @@ ProcessLauncher.cpp 关键实现：
 
 	static int run(const std::string& instanceName,
 				   std::function<void(const std::string&)> onOutput = nullptr,
-				   std::function<void(const std::string&)> onEnvMissing = nullptr);
+				   std::function<void(const std::string&)> onEnvMissing = nullptr,
+				   std::function<void(const std::string&)> onMultiVersionReport = nullptr);
 
 	· 阻塞执行，返回进程退出码（0 表示成功）
 	· onOutput 为空时内部直接丢弃状态信息
 	· onEnvMissing 在读取加载器输出的子线程中触发，最多一次
+	· onMultiVersionReport 在读取加载器输出或退出后补扫时触发，
+	  最多一次，参数为 multi-version-report.json 的绝对路径
 
-	环境缺失处理（13.2 节）：
+	环境缺失处理（13.4 / 13.5 节）：
 
-		1. 加载器/游戏输出命中环境缺失关键词
-		2. UI 线程弹 NFDialog："运行环境缺失"
-		3. 按钮「打开下载页」→ Adoptium Temurin 17
-		   （https://adoptium.net/temurin/releases/?version=17）
-		4. 用户装好 JDK 后把 java.gameJavaPath 指向其 bin\java.exe，
-		   下次启动即改用完整 JDK
+		1. 触发来源只有两种：
+			· 启动前 JavaModules 体检查不到模块完整的 Java
+			· 加载器输出里出现行首 [NEWFOG_ENV] 标记
+		2. UI 线程弹 NFDialog："运行环境缺失"，正文显示具体原因
+		3. 主按钮「打开实例设置」→ 直接切到该实例的 Java 设置，
+		   可改用 Java 17 或填入可用的 java.exe
+		4. 次选入口「设置 → Java 运行环境」检查内置 JRE 17 / 21；
+		   也可安装完整 JDK 17（Temurin）后重新选择
+
+	多版本冲突处理（03 号文档 7.2 节）：
+
+		1. 加载器预检发现同一加载器下同 modid 多版本时：
+			· 写 cache\{实例名}\multi-version-report.json
+			· 输出 [STATE] ABORT
+			· 输出 [NEWFOG_MULTIVERSION] <报告路径>
+			· 退出码 1
+		2. LaunchFlow 只回传报告路径，不在子线程里碰 UI
+		3. 启动线程结束后，UI 线程读取报告：
+			· 解析失败 → NFDialog 提示报告路径与错误，
+			  让玩家手动只保留一个版本
+			· 解析成功 → MultiVersionDialog：
+				- 每组显示 modid、加载器、候选版本与文件名
+				- 推荐项标"【推荐保留】"，并显示推荐理由
+				- 列出依赖方需要的版本范围与推荐版本是否满足
+				- 玩家逐组单选要保留的版本
+		4. 玩家确认后：
+			· 未选中的 jar 改名为 <原名>.jar.disabled
+			· 不删除文件；目标 .disabled 已存在时不覆盖
+			· 选中文件不存在或改名失败时，本组不做部分改动，
+			  并在结果弹窗逐条列出
+			· 全部成功时结果弹窗主按钮为「重新启动」，
+			  点击后直接再次调用 MainWindow::handleLaunch
+		5. 玩家取消时不改任何文件，本次启动保持中止
 
 	UI 线程模型（ui/MainWindow::handleLaunch）：
 
@@ -1601,6 +1650,58 @@ ProcessLauncher.cpp 关键实现：
 	   回到主线程，写入 LogPanel
 	4. 线程结束 connect finished → deleteLater
 	5. 子线程内 try/catch 兜底，避免异常导致崩溃
+	6. 线程结束前的最后一次 QueuedConnection 回调里：
+		· 先恢复 launching_ 与窗口可见性
+		· 若本次带有 [NEWFOG_MULTIVERSION] 报告路径，
+		  再调用 MainWindow::showMultiVersionDialog；
+		  选择框关闭后才可能再次进入 handleLaunch
+
+--------------------------------------------------------------------------------
+13.9  自绘弹窗统一规范（NFDialogShell）
+--------------------------------------------------------------------------------
+
+	职责：
+
+	· 统一全部自绘弹窗的外框、标题、尺寸上限与居中规则
+	· 保证任何弹窗都不会超出启动器窗口，也不会跑到屏幕外
+
+	覆盖范围：
+
+	· NFDialog
+	· MultiVersionDialog
+	· LoginDialog
+	· DisclaimerDialog
+
+	统一几何：
+
+	· 外框相对窗口内缩 5px，圆角 8px
+	· 标题矩形 (24, 20, 宽度-48, 30)，16px 粗体
+	· 内容边距统一为 (24, 52, 24, 20)
+	· 普通弹窗：白底、1px 浅灰描边、深色标题
+	· 警示弹窗：淡红底、2px 红色描边、深红标题；只换颜色，几何不变
+
+	尺寸规则：
+
+	· 上限 = 父窗口尺寸减去四边各 16px
+	· 父窗口为空时取屏幕可用区域；父窗口比屏幕还大时以屏幕为准
+	· 宽、高分别取业务首选值与上限的较小者，然后设为固定尺寸
+	· 首选尺寸：
+		- NFDialog：380 × 正文实际高度
+		- MultiVersionDialog：640 × 560
+		- LoginDialog：520 × 340
+		- DisclaimerDialog：640 × 560
+	· NFDialog 正文放在滚动区里，正文过长时只滚动正文，不撑高窗口
+	· MultiVersionDialog 不再限制冲突滚动区高度，由布局占满剩余空间
+
+	居中规则：
+
+	· 有父窗口时在父窗口内居中，并保证弹窗始终落在启动器内
+	· 无父窗口时在屏幕可用区域居中，并夹回屏幕范围
+
+	约束：
+
+	· 新增自绘弹窗必须调用 NFDialogShell::paint / fit / center
+	· 不允许在业务弹窗里另写外框绘制，或用固定尺寸绕过上限
 
 
 ================================================================================
@@ -1912,6 +2013,23 @@ ProcessLauncher.cpp 关键实现：
 		· 移除设计：离线皮肤功能（删除 nf-skinmod.jar 内嵌资源、
 		  皮肤校验职责、PackIncludes.skins / ExportOptions.includeSkins、
 		  部署与体积表相关条目）
+		· 13.4 内置环境体检改由 java/JavaModules 执行 java --list-modules
+		· 13.5 环境缺失只认行首 [NEWFOG_ENV]，不再用异常关键词猜测
+		· 13.8 增补多版本报告链路：加载器写报告，UI 读报告并让玩家选择保留版本
+		· 13.9 新增自绘弹窗统一规范，四个弹窗统一外框、标题、边距与尺寸上限
+		· Mod 管理页对齐 PCL 交互：移除常驻详情卡与长按多选入口，
+		  普通 Mod 行改两行呈现（显示名 + modid·版本·加载器·体积），
+		  禁用行主文字加删除线并在图标挂角标；单击切换选中（再点取消），
+		  保留 Ctrl 加选与 Shift 范围选，另加按住左键跨行滑动批量选、
+		  Ctrl+A 全选可见项与 Esc 清空；选中非空时列表底部浮出操作条
+		  （计数 + 启用/禁用/删除/取消选择，按钮按选中集合内容
+		  实时启用）；列表上方新增带计数的状态过滤标签（全部/启用/禁用/
+		  待下载，空项自动收起）；每行悬停右侧浮出操作按钮（打开/启用|
+		  禁用|下载/删除，删除红色），绘制与命中共用同一份几何；删除保持
+		  二次确认（本项目为永久删除，比 PCL 默认进回收站保守）
+		· NFListWidget 增补：kRoleDisabled 禁用视觉角色、kAction* 动作标识、
+		  actionButtonAt() 命中检测、setRowActionsEnabled() 行内按钮开关
+		  （默认关闭，仅 Mod 管理页打开，避免版本选择等列表误出按钮）
 
 	版本 1.1.0
 		· 入口由控制台迁移为 Qt6 GUI（QApplication + MainWindow）
