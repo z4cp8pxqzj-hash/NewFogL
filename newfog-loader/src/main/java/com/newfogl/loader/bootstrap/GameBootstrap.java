@@ -19,7 +19,7 @@ import java.util.stream.Stream;
 /**
  * GameBootstrap - 游戏进程内的引导入口
  *
- * 文档依据：03 号文档 11.2 节（沙盒隔离）、12.3 节（拉起游戏）、04 号文档 13.2 节（环境缺失处理）
+ * 文档依据：03 号文档 11.2 节（沙盒隔离）、12.3 节（拉起游戏）、04 号文档 13.8 节（环境缺失处理）
  *
  * 职责：
  *   · 在游戏主类之前运行，按部署区的加载器子目录建立多个沙盒类加载器
@@ -51,7 +51,11 @@ import java.util.stream.Stream;
  *   最上层是线程上下文类加载器；核心类沿链上溯，模组类各自子优先
  *
  * 标记协议：
- *   · 启动器看到 "[NEWFOG_ENV] MISSING_MODULE" 即判定为运行环境缺失
+ *   · 只有 JDK 类缺失、模块缺失、字节码版本不兼容、标准字符集缺失
+ *     才输出 "[NEWFOG_ENV] <类别> <详情>"
+ *   · 模组自身缺前置、入口类不存在等属于模组问题，只打普通日志，
+ *     不能冒充运行环境缺失
+ *   · 启动器只认行首 "[NEWFOG_ENV]"，不扫描裸异常名
  *
  * @author NewFogL
  * @since 1.0.0
@@ -60,7 +64,7 @@ public final class GameBootstrap {
 
     private static final String MODS_PREFIX = "--newfogl-mods=";
     private static final String PREFIX = "[NewFog] ";
-    private static final String ENV_TAG = "[NEWFOG_ENV] MISSING_MODULE ";
+    private static final String ENV_TAG = "[NEWFOG_ENV] ";
 
     /** 沙盒父链顺序：靠前的沙盒是后面沙盒的父 */
     private static final String[] SANDBOX_ORDER = {"forge", "neoforge", "fabric", "newfog"};
@@ -86,8 +90,9 @@ public final class GameBootstrap {
         try {
             launchGame(modsDir, gameArgs);
         } catch (Throwable t) {
-            if (looksLikeEnvError(t)) {
-                System.out.println(ENV_TAG + describe(t));
+            String envKind = envErrorKind(t);
+            if (envKind != null) {
+                System.out.println(ENV_TAG + envKind + " " + describe(t));
                 System.out.flush();
             }
             throw t;
@@ -272,14 +277,19 @@ public final class GameBootstrap {
     }
 
     /**
-     * 判断异常链里是否有"环境缺失"类错误
+     * 判断异常链是否属于运行环境问题，并给出类别
      *
-     * 典型场景：内置精简 JRE 缺模块、JDK 版本过低、运行库缺失
+     * 典型场景：内置精简 JRE 缺模块、JDK 版本过低、标准字符集缺失
+     *
+     * 注意：
+     *   · 只有缺失的类属于 JDK 命名空间时才算环境问题
+     *   · 模组缺前置、模组入口类不存在同样是 ClassNotFoundException，
+     *     但那是模组问题，不能发 [NEWFOG_ENV]
      *
      * @param throwable 待检查的异常
-     * @return 命中返回 true
+     * @return 环境问题类别；不属于环境问题时返回 null
      */
-    private static boolean looksLikeEnvError(Throwable throwable) {
+    private static String envErrorKind(Throwable throwable) {
         Throwable current = throwable;
         for (int depth = 0; current != null && depth < 8; depth++) {
             if (current instanceof InvocationTargetException) {
@@ -288,16 +298,57 @@ public final class GameBootstrap {
             }
 
             String name = current.getClass().getName();
+            if (name.equals("java.lang.UnsupportedClassVersionError")) {
+                return "UNSUPPORTED_VERSION";
+            }
+            if (name.equals("java.lang.module.FindException")) {
+                return "MISSING_MODULE";
+            }
+            if (name.equals("java.nio.charset.UnsupportedCharsetException")) {
+                return "BROKEN_CHARSET";
+            }
             if (name.equals("java.lang.NoClassDefFoundError")
-                    || name.equals("java.lang.ClassNotFoundException")
-                    || name.equals("java.lang.UnsupportedClassVersionError")
-                    || name.equals("java.nio.charset.UnsupportedCharsetException")
-                    || name.equals("java.lang.module.FindException")) {
-                return true;
+                    || name.equals("java.lang.ClassNotFoundException")) {
+                if (missingJdkClass(current.getMessage())) {
+                    return "MISSING_CLASS";
+                }
             }
             current = current.getCause();
         }
-        return false;
+        return null;
+    }
+
+    /**
+     * 判断缺失的类是否属于 JDK 命名空间
+     *
+     * @param message 异常消息，可能是 com/foo/Bar 或 com.foo.Bar
+     * @return 属于 java / javax / jdk / sun / com.sun 时返回 true
+     */
+    private static boolean missingJdkClass(String message) {
+        if (message == null) return false;
+
+        String text = message.trim();
+        if (text.isEmpty()) return false;
+
+        // 类初始化失败通常是模组静态代码抛异常，不能算环境缺失
+        if (text.startsWith("Could not initialize class ")) return false;
+
+        // NoClassDefFoundError 可能带前缀，例如 "wrong name: ..."，
+        // 这里只取第一个空格之后的内容；取错时宁可漏报，
+        // 也不能把模组缺前置误判成运行环境缺失
+        int space = text.indexOf(' ');
+        if (space >= 0) text = text.substring(space + 1).trim();
+
+        int colon = text.indexOf(':');
+        if (colon >= 0) text = text.substring(0, colon).trim();
+
+        text = text.replace('/', '.');
+
+        return text.startsWith("java.")
+                || text.startsWith("javax.")
+                || text.startsWith("jdk.")
+                || text.startsWith("sun.")
+                || text.startsWith("com.sun.");
     }
 
     /**

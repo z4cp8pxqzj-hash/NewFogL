@@ -55,6 +55,14 @@ public class GameProcessLauncher {
     private static final String MODS_ARG = "--newfogl-mods=";
 
     /**
+     * 运行环境缺失标记的前缀
+     *
+     * 协议与 GameBootstrap 一致：子进程打出 "[NEWFOG_ENV] <类别> <详情>"，
+     * 这里必须原样重发到自己的 stdout，外层启动器才能按行首识别
+     */
+    private static final String ENV_PREFIX = "[NEWFOG_ENV]";
+
+    /**
      * 沙盒模式：拉起 GameBootstrap 并等待退出
      *
      * @param javaPath            游戏 Java
@@ -258,6 +266,13 @@ public class GameProcessLauncher {
                         new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = br.readLine()) != null) {
+                        // NewFogLogger 会给每行加时间和模块前缀，
+                        // 环境标记必须额外原样重发一次，否则外层看到的
+                        // 行首是 "[时间]"，按行首匹配会漏掉
+                        if (line.startsWith(ENV_PREFIX)) {
+                            System.out.println(line);
+                            System.out.flush();
+                        }
                         logger.info(LogModule.Game, line);
                     }
                 } catch (IOException e) {
