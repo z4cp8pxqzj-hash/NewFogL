@@ -8,6 +8,7 @@
 #include <QSlider>
 
 class NFButton;
+class QLineEdit;
 
 /**
  * SettingsPage.h - 全局设置页面
@@ -16,6 +17,7 @@ class NFButton;
  *   · 顶部返回栏 + 可滚动的设置卡片区
  *   · 全局启动选项：启动器可见性、进程优先级、窗口大小、实验性功能
  *   · 内存分配：自动配置 / 自定义滑块 / 启动前内存优化，并展示系统内存条
+ *   · Java 运行环境：加载器 JRE 21、游戏 JRE 17、游戏 Java 路径、默认版本
  *   · 高级选项：内存管理、JVM 与显卡相关的三个开关
  *   · 自带运行环境：启动时自动校验补全开关 + 手动校验并补全按钮
  *   · 背景图片：自适应方式、不透明度、模糊、叠加彩色背景与三个操作按钮
@@ -63,7 +65,7 @@ signals:
 
 private:
     /**
-     * 搭建顶部返回栏与五张设置卡片
+     * 搭建顶部返回栏与设置卡片
      */
     void setupUi();
 
@@ -84,6 +86,7 @@ private:
 
     QWidget* createLaunchOptionsCard();
     QWidget* createMemoryCard();
+    QWidget* createJavaCard();
     QWidget* createAdvancedCard();
     QWidget* createRuntimeCard();
     QWidget* createBackgroundCard();
@@ -125,6 +128,12 @@ private:
     class MemBar *gameBar_              = nullptr;
     QLabel       *systemValueLabel_     = nullptr;
     QLabel       *gameValueLabel_       = nullptr;
+
+    // ---- Java 运行环境 ----
+    QLineEdit *jre21PathEdit_    = nullptr;   // 加载器 JRE 21
+    QLineEdit *jre17PathEdit_    = nullptr;   // 游戏 JRE 17
+    QLineEdit *gameJavaPathEdit_ = nullptr;   // 游戏 Java 自定义路径
+    QComboBox *defaultJavaCombo_ = nullptr;   // 新建实例默认 Java
 
     // ---- 高级选项 ----
     QComboBox *memManagerCombo_         = nullptr;

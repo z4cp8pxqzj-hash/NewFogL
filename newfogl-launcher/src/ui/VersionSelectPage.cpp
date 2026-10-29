@@ -298,10 +298,18 @@ void VersionSelectPage::setupUi() {
             try {
                 QDir().mkpath(targetDir);
 
+                // 新建实例的默认 Java 主版本读全局设置，之后可在实例设置里改
+                const int defaultJava = NewFogL::Config::loadGlobal(
+                    NewFogL::PathResolver::getConfigPath()).java.defaultVersion == 21
+                    ? 21 : 17;
+
                 QString jsonPath = targetDir + "/instance.json";
                 QFile file(jsonPath);
                 if (file.open(QIODevice::WriteOnly)) {
-                    QByteArray jsonStr = "{\n  \"instanceName\": \"" + name.toUtf8() + "\",\n  \"gameVersion\": \"1.20.1\",\n  \"loader\": \"fabric\"\n}";
+                    QByteArray jsonStr = "{\n  \"instanceName\": \"" + name.toUtf8()
+                        + "\",\n  \"gameVersion\": \"1.20.1\",\n  \"loader\": \"fabric\",\n"
+                        + "  \"javaVersion\": "
+                        + QByteArray::number(defaultJava) + "\n}";
                     file.write(jsonStr);
                     file.close();
                 }
@@ -494,7 +502,7 @@ void VersionSelectPage::setupUi() {
                     msg += QString("\n已放入模组：%1 个").arg(result.modCount);
                 if (result.pendingCount > 0)
                     msg += QString("\n待下载文件：%1 个，已在 Mod 管理里标红，"
-                                   "选中后可点「打开下载页」查看获取地址。")
+                                   "悬停对应行即可点「下载」查看获取地址。")
                                .arg(result.pendingCount);
 
                 NFDialog ok("导入完成", msg, false, self);

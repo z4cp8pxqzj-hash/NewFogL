@@ -22,7 +22,7 @@ class ExportPage;
  *   · 概览页：版本名修改、快捷方式、高级管理
  *   · 设置页：Java 选择、内存分配、JVM 参数、游戏参数
  *   · Mod 管理页与导出页各自独立成类，由本页挂进子页面栈
- *   · 通过 QSettings 按实例名持久化用户配置
+ *   · Java 主版本与自定义路径写入 instance.json，其余界面项用 QSettings
  *
  * 不负责：
  *   · Mod 管理页面的具体实现（由 ModManagePage 负责）
@@ -114,8 +114,11 @@ private:
     QLabel *nameLabel_;
 
     // 设置页控件指针（用于 loadSettings / saveSettings 读写）
-    QComboBox    *javaCombo_    = nullptr;
-    QSlider      *allocSlider_  = nullptr;
+    QComboBox    *javaCombo_     = nullptr;
+    QWidget      *javaPathRow_   = nullptr;   // 自定义 Java 路径行
+    QLineEdit    *javaPathEdit_  = nullptr;
+    QLabel       *javaWarnLabel_ = nullptr;   // Java 21 提示
+    QSlider      *allocSlider_   = nullptr;
     QRadioButton *rbGlobal_     = nullptr;
     QRadioButton *rbAuto_       = nullptr;
     QRadioButton *rbCustom_     = nullptr;

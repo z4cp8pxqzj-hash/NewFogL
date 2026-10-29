@@ -6,7 +6,9 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
+#include <QLineEdit>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -174,10 +176,10 @@ private:
 };
 
 /**
- * SettingsPage.cpp - 全局设置页五个板块的实现
+ * SettingsPage.cpp - 全局设置页各板块的实现
  *
  * 职责：
- *   · setupUi：顶部返回栏 + 可滚动卡片区，依次挂上五个板块
+ *   · setupUi：顶部返回栏 + 可滚动卡片区，依次挂上各板块
  *   · loadGlobalSettings：打开页面时从 NewFogL-config.json 回填全部控件
  *   · saveGlobalSettings：任意一项改动后写回配置文件
  *   · 实验性功能：勾选动作先展示条款，同意后才真正打勾
@@ -236,6 +238,7 @@ void SettingsPage::setupUi() {
 
     layout->addWidget(createLaunchOptionsCard());
     layout->addWidget(createMemoryCard());
+    layout->addWidget(createJavaCard());
     layout->addWidget(createAdvancedCard());
     layout->addWidget(createRuntimeCard());
     layout->addWidget(createBackgroundCard());
@@ -466,6 +469,104 @@ QWidget* SettingsPage::createMemoryCard() {
     layout->addLayout(barsRow);
 
     refreshMemoryBars();
+    return card;
+}
+
+/**
+ * 创建"Java 运行环境"卡片
+ *
+ * 职责：
+ *   · 配置加载器 JRE 21、游戏 JRE 17、游戏自定义 Java 路径
+ *   · 配置新建实例的默认 Java 主版本
+ *
+ * 说明：
+ *   · 路径留空时仍按 runtime\jre-17 / runtime\jre-21 兜底
+ *   · 实例设置里的自定义路径与 Java 21 选择优先于这里的全局值
+ */
+QWidget* SettingsPage::createJavaCard() {
+    auto *card = new QWidget();
+    card->setObjectName("settingCard");
+    auto *layout = new QVBoxLayout(card);
+    layout->setContentsMargins(15, 15, 15, 15);
+    layout->setSpacing(10);
+
+    auto *title = new QLabel("Java 运行环境");
+    title->setObjectName("cardTitle");
+    layout->addWidget(title);
+
+    auto *desc = new QLabel(
+        "NewFog 加载器固定使用 Java 21；下面三条路径只影响游戏本体。"
+        "留空表示使用内置 runtime\\jre-21 或 runtime\\jre-17。");
+    desc->setObjectName("hintLabel");
+    desc->setWordWrap(true);
+    layout->addWidget(desc);
+
+    auto *form = new QGridLayout();
+    form->setHorizontalSpacing(15);
+    form->setVerticalSpacing(10);
+    form->setColumnMinimumWidth(0, 110);
+
+    // 一条路径由输入框与浏览按钮组成；按钮回调只捕获控件指针
+    auto addPathRow = [&](int row, const QString& label,
+                          QLineEdit*& target, const QString& placeholder) {
+        form->addWidget(new QLabel(label), row, 0);
+
+        auto *rowWidget = new QWidget(card);
+        auto *rowLayout = new QHBoxLayout(rowWidget);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(8);
+
+        auto *edit = new QLineEdit(rowWidget);
+        edit->setPlaceholderText(placeholder);
+        target = edit;
+
+        auto *btn = new NFButton("浏览", rowWidget);
+        btn->setStyleType(NFButton::StyleType::Outline);
+        btn->setFixedSize(64, 30);
+
+        rowLayout->addWidget(edit, 1);
+        rowLayout->addWidget(btn);
+        form->addWidget(rowWidget, row, 1);
+
+        connect(btn, &NFButton::clicked, this, [this, edit]() {
+            const QString path = QFileDialog::getOpenFileName(
+                this, "选择 Java 可执行文件", QString(),
+                "Java 可执行文件 (java.exe javaw.exe);;所有文件 (*.*)");
+            if (!path.isEmpty()) {
+                edit->setText(path);
+                saveGlobalSettings();
+            }
+        });
+        connect(edit, &QLineEdit::editingFinished, this, [this]() {
+            saveGlobalSettings();
+        });
+    };
+
+    addPathRow(0, "加载器 JRE 21", jre21PathEdit_,
+               "留空使用 runtime\\jre-21\\bin\\java.exe");
+    addPathRow(1, "游戏 JRE 17", jre17PathEdit_,
+               "留空使用 runtime\\jre-17\\bin\\java.exe");
+    addPathRow(2, "游戏 Java 路径", gameJavaPathEdit_,
+               "可选；优先于游戏 JRE 17");
+
+    form->addWidget(new QLabel("新建实例默认 Java"), 3, 0);
+    defaultJavaCombo_ = new QComboBox();
+    defaultJavaCombo_->addItem("Java 17");
+    defaultJavaCombo_->addItem("Java 21");
+    form->addWidget(defaultJavaCombo_, 3, 1);
+
+    layout->addLayout(form);
+
+    connect(defaultJavaCombo_, &QComboBox::currentIndexChanged,
+            this, [this]() { saveGlobalSettings(); });
+
+    auto *hint = new QLabel(
+        "实例设置里选择 Java 21 或自定义路径时，以实例设置为准；"
+        "全局“游戏 Java 路径”只用于选择 Java 17 且未填自定义路径的实例。");
+    hint->setObjectName("hintLabel");
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+
     return card;
 }
 
@@ -769,6 +870,11 @@ void SettingsPage::loadGlobalSettings() {
         cfg.memory.allocMB, memSlider_->maximum()));
     chkOptimizeBeforeRun_->setChecked(cfg.memory.optimizeBeforeLaunch);
 
+    jre21PathEdit_->setText(QString::fromStdString(cfg.java.jre21Path));
+    jre17PathEdit_->setText(QString::fromStdString(cfg.java.jre17Path));
+    gameJavaPathEdit_->setText(QString::fromStdString(cfg.java.gameJavaPath));
+    defaultJavaCombo_->setCurrentIndex(cfg.java.defaultVersion == 21 ? 1 : 0);
+
     selectByText(memManagerCombo_, cfg.advanced.gcMode);
     chkDisableLaunchWrapper_->setChecked(cfg.advanced.disableLaunchWrapper);
     chkDisableUnsafeAgent_->setChecked(cfg.advanced.disableUnsafeAgent);
@@ -809,6 +915,11 @@ void SettingsPage::saveGlobalSettings() {
     cfg.memory.autoMode             = rbAuto_->isChecked();
     cfg.memory.allocMB              = memSlider_->value();
     cfg.memory.optimizeBeforeLaunch = chkOptimizeBeforeRun_->isChecked();
+
+    cfg.java.jre21Path     = jre21PathEdit_->text().trimmed().toStdString();
+    cfg.java.jre17Path     = jre17PathEdit_->text().trimmed().toStdString();
+    cfg.java.gameJavaPath  = gameJavaPathEdit_->text().trimmed().toStdString();
+    cfg.java.defaultVersion = defaultJavaCombo_->currentIndex() == 1 ? 21 : 17;
 
     cfg.advanced.gcMode               = memManagerCombo_->currentText().toStdString();
     cfg.advanced.disableLaunchWrapper = chkDisableLaunchWrapper_->isChecked();

@@ -86,12 +86,15 @@ public final class LaunchStage {
 
         Path scriptPath = generateScript(context);
 
+        // 启动计划里的 Java 版本跟随实例设置，不再固定写 17
+        final int gameJavaVersion = readIntConfig(context, "javaVersion", JAVA_VERSION);
+
         try {
             LaunchPlanWriter.write(
                     context.paths.cacheDir,
                     context.arguments.instance,
                     GAME_VERSION,
-                    JAVA_VERSION,
+                    gameJavaVersion,
                     javaPath.toString(),
                     scriptPath.toString(),
                     sandbox.plans,
@@ -354,7 +357,12 @@ public final class LaunchStage {
         return System.getProperty("java.class.path", "");
     }
 
-    /** 取 game Java：优先 --game-java，其次 instance.json 的 javaPath，最后默认 jre-17 */
+    /**
+     * 取 game Java
+     *
+     * 顺序：--game-java → instance.json 的 javaPath →
+     * instance.json 的 javaVersion（21 时用加载器自身 JRE）→ 默认 jre-17
+     */
     private static Path resolveJavaPath(LoaderContext context) {
         String fromLauncher = context.arguments.gameJava;
         if (fromLauncher != null && !fromLauncher.isEmpty()) {
@@ -363,6 +371,13 @@ public final class LaunchStage {
         String custom = readConfig(context, "javaPath", "");
         if (!custom.isEmpty()) {
             return Path.of(custom);
+        }
+        if (readIntConfig(context, "javaVersion", 17) == 21) {
+            Path loaderJava = Path.of(
+                    System.getProperty("java.home"), "bin", "java.exe");
+            if (Files.exists(loaderJava)) {
+                return loaderJava;
+            }
         }
         return context.paths.javaPath;
     }
@@ -387,6 +402,31 @@ public final class LaunchStage {
                 return matcher.group(1);
             }
         } catch (IOException ignored) {
+            // 读取失败按缺省值处理
+        }
+        return fallback;
+    }
+
+    /**
+     * 从 instance.json 读取整数字段
+     *
+     * @param key      字段名
+     * @param fallback 缺省值
+     * @return 字段值
+     */
+    private static int readIntConfig(LoaderContext context, String key, int fallback) {
+        Path file = context.paths.configPath;
+        if (file == null || !Files.exists(file)) {
+            return fallback;
+        }
+        try {
+            String text = Files.readString(file, StandardCharsets.UTF_8);
+            Matcher matcher = Pattern.compile(
+                    "\"" + Pattern.quote(key) + "\"\\s*:\\s*(\\d+)").matcher(text);
+            if (matcher.find()) {
+                return Integer.parseInt(matcher.group(1));
+            }
+        } catch (IOException | NumberFormatException ignored) {
             // 读取失败按缺省值处理
         }
         return fallback;

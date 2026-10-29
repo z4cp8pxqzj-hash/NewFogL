@@ -175,11 +175,25 @@ void InstanceSettingsPage::loadSettings() {
     QSettings settings("NewFogL", "Launcher");
     QString key = "instance/" + currentInstanceName_;
 
-    int javaVer = settings.value(key + "/javaVersion", 17).toInt();
+    // Java 主版本与自定义路径以 instance.json 为准，界面其它项仍在 QSettings
+    NewFogL::InstanceConfig instCfg =
+        NewFogL::InstanceManager::load(currentInstanceName_.toStdString());
+    const bool customJava = !instCfg.javaPath.empty();
+    const int javaVer = instCfg.javaVersion == 21 ? 21 : 17;
+
     if (javaCombo_) {
         javaCombo_->blockSignals(true);
-        javaCombo_->setCurrentIndex(javaVer == 21 ? 1 : 0);
+        javaCombo_->setCurrentIndex(customJava ? 2 : (javaVer == 21 ? 1 : 0));
         javaCombo_->blockSignals(false);
+    }
+    if (javaPathEdit_) {
+        javaPathEdit_->setText(QString::fromStdString(instCfg.javaPath));
+    }
+    if (javaPathRow_) {
+        javaPathRow_->setVisible(customJava);
+    }
+    if (javaWarnLabel_) {
+        javaWarnLabel_->setVisible(!customJava && javaVer == 21);
     }
 
     int allocMode = settings.value(key + "/allocMode", 1).toInt();
@@ -217,8 +231,29 @@ void InstanceSettingsPage::saveSettings() {
     QString key = "instance/" + currentInstanceName_;
 
     if (javaCombo_) {
-        int javaVer = javaCombo_->currentIndex() == 1 ? 21 : 17;
-        settings.setValue(key + "/javaVersion", javaVer);
+        // 读改写，保留 loader / 内存 / 错误提示等其它字段
+        NewFogL::InstanceConfig instCfg =
+            NewFogL::InstanceManager::load(currentInstanceName_.toStdString());
+        const int index = javaCombo_->currentIndex();
+
+        if (index == 2) {
+            instCfg.javaPath = javaPathEdit_
+                ? javaPathEdit_->text().trimmed().toStdString()
+                : std::string();
+            // 自定义路径为空时退回默认 Java 17，避免留下一个空的自定义项
+            if (instCfg.javaPath.empty()) {
+                instCfg.javaVersion = 17;
+            }
+        } else {
+            instCfg.javaPath.clear();
+            instCfg.javaVersion = index == 1 ? 21 : 17;
+        }
+
+        if (!NewFogL::InstanceManager::save(instCfg)) {
+            NewFogL::Logger::instance().warn(
+                "Instance", "实例 Java 配置保存失败: "
+                + currentInstanceName_.toStdString());
+        }
     }
 
     int allocMode = 1;
@@ -724,35 +759,67 @@ QWidget* InstanceSettingsPage::createSettingsPage() {
     javaCombo_ = new QComboBox();
     javaCombo_->addItem("Java 17");
     javaCombo_->addItem("Java 21");
+    javaCombo_->addItem("自定义路径");
     form1->addWidget(javaCombo_, 0, 1);
 
-    auto *warn21 = new QLabel(
-        "Java 21 仅影响加载器运行，游戏仍使用 Java 17。\n"
-        "如启动后崩溃，通常是部分 Mod 的 jar 要求 Java 17，\n"
-        "与加载器本身无关。");
-    warn21->setWordWrap(true);
-    warn21->setStyleSheet(NFTheme::styleSheet(
+    javaPathRow_ = new QWidget(card1);
+    auto *javaPathLayout = new QHBoxLayout(javaPathRow_);
+    javaPathLayout->setContentsMargins(0, 0, 0, 0);
+    javaPathLayout->setSpacing(8);
+
+    javaPathEdit_ = new QLineEdit(javaPathRow_);
+    javaPathEdit_->setPlaceholderText("选择 java.exe 或 javaw.exe");
+
+    auto *btnBrowseJava = new NFButton("浏览", javaPathRow_);
+    btnBrowseJava->setStyleType(NFButton::StyleType::Outline);
+    btnBrowseJava->setFixedSize(64, 30);
+
+    javaPathLayout->addWidget(javaPathEdit_, 1);
+    javaPathLayout->addWidget(btnBrowseJava);
+    form1->addWidget(javaPathRow_, 1, 1);
+    javaPathRow_->hide();
+
+    javaWarnLabel_ = new QLabel(
+        "Java 21 会同时用于游戏 JVM。部分 Mod 只支持 Java 17，\n"
+        "若启动后崩溃，请切回 Java 17 或改用自定义路径。");
+    javaWarnLabel_->setWordWrap(true);
+    javaWarnLabel_->setStyleSheet(NFTheme::styleSheet(
         "color: @industry;"
         "font-size: 12px;"
         "background-color: @tipBg;"
         "border: 1px solid @tipBorder;"
         "border-radius: 4px;"
         "padding: 8px;"));
-    warn21->hide();
-    c1->addWidget(warn21);
+    javaWarnLabel_->hide();
+    c1->addWidget(javaWarnLabel_);
 
-    connect(javaCombo_, &QComboBox::currentTextChanged, this,
-        [this, warn21](const QString& text) {
-            warn21->setVisible(text.contains("21"));
+    connect(javaCombo_, &QComboBox::currentIndexChanged, this,
+        [this](int index) {
+            const bool custom = index == 2;
+            if (javaPathRow_) javaPathRow_->setVisible(custom);
+            if (javaWarnLabel_) javaWarnLabel_->setVisible(index == 1);
             saveSettings();
         });
 
+    connect(btnBrowseJava, &NFButton::clicked, this, [this]() {
+        const QString path = QFileDialog::getOpenFileName(
+            this, "选择 Java 可执行文件", QString(),
+            "Java 可执行文件 (java.exe javaw.exe);;所有文件 (*.*)");
+        if (!path.isEmpty() && javaPathEdit_) {
+            javaPathEdit_->setText(path);
+            saveSettings();
+        }
+    });
+
+    connect(javaPathEdit_, &QLineEdit::editingFinished, this, [this]() {
+        saveSettings();
+    });
+
     c1->addLayout(form1);
 
-    // 该项存了但启动流程固定使用 jre-21，界面上说清楚，避免误以为能切换
     auto *javaHint = new QLabel(
-        "当前版本固定使用 runtime\\jre-21 运行加载器，这个下拉项暂未生效，"
-        "保留用于后续接入多版本 Java。");
+        "Java 17 / 21 决定游戏使用的 JVM；NewFog 加载器始终使用 Java 21。\n"
+        "选择“自定义路径”时，路径优先于版本选择；留空则回到 Java 17。");
     javaHint->setWordWrap(true);
     javaHint->setStyleSheet(NFTheme::styleSheet(
         "color: @textMuted; font-size: 12px; background: transparent;"));
