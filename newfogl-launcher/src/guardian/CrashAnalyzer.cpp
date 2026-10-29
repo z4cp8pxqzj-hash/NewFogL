@@ -14,6 +14,7 @@
  *
  * 职责：
  *   · 取日志末尾 100 行，逐行关键词匹配
+ *   · 跳过模组探测可选类产生的 Error loading class 噪音
  *
  * 依赖：
  *   · CrashAnalyzer.h
@@ -88,6 +89,28 @@ namespace NewFogL {
         }
 
         /**
+         * 判断是否是模组探测可选类留下的噪音行
+         *
+         * 典型形式：
+         *   [main/WARN]: Error loading class: net/coderbot/iris/Iris
+         *   (java.lang.ClassNotFoundException: net.coderbot.iris.Iris)
+         *
+         * 这类行只说明某个可选模组没装，不代表游戏崩溃原因。
+         *
+         * @param line 日志行
+         * @return 是可选类探测噪音返回 true
+         */
+        bool isOptionalClassProbe(const std::string& line) {
+            const bool hasProbeText =
+                line.find("Error loading class:") != std::string::npos;
+            const bool hasMissingClass =
+                line.find("ClassNotFoundException") != std::string::npos
+                || line.find("NoClassDefFoundError") != std::string::npos;
+
+            return hasProbeText && hasMissingClass;
+        }
+
+        /**
          * 判断类名是否属于 JDK 自身
          *
          * @param name 已转斜杠的类名
@@ -144,6 +167,14 @@ namespace NewFogL {
                 Logger::instance().debug(kLogModule,
                     std::string("CrashAnalyzer 命中 JDK 类缺失: ") + missing);
                 return "内置运行环境缺少模块（" + missing + "），请检查 runtime 目录";
+            }
+
+            // 可选类探测行在 JDK 类检查之后跳过：
+            // 真缺 JDK 类时上面已经返回，走到这里的只剩模组自己的可选依赖
+            if (isOptionalClassProbe(lines[i])) {
+                Logger::instance().debug(kLogModule,
+                    "CrashAnalyzer 跳过可选类探测行: " + lines[i]);
+                continue;
             }
 
             for (const auto& rule : kRules) {

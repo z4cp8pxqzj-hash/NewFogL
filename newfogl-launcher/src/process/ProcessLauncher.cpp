@@ -174,6 +174,21 @@ namespace NewFogL {
             DWORD bytesRead = 0;
             std::string pending;
 
+            // 超限时保留尾部：长局崩溃信息通常在最后，
+            // 只保留头部会把真正有用的堆栈截掉
+            auto appendCaptured = [&result](const std::string& line) {
+                result.output += line;
+                result.output += '\n';
+
+                if (result.output.size() <= kMaxCapturedOutput) return;
+
+                const size_t cut =
+                    result.output.size() - kMaxCapturedOutput;
+                const size_t newline = result.output.find('\n', cut);
+                result.output.erase(
+                    0, newline == std::string::npos ? cut : newline + 1);
+            };
+
             while (ReadFile(hReadPipe, buffer,
                             sizeof(buffer) - 1, &bytesRead, nullptr)
                    && bytesRead > 0) {
@@ -186,10 +201,7 @@ namespace NewFogL {
                     if (!line.empty() && line.back() == '\r') line.pop_back();
 
                     // 只保留上限内的内容，避免加载器刷屏撑爆内存
-                    if (result.output.size() < kMaxCapturedOutput) {
-                        result.output += line;
-                        result.output += '\n';
-                    }
+                    appendCaptured(line);
                     if (onOutput) onOutput(line);
 
                     pending.erase(0, pos + 1);
@@ -199,10 +211,7 @@ namespace NewFogL {
             // 处理最后一行（没有换行结尾）
             if (!pending.empty()) {
                 if (pending.back() == '\r') pending.pop_back();
-                if (result.output.size() < kMaxCapturedOutput) {
-                    result.output += pending;
-                    result.output += '\n';
-                }
+                appendCaptured(pending);
                 if (onOutput) onOutput(pending);
             }
         });

@@ -56,6 +56,8 @@ namespace NewFogL {
          *   · NoClassDefFoundError 按类名前缀细分：
          *       缺 java/ javax/ jdk/ sun/ com/sun/ 下的类
          *       → 内置运行环境缺少模块（不是 mod 依赖问题）
+         *   · 含 "Error loading class:" 且带缺类异常的行是模组探测
+         *     可选类的噪音，跳过，不当作崩溃原因
          *   · 文件不存在或读取失败时返回兜底文案并记 WARN
          *   · 同一行命中多个关键词时，以先定义者为准
          */

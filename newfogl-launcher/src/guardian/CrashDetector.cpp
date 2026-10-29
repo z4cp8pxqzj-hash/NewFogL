@@ -29,6 +29,8 @@ namespace NewFogL {
             case 5: return CrashType::INTERNAL_ERROR;
             case 6: return CrashType::PARAM_ERROR;
             case 7: return CrashType::GAME_LAUNCH_FAILED;
+            case 8: return CrashType::INSTALL_FAILED;
+            case 9: return CrashType::GAME_CRASHED;
             default: return CrashType::UNKNOWN;
         }
     }
@@ -43,6 +45,8 @@ namespace NewFogL {
             case CrashType::INTERNAL_ERROR:     return "加载器内部错误";
             case CrashType::PARAM_ERROR:        return "参数错误";
             case CrashType::GAME_LAUNCH_FAILED: return "游戏进程拉起失败";
+            case CrashType::INSTALL_FAILED:     return "三大加载器安装失败";
+            case CrashType::GAME_CRASHED:       return "游戏异常退出";
             case CrashType::UNKNOWN:            return "未知错误";
             default:                            return "未知错误";
         }

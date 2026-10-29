@@ -47,6 +47,8 @@ namespace NewFogL {
      *   · INTERNAL_ERROR      - 加载器内部错误（退出码 5）
      *   · PARAM_ERROR         - 参数错误（退出码 6）
      *   · GAME_LAUNCH_FAILED  - 游戏进程拉起失败（退出码 7）
+     *   · INSTALL_FAILED      - 三大加载器安装失败（退出码 8）
+     *   · GAME_CRASHED        - 游戏异常退出（退出码 9，原始码见日志）
      *   · UNKNOWN             - 未识别的退出码
      */
     enum class CrashType {
@@ -58,6 +60,8 @@ namespace NewFogL {
         INTERNAL_ERROR,
         PARAM_ERROR,
         GAME_LAUNCH_FAILED,
+        INSTALL_FAILED,
+        GAME_CRASHED,
         UNKNOWN
     };
 
