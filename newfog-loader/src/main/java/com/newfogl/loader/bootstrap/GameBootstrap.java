@@ -1,6 +1,7 @@
 package com.newfogl.loader.bootstrap;
 
-import com.newfogl.loader.sandbox.NewFogSandboxClassLoader;
+import com.newfogl.loader.sandbox.NewFogEnvironmentClassLoader;
+import com.newfogl.loader.sandbox.NewFogSharedClassLoader;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
 
@@ -22,9 +23,9 @@ import java.util.stream.Stream;
  * 文档依据：03 号文档 11.2 节（沙盒隔离）、12.3 节（拉起游戏）、04 号文档 13.8 节（环境缺失处理）
  *
  * 职责：
- *   · 在游戏主类之前运行，按部署区的加载器子目录建立多个沙盒类加载器
- *   · 每个加载器子目录一个 NewFogSandboxClassLoader，按固定顺序串成父子链
- *   · 建好沙盒后交给 ModDiscovery 发现并初始化模组
+ *   · 在游戏主类之前运行，按部署区的加载器子目录建立多个环境类加载器
+ *   · 只建一个 NewFogSharedClassLoader，每个加载器子目录一个环境，父加载器相同
+ *   · 建好环境后交给 ModDiscovery 发现并初始化模组，初始化前切换上下文类加载器
  *   · 设置线程上下文类加载器，再反射调用原版主类
  *   · 运行环境缺类时输出固定标记，供启动器捕获后引导用户换完整 JDK
  *
@@ -46,9 +47,11 @@ import java.util.stream.Stream;
  *       newfog/*.jar
  *   根目录直接放 jar 时（旧版布局）按单个 newfog 沙盒处理
  *
- * 沙盒链（箭头是 parent 方向）：
- *   系统类加载器  ←  Forge  ←  NeoForge  ←  Fabric  ←  NewFog
- *   最上层是线程上下文类加载器；核心类沿链上溯，模组类各自子优先
+ * 类加载结构（箭头是 parent 方向）：
+ *   系统类加载器  ←  NewFog 共享父加载器
+ *                        ↑          ↑          ↑          ↑
+ *                      Forge     NeoForge    Fabric     NewFog
+ *   三家环境是兄弟，彼此不可见；核心类父优先，模组私有类子优先
  *
  * 标记协议：
  *   · 只有 JDK 类缺失、模块缺失、字节码版本不兼容、标准字符集缺失
@@ -100,7 +103,7 @@ public final class GameBootstrap {
     }
 
     /**
-     * 建立沙盒链、发现模组并进入原版主类
+     * 建立共享父与兄弟环境、发现模组并进入原版主类
      *
      * @param modsDir  部署区根目录
      * @param gameArgs 游戏参数
@@ -108,6 +111,9 @@ public final class GameBootstrap {
      */
     private static void launchGame(String modsDir, List<String> gameArgs) throws Throwable {
         Map<String, List<Path>> sandboxes = collectSandboxes(modsDir);
+
+        // 无模组时保持系统类加载器；有模组时换成共享父
+        ClassLoader gameLoader = ClassLoader.getSystemClassLoader();
 
         if (sandboxes.isEmpty()) {
             System.out.println(PREFIX + "部署区没有模组，直接启动游戏");
@@ -130,31 +136,40 @@ public final class GameBootstrap {
 
             FabricLoader.getInstance().newfoglRegister(gameDirOf(gameArgs), containers);
 
-            ClassLoader parent = ClassLoader.getSystemClassLoader();
-            ClassLoader top = parent;
+            // 共享父只建一个：原版类、共享接口和后续转换后的类都由它定义。
+            // 第一阶段共享层类路径为空，共享类仍由系统类加载器提供。
+            NewFogSharedClassLoader shared = new NewFogSharedClassLoader(
+                    "NewFogSharedClassLoader-1", new URL[0], gameLoader);
+            gameLoader = shared;
 
             for (Map.Entry<String, List<Path>> entry : sandboxes.entrySet()) {
                 String name = sandboxName(entry.getKey());
                 List<Path> jars = entry.getValue();
 
-                NewFogSandboxClassLoader sandbox = new NewFogSandboxClassLoader(
-                        name, toUrls(jars), parent);
-
-                parent = sandbox;
-                top = sandbox;
+                // 每家一个环境，parent 都是共享父，彼此不可见
+                NewFogEnvironmentClassLoader environment =
+                        new NewFogEnvironmentClassLoader(
+                                name, toUrls(jars), shared);
 
                 System.out.println(PREFIX + "沙盒 " + name
                         + " 装载 " + jars.size() + " 个模组");
 
-                ModDiscovery.initMods(name, sandbox, discovered.get(entry.getKey()));
+                // 模组静态代码可能用上下文类加载器找资源，初始化前切到本环境
+                ClassLoader previous = environment.applyContextClassLoader();
+                try {
+                    ModDiscovery.initMods(name, environment,
+                            discovered.get(entry.getKey()));
+                } finally {
+                    NewFogEnvironmentClassLoader.restoreContextClassLoader(previous);
+                }
             }
 
-            // 游戏主线程后续取上下文类加载器时落到最上层沙盒
-            Thread.currentThread().setContextClassLoader(top);
+            // 主线程后续取上下文类加载器时落到共享父，不再指向某一家环境
+            Thread.currentThread().setContextClassLoader(shared);
         }
 
-        // 用系统类加载器解析原版主类，避免被沙盒遮蔽
-        Class<?> mainClass = Class.forName(MAIN_CLASS, true, ClassLoader.getSystemClassLoader());
+        // 通过共享父解析原版主类；无模组时仍是系统类加载器
+        Class<?> mainClass = Class.forName(MAIN_CLASS, true, gameLoader);
         mainClass.getMethod("main", String[].class)
                 .invoke(null, (Object) gameArgs.toArray(new String[0]));
     }
