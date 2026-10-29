@@ -4,6 +4,7 @@ import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.log.NewFogLogger;
 
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
@@ -157,7 +158,9 @@ public class GameProcessLauncher {
             if (loaderClasspath.isEmpty()) {
                 logger.warn(LogModule.Game, "加载器自身 classpath 为空，沙盒引导可能不可用");
             } else {
-                cp.append(";").append(loaderClasspath.replace('\\', '/'));
+                // 游戏进程的工作目录是 gameDir，classpath 里的相对路径必须
+                // 先按加载器进程的工作目录转成绝对路径，否则找不到 GameBootstrap
+                cp.append(";").append(toAbsoluteClasspath(loaderClasspath));
             }
 
             String actualUsername = (username == null || username.isEmpty())
@@ -343,6 +346,30 @@ public class GameProcessLauncher {
 
     private static String toSlash(Path p) {
         return p.toAbsolutePath().toString().replace('\\', '/');
+    }
+
+    /**
+     * 把 classpath 里的相对条目转成绝对路径
+     *
+     * 游戏进程的工作目录是 gameDir，加载器进程的工作目录通常更靠上。
+     * 原样传相对路径会让 java 在 gameDir 下找不到 GameBootstrap。
+     *
+     * @param classpath 加载器进程的 java.class.path
+     * @return 绝对路径形式的 classpath，统一使用正斜杠
+     */
+    private static String toAbsoluteClasspath(String classpath) {
+        StringBuilder sb = new StringBuilder();
+        for (String entry : classpath.split(Pattern.quote(File.pathSeparator))) {
+            if (entry.isEmpty()) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append(';');
+            }
+            sb.append(Path.of(entry).toAbsolutePath().normalize()
+                    .toString().replace('\\', '/'));
+        }
+        return sb.toString();
     }
 
     private static List<Path> findJarsDeclaredInManifest(Path librariesDir,
