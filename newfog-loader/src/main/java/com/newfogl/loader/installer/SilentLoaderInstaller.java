@@ -2,10 +2,14 @@ package com.newfogl.loader.installer;
 
 import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.log.NewFogLogger;
+import com.newfogl.loader.util.Json;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -17,9 +21,12 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
  * SilentLoaderInstaller - 三大加载器静默安装
@@ -78,10 +85,6 @@ public final class SilentLoaderInstaller {
             return InstallResult.failed("不支持的加载器类型: " + kind);
         }
 
-        if (javaPath == null || !Files.isRegularFile(javaPath)) {
-            return InstallResult.failed("未找到可用于运行安装器的 Java 21");
-        }
-
         Path marker = mcDir.resolve("NewFogL")
                 .resolve("installers")
                 .resolve(spec.kind.getKey() + "-" + spec.loaderVersion + ".done");
@@ -97,6 +100,12 @@ public final class SilentLoaderInstaller {
                     spec.kind.getLabel() + " 已安装，复用: " + installed.getParent().getFileName());
             return InstallResult.ok(installed.getParent().getFileName().toString(),
                     installed, "已安装，跳过");
+        }
+
+        // 只有真要跑安装器时才需要 Java：已经装好的情况上面直接复用，
+        // 不该因为找不到 JDK 就把一个装好的加载器判成失败
+        if (javaPath == null || !Files.isRegularFile(javaPath)) {
+            return InstallResult.failed("未找到可用于运行安装器的 Java 21");
         }
 
         Path tempDir = mcDir.resolve("NewFogL")
@@ -199,6 +208,12 @@ public final class SilentLoaderInstaller {
 
         List<String> command = new ArrayList<>();
         command.add(javaPath.toString());
+        // 安装器都是 Java 程序。中文 Windows 上 Java 的 stdout 默认按 GBK 编码，
+        // 而 Fabric 安装器自己按 UTF-8 输出，混着解码必然有一边乱码。
+        // 这里统一把安装器子进程的 stdout/stderr 锁到 UTF-8，读取端也只按 UTF-8 解
+        command.add("-Dstdout.encoding=UTF-8");
+        command.add("-Dstderr.encoding=UTF-8");
+        command.add("-Dfile.encoding=UTF-8");
         command.add("-jar");
         command.add(installer.toString());
 
@@ -216,18 +231,64 @@ public final class SilentLoaderInstaller {
             command.add(tempDir.toString());
         }
 
+        // NeoForge 的专用库放在 maven.neoforged.net，这个域名在部分网络下不可达，
+        // 安装器会在下载阶段直接失败。先把库按镜像下到临时目录，
+        // 安装器检测到文件已存在且校验通过就不再下载
+        if (spec.kind == LoaderKind.NEOFORGE) {
+            prefetchLibraries(installer, tempDir, mcDir);
+        }
+
         logger.info(LogModule.Launcher,
                 "执行 " + spec.kind.getLabel() + " 安装器，目标临时目录: " + tempDir);
 
-        Charset outputCharset;
-        try {
-            outputCharset = Charset.forName(System.getProperty("sun.jnu.encoding", "GBK"));
-        } catch (Exception e) {
-            outputCharset = StandardCharsets.UTF_8;
+        RunOutcome outcome = runOnce(command, tempDir);
+        if (outcome.error != null) {
+            return outcome.error;
+        }
+        if (outcome.exitCode == 0) {
+            return null;
         }
 
+        // Fabric 安装器在 Windows 上会把信任库强制换成 Windows-ROOT。
+        // 个别磁盘或受限环境下加载该系统证书库会报 error 5，SSL 初始化失败，
+        // 元数据拉不到就直接退出。同一份 Java 换到系统盘目录下却正常，
+        // 所以这里把 Java 复制到本地目录再试一次，而不是让用户手动换 JDK
+        if (isTrustStoreFailure(outcome.tail)) {
+            Path localJava = copyJavaToLocal(javaPath);
+            if (localJava != null) {
+                List<String> retry = new ArrayList<>(command);
+                retry.set(0, localJava.toString());
+                logger.warn(LogModule.Launcher,
+                        "安装器访问系统证书库失败，改用本地 Java 副本重试: " + localJava);
+
+                RunOutcome second = runOnce(retry, tempDir);
+                if (second.error != null) {
+                    return second.error;
+                }
+                if (second.exitCode == 0) {
+                    return null;
+                }
+                return failureMessage(spec, second.exitCode, second.tail);
+            }
+        }
+
+        return failureMessage(spec, outcome.exitCode, outcome.tail);
+    }
+
+    /**
+     * 单次执行安装器
+     *
+     * @param command 完整命令行
+     * @param workDir 工作目录（临时安装目录）
+     * @return 退出码与输出尾巴；执行层面失败时 error 非空
+     */
+    private RunOutcome runOnce(List<String> command, Path workDir) {
+        // 安装器子进程已被 -Dstdout.encoding=UTF-8 锁到 UTF-8，读取端也只按 UTF-8 解。
+        // 解码器默认是替换模式，遇到非 UTF-8 字节会变成问号，不会抛异常中断安装
+        Charset outputCharset = StandardCharsets.UTF_8;
+
         ProcessBuilder builder = new ProcessBuilder(command);
-        builder.directory(tempDir.toFile());
+        builder.directory(workDir.toFile());
         builder.redirectErrorStream(true);
 
         StringBuilder tail = new StringBuilder();
@@ -248,23 +309,288 @@ public final class SilentLoaderInstaller {
 
             if (!process.waitFor(TIMEOUT_MINUTES, TimeUnit.MINUTES)) {
                 process.destroyForcibly();
-                return spec.kind.getLabel() + " 安装器超时（" + TIMEOUT_MINUTES + " 分钟）";
+                return RunOutcome.error("安装器超时（" + TIMEOUT_MINUTES + " 分钟）");
             }
-            int exitCode = process.exitValue();
-            if (exitCode != 0) {
-                if (tail.indexOf("java/awt") >= 0 || tail.indexOf("java.desktop") >= 0) {
-                    return spec.kind.getLabel()
-                            + " 安装器需要完整 JDK（含 java.desktop），当前是精简运行环境";
-                }
-                return spec.kind.getLabel() + " 安装器退出码异常: " + exitCode;
-            }
-            return null;
+            return RunOutcome.of(process.exitValue(), tail.toString());
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return spec.kind.getLabel() + " 安装器被中断";
+            return RunOutcome.error("安装器被中断");
         } catch (IOException e) {
-            return spec.kind.getLabel() + " 安装器执行失败: " + e.getMessage();
+            return RunOutcome.error("安装器执行失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 把安装器的失败翻译成给人看的原因
+     *
+     * @param spec     安装器描述
+     * @param exitCode 退出码
+     * @param tail     输出尾巴
+     * @return 失败原因
+     */
+    private String failureMessage(InstallerCatalog.Spec spec, int exitCode, String tail) {
+        if (tail.contains("java/awt") || tail.contains("java.desktop")) {
+            return spec.kind.getLabel()
+                    + " 安装器需要完整 JDK（含 java.desktop），当前是精简运行环境";
+        }
+        return spec.kind.getLabel() + " 安装器退出码异常: " + exitCode;
+    }
+
+    /**
+     * 判断失败是否属于“访问系统证书库”这一类
+     *
+     * @param tail 输出尾巴
+     * @return 命中返回 true
+     */
+    private boolean isTrustStoreFailure(String tail) {
+        if (tail == null || tail.isEmpty()) {
+            return false;
+        }
+        return tail.contains("problem accessing trust store")
+                || tail.contains("NoSuchAlgorithmException")
+                || tail.contains("Windows-ROOT");
+    }
+
+    /**
+     * 把当前 Java 复制到本地应用数据目录，返回可执行文件路径
+     *
+     * 说明：
+     *   · 目标目录已经存在时直接复用，不会每次安装都复制
+     *   · 复制失败返回 null，调用方按原失败处理
+     *
+     * @param javaPath 原 java.exe
+     * @return 副本的 java.exe；失败返回 null
+     */
+    private Path copyJavaToLocal(Path javaPath) {
+        try {
+            Path home = javaPath.toAbsolutePath().getParent();
+            if (home == null || home.getParent() == null) {
+                return null;
+            }
+            home = home.getParent();   // .../bin/java.exe → Java 根目录
+
+            String base = System.getenv("LOCALAPPDATA");
+            if (base == null || base.isEmpty()) {
+                base = System.getProperty("java.io.tmpdir", ".");
+            }
+
+            Path dest = Path.of(base).resolve("NewFogL")
+                    .resolve("runtime").resolve("jre-installer");
+            Path destJava = dest.resolve("bin").resolve("java.exe");
+            if (Files.isRegularFile(destJava)) {
+                return destJava;
+            }
+
+            logger.info(LogModule.Launcher, "正在把 Java 复制到本地目录: " + dest);
+            List<Path> paths;
+            try (Stream<Path> stream = Files.walk(home)) {
+                paths = stream.collect(Collectors.toList());
+            }
+            for (Path src : paths) {
+                Path target = dest.resolve(home.relativize(src).toString());
+                if (Files.isDirectory(src)) {
+                    Files.createDirectories(target);
+                } else {
+                    Files.createDirectories(target.getParent());
+                    Files.copy(src, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            return Files.isRegularFile(destJava) ? destJava : null;
+        } catch (Exception e) {
+            logger.warn(LogModule.Launcher, "复制 Java 失败: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 一次安装器执行的结果
+     */
+    private static final class RunOutcome {
+        final int exitCode;
+        final String tail;
+        final String error;
+
+        private RunOutcome(int exitCode, String tail, String error) {
+            this.exitCode = exitCode;
+            this.tail = tail;
+            this.error = error;
+        }
+
+        static RunOutcome of(int exitCode, String tail) {
+            return new RunOutcome(exitCode, tail, null);
+        }
+
+        static RunOutcome error(String message) {
+            return new RunOutcome(-1, "", message);
+        }
+    }
+
+    /**
+     * 预下载安装器声明的库
+     *
+     * NeoForge 1.20.1 的专用库放在 maven.neoforged.net，该域名在部分网络下不可达，
+     * 安装器会在下载阶段直接失败。这里先按镜像地址把库放进临时目录，
+     * 安装器检测到文件已存在且校验通过时会跳过下载。
+     *
+     * 不负责：
+     *   · 校验 SHA-1（安装器自己会做）
+     *   · 覆盖已存在的库
+     *
+     * @param installer 安装器 jar
+     * @param tempDir   安装器目标目录；它只认这里的 libraries
+     * @param mcDir     .minecraft 根目录；库里已有的文件从这里复用
+     */
+    private void prefetchLibraries(Path installer, Path tempDir, Path mcDir) {
+        // 安装器按 --installClient 的目标目录检查库，所以必须下到临时目录；
+        // 真实 libraries 里已有的文件直接复制过来，避免重复下载
+        Path targetRoot = tempDir.resolve("libraries");
+        Path cachedRoot = mcDir.resolve("libraries");
+        int downloaded = 0;
+        int skipped = 0;
+        int mirrored = 0;
+
+        try (ZipFile zip = new ZipFile(installer.toFile())) {
+            // version.json 是最终版本清单，install_profile.json 是安装期处理器清单，
+            // 两者都可能有需要下载的库，只读一份会漏掉 asm / trove 之类的依赖
+            for (String name : new String[]{"version.json", "install_profile.json"}) {
+                Map<String, Object> root = readJsonEntry(zip, name);
+                if (root == null) continue;
+
+                for (Object item : Json.array(root, "libraries")) {
+                    Map<String, Object> library = Json.asObject(item);
+                    if (library == null) continue;
+
+                    Map<String, Object> downloads = Json.object(library, "downloads");
+                    if (downloads == null) continue;
+
+                    Map<String, Object> artifact = Json.object(downloads, "artifact");
+                    if (artifact == null) continue;
+
+                    String relative = Json.string(artifact, "path", "");
+                    String url = Json.string(artifact, "url", "");
+                    if (relative.isEmpty() || url.isEmpty()) continue;
+
+                    Path target = targetRoot.resolve(relative);
+                    Path cached = cachedRoot.resolve(relative);
+                    try {
+                        if (Files.exists(target) && Files.size(target) > 0) {
+                            skipped++;
+                            continue;
+                        }
+                        Files.createDirectories(target.getParent());
+                        if (Files.exists(cached) && Files.size(cached) > 0) {
+                            Files.copy(cached, target, StandardCopyOption.REPLACE_EXISTING);
+                            skipped++;
+                            continue;
+                        }
+                        String finalUrl = mirrorUrl(url);
+                        if (!finalUrl.equals(url)) {
+                            mirrored++;
+                        }
+                        if (downloadTo(finalUrl, target)) {
+                            downloaded++;
+                        }
+                    } catch (IOException e) {
+                        logger.warn(LogModule.Launcher,
+                                "预下载失败: " + relative + "，" + e.getMessage());
+                    }
+                }
+            }
+        } catch (IOException e) {
+            logger.warn(LogModule.Launcher,
+                    "读取安装器清单失败，跳过库预下载: " + e.getMessage());
+        }
+
+        if (downloaded > 0 || skipped > 0) {
+            // BMCLAPI 协议规定：使用它的程序必须在下载界面或其他可视部分标明来源
+            logger.info(LogModule.Launcher,
+                    "库预下载完成：新增 " + downloaded + " 个（其中 " + mirrored
+                            + " 个经 BMCLAPI 镜像，来源 bmclapi2.bangbang93.com），复用 "
+                            + skipped + " 个");
+        }
+    }
+
+    /**
+     * 读取安装器 jar 内的 JSON 条目
+     *
+     * @param zip  已打开的安装器 jar
+     * @param name 条目名
+     * @return 解析后的对象；条目不存在或解析失败返回 null
+     */
+    private Map<String, Object> readJsonEntry(ZipFile zip, String name) {
+        ZipEntry entry = zip.getEntry(name);
+        if (entry == null) {
+            return null;
+        }
+        try (InputStream in = zip.getInputStream(entry)) {
+            return Json.asObject(Json.parse(
+                    new String(in.readAllBytes(), StandardCharsets.UTF_8)));
+        } catch (IOException | RuntimeException e) {
+            logger.warn(LogModule.Launcher,
+                    "解析安装器条目失败: " + name + "，" + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 把官方仓库地址换成镜像地址
+     *
+     * 只替换 maven.neoforged.net；其它仓库当前网络可达，保持原样。
+     *
+     * 来源说明：
+     *   · 镜像为 BMCLAPI，由 bangbang93 维护，对外公开供启动器调用
+     *   · 协议规定使用方必须在下载界面或其他可视部分标明来源，
+     *     所以预下载结束时会写一条带来源的日志
+     *
+     * @param url 官方地址
+     * @return 实际使用的地址
+     */
+    private String mirrorUrl(String url) {
+        String marker = "maven.neoforged.net/releases/";
+        int index = url.indexOf(marker);
+        if (index < 0) {
+            return url;
+        }
+        return "https://bmclapi2.bangbang93.com/maven/"
+                + url.substring(index + marker.length());
+    }
+
+    /**
+     * 下载单个文件
+     *
+     * @param url    下载地址
+     * @param target 目标文件
+     * @return 成功返回 true
+     */
+    private boolean downloadTo(String url, Path target) {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(url).openConnection();
+            connection.setConnectTimeout(15000);
+            connection.setReadTimeout(90000);
+            connection.setInstanceFollowRedirects(true);
+            connection.setRequestProperty("User-Agent", "NewFogL");
+
+            int code = connection.getResponseCode();
+            if (code != 200) {
+                logger.warn(LogModule.Launcher,
+                        "预下载返回 HTTP " + code + ": " + url);
+                return false;
+            }
+
+            try (InputStream in = connection.getInputStream()) {
+                Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+            return Files.size(target) > 0;
+        } catch (IOException e) {
+            logger.warn(LogModule.Launcher,
+                    "预下载失败: " + url + "，" + e.getMessage());
+            return false;
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
         }
     }
 

@@ -84,10 +84,11 @@ public final class LoaderPipeline {
             StateReporter.state("DEPLOY_DONE", String.valueOf(deployed.fileCount));
 
             // ---------- 阶段 8.5：三大加载器静默安装 ----------
+            // 共存模式下三家一起准备，只为房间里有模组的那几家跑安装器；
+            // 某一家失败只降级该房间，全部失败才按退出码 8 中止
             StateReporter.state("INSTALL_START", "");
             InstallStage.Result install = InstallStage.install(context);
-            StateReporter.state("INSTALL_DONE",
-                    install.installed ? install.versionId : "SKIP");
+            StateReporter.state("INSTALL_DONE", install.summary());
 
             // ---------- 阶段 9-10：启动计划与拉起游戏 ----------
             LaunchStage.Result launched = LaunchStage.launch(

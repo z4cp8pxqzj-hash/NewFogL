@@ -8,7 +8,7 @@ package com.newfogl.loader.installer;
  *   · 提供字符串到枚举的转换
  *
  * 不负责：
- *   · 安装逻辑（由 LoaderInstallService 负责）
+ *   · 安装逻辑（由 SilentLoaderInstaller 负责）
  *   · 模组归属判断（由 LoaderDetector 负责）
  */
 public enum LoaderKind {

@@ -20,7 +20,7 @@ import java.nio.file.Path;
  * 说明：
  *   · installerDir 省略时使用 <mcDir>\NewFogL\installers
  *   · 退出码：0 成功，1 参数错误，2 安装失败
- *   · 仅用于手动安装/排查，加载器主流程不会自动调用
+ *   · 由启动器在拉起加载器之前调用；加载器主流程读到 .done 标记后直接复用
  */
 public final class InstallerCli {
 
@@ -59,8 +59,8 @@ public final class InstallerCli {
         try {
             logger = new NewFogLogger(
                     mcDir.resolve("NewFogL").resolve("logs").resolve("installer.log"));
-            result = new LoaderInstallService(logger)
-                    .ensureInstalled(kind, javaPath, mcDir, installerDir);
+            result = new SilentLoaderInstaller(logger)
+                    .install(kind, javaPath, mcDir, installerDir);
         } catch (IOException e) {
             System.out.println("[失败] 日志初始化失败: " + e.getMessage());
             System.exit(2);

@@ -8,38 +8,45 @@ import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.util.Json;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
- * InstallStage - 三大加载器静默安装阶段
+ * InstallStage - 三大加载器安装阶段
  *
- * 文档依据：03 号文档第十一部分（安装器）、02 号接口文档 3 节（退出码）
+ * 文档依据：03 号文档第十一部分（安装器）、11 号文档 3.1 节（共享层与环境层）
  *
  * 职责：
- *   · 读取 instance.json 的 loader / loaderVersion
- *   · newfog 或空加载器直接放行
- *   · forge / neoforge / fabric 调用 SilentLoaderInstaller 静默安装
- *   · 返回安装后的版本 id 与版本 json，供启动路径接管使用
+ *   · 共存模式下实例不声明加载器，这里把三家一起准备：forge、neoforge、fabric
+ *   · 只为"房间里有模组"的那一家跑官方安装器，没模组的房间不白装一遍
+ *   · 收集每家安装产物声明的 libraries，作为该房间的私有类路径交给游戏进程
+ *   · 一家失败不影响其它家，全部失败才让管线以退出码 8 中止（降级路径）
  *
  * 不负责：
  *   · 安装产物合并细节（由 SilentLoaderInstaller 负责）
- *   · 版本 json 合并与启动命令构建（由 VersionJsonMerger / LaunchCommandBuilder 负责）
+ *   · 房间的类加载器（由游戏进程内的 GameBootstrap 负责）
+ *   · 启动命令构建（由 LaunchStage 负责）
  *
  * 依赖：
- *   · SilentLoaderInstaller - 临时目录安装与合并
- *   · InstallerCatalog       - 安装器版本与目录约定
+ *   · SilentLoaderInstaller - 临时目录静默安装与合并
+ *   · InstallerCatalog      - 安装器版本、文件名、SHA-1 与目录约定
  *
  * 被依赖：
  *   · LoaderPipeline - 部署之后、拉起游戏之前调用
+ *   · LaunchStage    - 读取 rooms 里的库路径，写进沙盒计划
  *
  * 目录约定：
  *   · 安装器   {mcDir}\NewFogL\installers\<文件名>（由启动器从 exe 释放）
+ *   · 安装产物 {mcDir}\NewFogL\loaders\<加载器>\1.20.1\<版本目录>
+ *   · 安装标记 {mcDir}\NewFogL\installers\<加载器>-<版本>.done
  *   · 安装用 Java 优先 {mcDir}\runtime\jre-21\bin\java.exe
  */
 public final class InstallStage {
@@ -51,40 +58,83 @@ public final class InstallStage {
     }
 
     /**
-     * 安装结果
+     * 一家加载器的安装结果
      */
-    public static final class Result {
-        /** 是否安装了三大加载器 */
-        public final boolean installed;
-        /** 版本目录名，未安装时为 null */
+    public static final class Installed {
+        /** 加载器类型 */
+        public final LoaderKind kind;
+        /** 版本目录名 */
         public final String versionId;
-        /** 版本 json 路径，未安装时为 null */
+        /** 版本 json 路径 */
         public final Path versionJson;
+        /** 该房间的私有类路径（安装产物的 libraries） */
+        public final List<Path> libraries;
 
-        private Result(boolean installed, String versionId, Path versionJson) {
-            this.installed = installed;
+        private Installed(LoaderKind kind, String versionId, Path versionJson,
+                          List<Path> libraries) {
+            this.kind = kind;
             this.versionId = versionId;
             this.versionJson = versionJson;
+            this.libraries = List.copyOf(libraries);
+        }
+    }
+
+    /**
+     * 安装阶段的整体结果
+     */
+    public static final class Result {
+        /** 安装成功的加载器 → 结果 */
+        public final Map<LoaderKind, Installed> rooms;
+        /** 安装失败的加载器 → 原因 */
+        public final Map<LoaderKind, String> failures;
+
+        private Result(Map<LoaderKind, Installed> rooms,
+                       Map<LoaderKind, String> failures) {
+            this.rooms = new LinkedHashMap<>(rooms);
+            this.failures = new LinkedHashMap<>(failures);
         }
 
         /**
-         * 构造放行结果
+         * 是否至少装好了一家
          *
-         * @return 未安装三大加载器的结果
+         * @return 有房间可用时返回 true
          */
-        public static Result skipped() {
-            return new Result(false, null, null);
+        public boolean hasAny() {
+            return !rooms.isEmpty();
         }
 
         /**
-         * 构造安装成功结果
+         * 是否有降级（部分房间装不上）
          *
-         * @param versionId   版本目录名
-         * @param versionJson 版本 json
-         * @return 安装结果
+         * @return 存在失败时返回 true
          */
-        public static Result installed(String versionId, Path versionJson) {
-            return new Result(true, versionId, versionJson);
+        public boolean isDegraded() {
+            return !failures.isEmpty();
+        }
+
+        /**
+         * 一句话摘要，用于 [STATE] INSTALL_DONE
+         *
+         * @return 形如 forge=1.20.1-forge-47.4.28; fabric=fabric-loader-0.20.1-1.20.1
+         */
+        public String summary() {
+            if (rooms.isEmpty()) {
+                return "SKIP";
+            }
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<LoaderKind, Installed> entry : rooms.entrySet()) {
+                if (sb.length() > 0) {
+                    sb.append("; ");
+                }
+                sb.append(entry.getKey().getKey()).append('=').append(entry.getValue().versionId);
+            }
+            if (!failures.isEmpty()) {
+                sb.append("; 失败: ");
+                sb.append(failures.keySet().stream()
+                        .map(LoaderKind::getKey)
+                        .collect(Collectors.joining(",")));
+            }
+            return sb.toString();
         }
     }
 
@@ -100,49 +150,230 @@ public final class InstallStage {
      *
      * @param context 加载器上下文
      * @return 安装结果
-     * @throws InstallException 安装失败
+     * @throws InstallException 有房间需要加载器但一家都没装上
      */
     public static Result install(LoaderContext context) throws InstallException {
-        String loaderName = readConfig(context, "loader", "");
-        LoaderKind kind = LoaderKind.fromString(loaderName);
-
-        // 空值、newfog、vanilla 都表示走 NewFog 自有沙盒，不装三大加载器
-        if (kind == null) {
-            context.logger.info(LogModule.Launcher,
-                    "实例加载器: " + (loaderName.isEmpty() ? "newfog（默认）" : loaderName)
-                            + "，跳过三大加载器安装");
-            return Result.skipped();
-        }
-
         Path mcDir = context.paths.mcDir;
         Path installerDir = mcDir.resolve("NewFogL").resolve(INSTALLER_DIR);
+        Path installJava = resolveInstallJava(context, mcDir);
 
-        context.logger.info(LogModule.Launcher, "实例加载器: " + kind.getLabel());
+        Map<LoaderKind, Installed> rooms = new LinkedHashMap<>();
+        Map<LoaderKind, String> failures = new LinkedHashMap<>();
 
-        String loaderVersion = readConfig(context, "loaderVersion", "");
-        InstallerCatalog.Spec spec = InstallerCatalog.spec(kind);
-        if (spec != null && !loaderVersion.isEmpty()
-                && !loaderVersion.equalsIgnoreCase(spec.loaderVersion)) {
+        SilentLoaderInstaller installer = null;
+        int needed = 0;
+
+        for (LoaderKind kind : LoaderKind.values()) {
+            Path roomDir = context.paths.deployedModsDir.resolve(kind.getKey());
+            int modCount = countJars(roomDir);
+
+            // 没有模组的房间不需要加载器：只装用得上的，省一次几分钟的安装
+            if (modCount == 0) {
+                context.logger.info(LogModule.Launcher,
+                        kind.getLabel() + " 房间没有模组，跳过安装");
+                continue;
+            }
+            needed++;
+
+            InstallerCatalog.Spec spec = InstallerCatalog.spec(kind);
+            if (spec == null) {
+                failures.put(kind, "没有内置安装器清单");
+                continue;
+            }
+
+            // 这里不预先检查 Java 是否存在：已经装好的加载器靠 .done 标记复用，
+            // 不需要 JDK。真要跑安装器时由 SilentLoaderInstaller 报错
+
+            if (installer == null) {
+                installer = new SilentLoaderInstaller(context.logger);
+            }
+
+            context.logger.info(LogModule.Launcher,
+                    kind.getLabel() + " 房间有 " + modCount + " 个模组，开始准备 "
+                            + spec.loaderVersion);
+
+            InstallResult result = installer.install(kind, installJava, mcDir, installerDir);
+            if (!result.success) {
+                failures.put(kind, result.message);
+                context.logger.error(LogModule.Launcher,
+                        kind.getLabel() + " 安装失败，该房间降级为空: " + result.message);
+                continue;
+            }
+
+            try {
+                validateProduct(kind, result);
+            } catch (InstallException e) {
+                failures.put(kind, e.getMessage());
+                context.logger.error(LogModule.Launcher,
+                        kind.getLabel() + " 安装产物不可用，该房间降级为空: " + e.getMessage());
+                continue;
+            }
+
+            List<Path> libraries = collectLibraries(
+                    result, context.paths.librariesDir, context);
+            rooms.put(kind, new Installed(kind, result.versionId, result.versionJson, libraries));
+
+            context.logger.info(LogModule.Launcher,
+                    kind.getLabel() + " 安装阶段完成: " + result.versionId
+                            + "，房间类路径 " + libraries.size() + " 个 jar");
+        }
+
+        // 有房间等着加载器却一家都没装上：继续拉起只会得到一堆缺类的模组失败，
+        // 直接按退出码 8 中止，让启动器把原因摆到界面上
+        if (needed > 0 && rooms.isEmpty()) {
+            throw new InstallException("三家加载器安装全部失败: " + describeFailures(failures));
+        }
+
+        if (!failures.isEmpty()) {
             context.logger.warn(LogModule.Launcher,
-                    "实例声明的加载器版本 " + loaderVersion
-                            + " 与内置安装器版本 " + spec.loaderVersion + " 不一致，按内置版本安装");
+                    "部分房间降级为空: " + describeFailures(failures));
         }
 
-        SilentLoaderInstaller installer = new SilentLoaderInstaller(context.logger);
-        InstallResult result = installer.install(
-                kind,
-                resolveInstallJava(context, mcDir),
-                mcDir,
-                installerDir);
+        return new Result(rooms, failures);
+    }
 
-        if (!result.success) {
-            throw new InstallException(result.message);
+    /**
+     * 拼失败摘要
+     *
+     * @param failures 失败表
+     * @return 一行可读文本
+     */
+    private static String describeFailures(Map<LoaderKind, String> failures) {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<LoaderKind, String> entry : failures.entrySet()) {
+            if (sb.length() > 0) {
+                sb.append(" | ");
+            }
+            String message = entry.getValue() == null ? "未知原因" : entry.getValue();
+            int lineBreak = message.indexOf('\n');
+            if (lineBreak > 0) {
+                message = message.substring(0, lineBreak);
+            }
+            sb.append(entry.getKey().getLabel()).append(": ").append(message);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 统计目录里的模组 jar
+     *
+     * @param dir 房间目录
+     * @return jar 数量；目录不存在返回 0
+     */
+    private static int countJars(Path dir) {
+        if (dir == null || !Files.isDirectory(dir)) {
+            return 0;
+        }
+        try (Stream<Path> stream = Files.list(dir)) {
+            return (int) stream
+                    .filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString()
+                            .toLowerCase(Locale.ROOT).endsWith(".jar"))
+                    .count();
+        } catch (IOException e) {
+            return 0;
+        }
+    }
+
+    /**
+     * 收集一家加载器安装产物声明的 libraries
+     *
+     * 说明：
+     *   · 只收真实存在的 jar，缺库不在这里报错，等房间加载时自然暴露
+     *   · 跳过 natives 包：它们要解压成 dll，不能直接进类路径
+     *   · 安装产物的版本 json 通常带 inheritsFrom，声明的只有加载器自己的库，
+     *     原版库留在系统类路径，正好符合"共享父放原版、房间放加载器"的划分
+     *
+     * @param result       安装结果
+     * @param librariesDir .minecraft\libraries
+     * @param context      加载器上下文（日志）
+     * @return jar 路径列表，按版本 json 顺序去重
+     */
+    private static List<Path> collectLibraries(InstallResult result,
+                                               Path librariesDir,
+                                               LoaderContext context) {
+        LinkedHashSet<Path> jars = new LinkedHashSet<>();
+
+        if (result.versionJson != null && Files.isRegularFile(result.versionJson)) {
+            try {
+                Map<String, Object> root = Json.parseObject(result.versionJson);
+                for (Object item : Json.array(root, "libraries")) {
+                    Map<String, Object> library = Json.asObject(item);
+                    if (library == null || library.isEmpty()) {
+                        continue;
+                    }
+
+                    String relative = Json.string(
+                            Json.object(library, "downloads"), "path", "");
+                    if (relative.isEmpty()) {
+                        relative = mavenPath(Json.string(library, "name", ""));
+                    }
+                    if (relative.isEmpty() || !relative.toLowerCase(Locale.ROOT).endsWith(".jar")) {
+                        continue;
+                    }
+                    if (relative.toLowerCase(Locale.ROOT).contains("natives-")) {
+                        continue;
+                    }
+
+                    Path jar = librariesDir.resolve(relative.replace('/', '\\'));
+                    if (Files.isRegularFile(jar)) {
+                        jars.add(jar.toAbsolutePath().normalize());
+                    }
+                }
+            } catch (IOException | RuntimeException e) {
+                context.logger.warn(LogModule.Launcher,
+                        "读取安装产物的 libraries 失败，房间类路径可能不全: " + e.getMessage());
+            }
         }
 
-        validateProduct(kind, result);
-        context.logger.info(LogModule.Launcher,
-                kind.getLabel() + " 安装阶段完成: " + result.versionId);
-        return Result.installed(result.versionId, result.versionJson);
+        // 安装产物目录里自带的 jar（Forge 的 universal 等）也要进房间
+        Path versionDir = result.versionJson == null ? null : result.versionJson.getParent();
+        if (versionDir != null && Files.isDirectory(versionDir)) {
+            try (Stream<Path> stream = Files.list(versionDir)) {
+                List<Path> own = stream
+                        .filter(Files::isRegularFile)
+                        .filter(p -> p.getFileName().toString()
+                                .toLowerCase(Locale.ROOT).endsWith(".jar"))
+                        .sorted()
+                        .collect(Collectors.toList());
+                for (Path jar : own) {
+                    jars.add(jar.toAbsolutePath().normalize());
+                }
+            } catch (IOException e) {
+                context.logger.warn(LogModule.Launcher,
+                        "读取安装产物目录失败: " + e.getMessage());
+            }
+        }
+
+        return new ArrayList<>(jars);
+    }
+
+    /**
+     * 由 Maven 坐标推出仓库内相对路径
+     *
+     * 形如 net.minecraftforge:forge:1.20.1-47.4.28 → net/minecraftforge/forge/
+     * 1.20.1-47.4.28/forge-1.20.1-47.4.28.jar；带 classifier 时拼在版本号后面
+     *
+     * @param coordinate Maven 坐标
+     * @return 相对路径；坐标不合法时返回空串
+     */
+    private static String mavenPath(String coordinate) {
+        if (coordinate == null || coordinate.isEmpty()) {
+            return "";
+        }
+        String[] parts = coordinate.split(":");
+        if (parts.length < 3) {
+            return "";
+        }
+
+        String group = parts[0].replace('.', '/');
+        String artifact = parts[1];
+        String version = parts[2];
+        String classifier = parts.length > 3 ? "-" + parts[3] : "";
+        String extension = parts.length > 4 && !parts[4].isEmpty() ? parts[4] : "jar";
+
+        return group + "/" + artifact + "/" + version + "/"
+                + artifact + "-" + version + classifier + "." + extension;
     }
 
     /**
@@ -176,34 +407,6 @@ public final class InstallStage {
     }
 
     /**
-     * 从 instance.json 读取字符串字段
-     *
-     * 读取方式与 LaunchStage 一致，后续两处可合并成公共读取器。
-     *
-     * @param context  加载器上下文
-     * @param key      字段名
-     * @param fallback 缺省值
-     * @return 字段值
-     */
-    private static String readConfig(LoaderContext context, String key, String fallback) {
-        Path file = context.paths.configPath;
-        if (file == null || !Files.exists(file)) {
-            return fallback;
-        }
-        try {
-            String text = Files.readString(file, StandardCharsets.UTF_8);
-            Matcher matcher = Pattern.compile(
-                    "\"" + Pattern.quote(key) + "\"\\s*:\\s*\"([^\"]*)\"",
-                    Pattern.CASE_INSENSITIVE).matcher(text);
-            if (matcher.find()) {
-                return matcher.group(1).trim();
-            }
-        } catch (IOException ignored) {
-            // 读取失败按缺省值处理
-        }
-        return fallback;
-    }
-        /**
      * 校验安装产物是否可用
      *
      * 安装器退出码为 0 不代表产物完整，这里再确认三件事：
