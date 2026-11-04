@@ -36,7 +36,10 @@ namespace NewFogL {
         }
 
         // 3. 校验 loader
-        if (manifest.loader != "forge" &&
+        // mixed 表示三家共存包（NewFogL 自己导出的包一律是 mixed）；
+        // 单加载器包（外部整合包）仍然接受三家之一
+        if (manifest.loader != "mixed" &&
+            manifest.loader != "forge" &&
             manifest.loader != "neoforge" &&
             manifest.loader != "fabric") {
             errorMsg = "不支持的加载器：" + manifest.loader;

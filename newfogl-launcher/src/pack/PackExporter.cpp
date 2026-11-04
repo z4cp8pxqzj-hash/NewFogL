@@ -82,8 +82,10 @@ namespace NewFogL {
             m.author        = opt.author;
             m.description   = opt.description;
             m.gameVersion   = "1.20.1"; // 当前固定
-            m.loader        = instCfg.loader;
-            m.loaderVersion = instCfg.loaderVersion;
+            // 实例不再声明单一加载器，整合包里统一写 mixed：
+            // 具体某个模组属于哪家由 mods 列表里各自的归属决定
+            m.loader        = "mixed";
+            m.loaderVersion = "";
             m.javaVersion   = instCfg.javaVersion;
             m.modCount      = modCount;
 

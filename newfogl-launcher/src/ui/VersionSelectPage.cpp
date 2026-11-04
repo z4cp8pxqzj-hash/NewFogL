@@ -306,8 +306,10 @@ void VersionSelectPage::setupUi() {
                 QString jsonPath = targetDir + "/instance.json";
                 QFile file(jsonPath);
                 if (file.open(QIODevice::WriteOnly)) {
+                    // 不写 loader：共存模式下实例不声明单一加载器，
+                    // mod 归属由扫描器按每个 jar 自己判断
                     QByteArray jsonStr = "{\n  \"instanceName\": \"" + name.toUtf8()
-                        + "\",\n  \"gameVersion\": \"1.20.1\",\n  \"loader\": \"fabric\",\n"
+                        + "\",\n  \"gameVersion\": \"1.20.1\",\n"
                         + "  \"javaVersion\": "
                         + QByteArray::number(defaultJava) + "\n}";
                     file.write(jsonStr);

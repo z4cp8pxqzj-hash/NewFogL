@@ -228,6 +228,7 @@ private:
     QLineEdit    *searchEdit_   = nullptr;
     NFButton     *btnOpenFolder_ = nullptr;
     NFButton     *btnInstall_   = nullptr;
+    NFButton     *btnBrowse_    = nullptr;
     NFButton     *btnRefresh_   = nullptr;
     NFButton     *btnSelectAll_ = nullptr;
 

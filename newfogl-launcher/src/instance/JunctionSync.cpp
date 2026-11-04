@@ -202,18 +202,12 @@ namespace NewFogL {
         std::string cacheDir = PathResolver::getInstanceCacheDir(instanceName);
         std::string sourceDir = cacheDir + "\\" + dirName;
 
-        // mods 是唯一的例外：游戏读的是加载器自己的部署区。
-        // 若仍指向 cache\{name}\mods 这个空目录，部署区里的 jar 永远到不了游戏，
-        // Fabric / Forge / NeoForge 都只会看到一份空列表
+        // mods 是唯一的例外：游戏读的是加载器的部署区。
+        // 共存模式下部署区按加载器分子目录（forge / neoforge / fabric / newfog），
+        // 房间由 GameBootstrap 按子目录划分，所以这里链到部署区根目录，
+        // 不再按实例声明的单一加载器挑子目录
         if (dirName == "mods") {
-            std::string loader = InstanceManager::load(instanceName).loader;
-            for (char& c : loader) {
-                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            }
-            if (loader != "fabric" && loader != "forge" && loader != "neoforge") {
-                loader = "newfog";
-            }
-            sourceDir = cacheDir + "\\mods-deployed\\" + loader;
+            sourceDir = cacheDir + "\\mods-deployed";
         }
 
         // 游戏读取地（目标）：versions\{name}\{dir}

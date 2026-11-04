@@ -30,6 +30,7 @@
 #include "NFButton.h"
 #include "NFDialog.h"
 #include "NFTheme.h"
+#include "ModBrowserDialog.h"
 #include "resource/ModJarReader.h"
 #include "core/PathResolver.h"
 #include "fs/FileUtil.h"
@@ -212,6 +213,21 @@ void ModManagePage::setupUi() {
     btnInstall_->setFixedHeight(30);
     btnInstall_->setFixedWidth(96);
 
+    btnBrowse_ = new NFButton("浏览下载", toolbar);
+    btnBrowse_->setStyleType(NFButton::StyleType::Outline);
+    btnBrowse_->setFixedHeight(30);
+    btnBrowse_->setFixedWidth(96);
+    connect(btnBrowse_, &NFButton::clicked, this, [this]() {
+        if (instanceName_.isEmpty() || instanceName_ == "未选择实例") {
+            NFDialog dlg("提示", "请先选择一个实例。", false, this);
+            dlg.exec();
+            return;
+        }
+        ModBrowserDialog dlg(instanceName_, this);
+        connect(&dlg, &ModBrowserDialog::modDownloaded, this, &ModManagePage::reloadMods);
+        dlg.exec();
+    });
+
     btnRefresh_ = new NFButton("刷新", toolbar);
     btnRefresh_->setStyleType(NFButton::StyleType::Outline);
     btnRefresh_->setFixedHeight(30);
@@ -224,6 +240,7 @@ void ModManagePage::setupUi() {
 
     buttonRow->addWidget(btnOpenFolder_);
     buttonRow->addWidget(btnInstall_);
+    buttonRow->addWidget(btnBrowse_);
     buttonRow->addWidget(btnRefresh_);
     buttonRow->addStretch();
     buttonRow->addWidget(btnSelectAll_);

@@ -58,8 +58,8 @@ namespace NewFogL {
     struct InstanceConfig {
         std::string instanceName;
         std::string gameVersion     = "1.20.1";
-        std::string loader;                         // forge / neoforge / fabric
-        std::string loaderVersion;
+        // 不声明加载器：共存模式下三家 mod 同住一个实例，
+        // 每个 jar 的归属由加载器侧扫描器判断，实例配置里没有 loader 字段
         int         javaVersion     = 17;
         std::string javaPath;
         std::string maxMemory       = "4G";

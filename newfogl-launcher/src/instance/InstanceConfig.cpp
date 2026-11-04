@@ -84,8 +84,8 @@ namespace NewFogL {
 
         cfg.instanceName  = getString(j, "instanceName",  cfg.instanceName);
         cfg.gameVersion   = getString(j, "gameVersion",   cfg.gameVersion);
-        cfg.loader        = getString(j, "loader",        cfg.loader);
-        cfg.loaderVersion = getString(j, "loaderVersion", cfg.loaderVersion);
+        // 旧实例里可能还留着 loader / loaderVersion，共存模式下不再读取，
+        // 加载器归属由扫描器按每个 jar 自己判断
         cfg.javaVersion   = getInt   (j, "javaVersion",   cfg.javaVersion);
         cfg.javaPath      = getString(j, "javaPath",      cfg.javaPath);
         cfg.maxMemory     = getString(j, "maxMemory",     cfg.maxMemory);
@@ -133,8 +133,6 @@ namespace NewFogL {
 
         j["instanceName"]  = config.instanceName;
         j["gameVersion"]   = config.gameVersion;
-        j["loader"]        = config.loader;
-        j["loaderVersion"] = config.loaderVersion;
         j["javaVersion"]   = config.javaVersion;
         j["javaPath"]      = config.javaPath;
         j["maxMemory"]     = config.maxMemory;

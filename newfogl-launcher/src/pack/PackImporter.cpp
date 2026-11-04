@@ -874,8 +874,8 @@ ImportResult PackImporter::importPack(
     InstanceConfig cfg;
     cfg.instanceName  = result.instanceName;
     cfg.gameVersion   = probe.gameVersion;
-    cfg.loader        = probe.loader;
-    cfg.loaderVersion = probe.loaderVersion;
+    // 包清单里的 loader 只用于识别包类型，不写进实例：
+    // 共存模式下 mod 的归属由扫描器按 jar 自己判断
 
     InstanceManager::createInstanceDirectories(result.instanceName);
     if (!InstanceManager::save(cfg)) {
