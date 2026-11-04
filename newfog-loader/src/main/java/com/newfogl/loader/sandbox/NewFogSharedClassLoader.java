@@ -145,6 +145,25 @@ public class NewFogSharedClassLoader extends ClassLoader {
     }
 
     /**
+     * 判断某个类是否属于原版命名空间
+     *
+     * 文档依据：11 号文档 3.1 节（原版类只能由共享层定义）
+     *
+     * 用途：环境加载器在回退前用它做最后一道判断。模组 jar 里带一份
+     * 被改写的原版类时（coremod 做法），第一阶段一律拦截，
+     * 等转换审批单接入后再决定放行。
+     *
+     * @param className 类名
+     * @return 属于 net.minecraft / com.mojang 时返回 true
+     */
+    public static boolean isVanillaClass(String className) {
+        if (className == null) {
+            return false;
+        }
+        return className.startsWith("net.minecraft.") || className.startsWith("com.mojang.");
+    }
+
+    /**
      * 环境加载器的父优先范围：JDK 类加共享白名单
      */
     public static boolean isParentFirst(String className) {

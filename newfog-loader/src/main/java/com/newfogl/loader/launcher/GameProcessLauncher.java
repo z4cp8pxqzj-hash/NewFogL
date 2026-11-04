@@ -54,6 +54,7 @@ public class GameProcessLauncher {
 
     private static final String BOOTSTRAP_CLASS = "com.newfogl.loader.bootstrap.GameBootstrap";
     private static final String MODS_ARG = "--newfogl-mods=";
+    private static final String PLAN_ARG = "--newfogl-plan=";
 
     /**
      * 运行环境缺失标记的前缀
@@ -79,6 +80,7 @@ public class GameProcessLauncher {
      * @param fullscreen          是否全屏
      * @param language            语言，null 表示不修改
      * @param deployedModsDir     沙盒模组目录，由引导类装载
+     * @param sandboxPlanFile     沙盒计划文件（newfog-sandbox.json），可为空
      * @param logger              日志器
      * @return 游戏退出码；启动失败返回 -1
      */
@@ -95,6 +97,7 @@ public class GameProcessLauncher {
                              boolean fullscreen,
                              String language,
                              Path deployedModsDir,
+                             Path sandboxPlanFile,
                              NewFogLogger logger) {
 
         if (javaPath == null || !Files.exists(javaPath)) {
@@ -185,6 +188,10 @@ public class GameProcessLauncher {
             argLines.add(BOOTSTRAP_CLASS);
 
             argLines.add(MODS_ARG + (deployedModsDir == null ? "" : toSlash(deployedModsDir)));
+            if (sandboxPlanFile != null) {
+                // 计划文件写明"哪个房间放哪些 jar"，缺失时引导类会退回按目录扫描
+                argLines.add(PLAN_ARG + toSlash(sandboxPlanFile));
+            }
 
             argLines.add("--username");    argLines.add(actualUsername);
             argLines.add("--version");     argLines.add(gameVersion);
@@ -204,7 +211,8 @@ public class GameProcessLauncher {
             command.addAll(argLines);
 
             logger.info(LogModule.Game,
-                    "主类: " + BOOTSTRAP_CLASS + "，沙盒目录: " + deployedModsDir);
+                    "主类: " + BOOTSTRAP_CLASS + "，沙盒目录: " + deployedModsDir
+                            + "，计划: " + (sandboxPlanFile == null ? "无" : sandboxPlanFile));
             return startAndWait(command, gameDir, "GameBootstrap", logger);
 
         } catch (IOException e) {

@@ -2,9 +2,11 @@ package com.newfogl.loader.bootstrap;
 
 import com.newfogl.loader.sandbox.NewFogEnvironmentClassLoader;
 import com.newfogl.loader.sandbox.NewFogSharedClassLoader;
+import com.newfogl.loader.util.Json;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
 
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URL;
 import java.nio.file.Files;
@@ -66,6 +68,7 @@ import java.util.stream.Stream;
 public final class GameBootstrap {
 
     private static final String MODS_PREFIX = "--newfogl-mods=";
+    private static final String PLAN_PREFIX = "--newfogl-plan=";
     private static final String PREFIX = "[NewFog] ";
     private static final String ENV_TAG = "[NEWFOG_ENV] ";
 
@@ -80,18 +83,24 @@ public final class GameBootstrap {
 
     public static void main(String[] args) throws Throwable {
         String modsDir = null;
+        String planFile = null;
         List<String> gameArgs = new ArrayList<>();
 
         for (String arg : args) {
-            if (arg != null && arg.startsWith(MODS_PREFIX)) {
+            if (arg == null) {
+                continue;
+            }
+            if (arg.startsWith(MODS_PREFIX)) {
                 modsDir = arg.substring(MODS_PREFIX.length());
+            } else if (arg.startsWith(PLAN_PREFIX)) {
+                planFile = arg.substring(PLAN_PREFIX.length());
             } else {
                 gameArgs.add(arg);
             }
         }
 
         try {
-            launchGame(modsDir, gameArgs);
+            launchGame(modsDir, planFile, gameArgs);
         } catch (Throwable t) {
             String envKind = envErrorKind(t);
             if (envKind != null) {
@@ -103,29 +112,93 @@ public final class GameBootstrap {
     }
 
     /**
+     * 一个房间：一个兄弟环境类加载器要装的东西
+     *
+     * libs 是加载器自己的库（安装产物里的 libraries），mods 是这个房间的模组。
+     * 两者都进同一个环境类加载器，加载器库排在前面。
+     */
+    private static final class Room {
+
+        /** 加载器键：forge / neoforge / fabric / newfog */
+        final String key;
+        /** 类加载器名 */
+        final String name;
+        /** 加载器私有库 */
+        final List<Path> libs;
+        /** 模组 jar */
+        final List<Path> mods;
+
+        Room(String key, String name, List<Path> libs, List<Path> mods) {
+            this.key = key;
+            this.name = name;
+            this.libs = libs;
+            this.mods = mods;
+        }
+
+        /**
+         * 类路径：加载器库在前，模组在后，去重
+         *
+         * @return jar 路径列表
+         */
+        List<Path> classpath() {
+            List<Path> all = new ArrayList<>(libs);
+            for (Path mod : mods) {
+                if (!all.contains(mod)) {
+                    all.add(mod);
+                }
+            }
+            return all;
+        }
+    }
+
+    /**
+     * 沙盒计划：共享层路径加房间列表
+     */
+    private static final class Plan {
+
+        /** 共享层类路径 */
+        final List<Path> sharedLibs;
+        /** 房间列表 */
+        final List<Room> rooms;
+
+        Plan(List<Path> sharedLibs, List<Room> rooms) {
+            this.sharedLibs = sharedLibs;
+            this.rooms = rooms;
+        }
+
+        boolean isEmpty() {
+            return rooms.isEmpty();
+        }
+    }
+
+    /**
      * 建立共享父与兄弟环境、发现模组并进入原版主类
      *
-     * @param modsDir  部署区根目录
+     * @param modsDir  部署区根目录，计划文件缺失时用来兜底扫描
+     * @param planFile 沙盒计划文件路径，可为空
      * @param gameArgs 游戏参数
      * @throws Throwable 游戏主类抛出的任何异常都原样上抛
      */
-    private static void launchGame(String modsDir, List<String> gameArgs) throws Throwable {
-        Map<String, List<Path>> sandboxes = collectSandboxes(modsDir);
+    private static void launchGame(String modsDir, String planFile, List<String> gameArgs) throws Throwable {
+        Plan plan = readPlan(planFile);
+        if (plan.isEmpty()) {
+            plan = planFromDirs(modsDir);
+        }
 
         // 无模组时保持系统类加载器；有模组时换成共享父
         ClassLoader gameLoader = ClassLoader.getSystemClassLoader();
 
-        if (sandboxes.isEmpty()) {
+        if (plan.isEmpty()) {
             System.out.println(PREFIX + "部署区没有模组，直接启动游戏");
         } else {
-            // 先把所有沙盒扫一遍：模组入口里可能查 FabricLoader，
+            // 先把所有房间扫一遍：模组入口里可能查 FabricLoader，
             // 在任何一个入口被实例化之前，模组清单必须已经注入
-            Map<String, List<ModDiscovery.DiscoveredMod>> discovered = new LinkedHashMap<>();
+            List<List<ModDiscovery.DiscoveredMod>> discovered = new ArrayList<>();
             List<ModContainer> containers = new ArrayList<>();
 
-            for (Map.Entry<String, List<Path>> entry : sandboxes.entrySet()) {
-                List<ModDiscovery.DiscoveredMod> mods = ModDiscovery.scan(entry.getValue());
-                discovered.put(entry.getKey(), mods);
+            for (Room room : plan.rooms) {
+                List<ModDiscovery.DiscoveredMod> mods = ModDiscovery.scan(room.mods);
+                discovered.add(mods);
 
                 for (ModDiscovery.DiscoveredMod mod : mods) {
                     if (mod.modId != null && !mod.modId.isEmpty()) {
@@ -139,26 +212,28 @@ public final class GameBootstrap {
             // 共享父只建一个：原版类、共享接口和后续转换后的类都由它定义。
             // 第一阶段共享层类路径为空，共享类仍由系统类加载器提供。
             NewFogSharedClassLoader shared = new NewFogSharedClassLoader(
-                    "NewFogSharedClassLoader-1", new URL[0], gameLoader);
+                    "NewFogSharedClassLoader-1", toUrls(plan.sharedLibs), gameLoader);
             gameLoader = shared;
 
-            for (Map.Entry<String, List<Path>> entry : sandboxes.entrySet()) {
-                String name = sandboxName(entry.getKey());
-                List<Path> jars = entry.getValue();
+            System.out.println(PREFIX + "共享父已建立，房间 " + plan.rooms.size()
+                    + " 个，共享层 jar " + plan.sharedLibs.size() + " 个");
+
+            for (int i = 0; i < plan.rooms.size(); i++) {
+                Room room = plan.rooms.get(i);
 
                 // 每家一个环境，parent 都是共享父，彼此不可见
                 NewFogEnvironmentClassLoader environment =
                         new NewFogEnvironmentClassLoader(
-                                name, toUrls(jars), shared);
+                                room.name, toUrls(room.classpath()), shared);
 
-                System.out.println(PREFIX + "沙盒 " + name
-                        + " 装载 " + jars.size() + " 个模组");
+                System.out.println(PREFIX + "沙盒 " + room.name
+                        + " 装载 " + room.mods.size() + " 个模组、"
+                        + room.libs.size() + " 个加载器库");
 
                 // 模组静态代码可能用上下文类加载器找资源，初始化前切到本环境
                 ClassLoader previous = environment.applyContextClassLoader();
                 try {
-                    ModDiscovery.initMods(name, environment,
-                            discovered.get(entry.getKey()));
+                    ModDiscovery.initMods(room.name, environment, discovered.get(i));
                 } finally {
                     NewFogEnvironmentClassLoader.restoreContextClassLoader(previous);
                 }
@@ -172,6 +247,105 @@ public final class GameBootstrap {
         Class<?> mainClass = Class.forName(MAIN_CLASS, true, gameLoader);
         mainClass.getMethod("main", String[].class)
                 .invoke(null, (Object) gameArgs.toArray(new String[0]));
+    }
+
+    /**
+     * 读取加载器侧写好的沙盒计划
+     *
+     * 计划文件约定见 launcher/SandboxPlanWriter：sharedLibs 加 rooms，
+     * 每个房间给出 libs 与 mods 的绝对路径。
+     * 文件缺失或解析失败时返回空计划，由调用方退回按目录扫描。
+     *
+     * @param planFile 计划文件路径，可为空
+     * @return 计划；读不到时为空计划
+     */
+    private static Plan readPlan(String planFile) {
+        if (planFile == null || planFile.isEmpty()) {
+            return new Plan(List.of(), List.of());
+        }
+
+        Path file = Path.of(planFile);
+        if (!Files.isRegularFile(file)) {
+            System.out.println(PREFIX + "沙盒计划不存在: " + planFile + "，退回按目录扫描");
+            return new Plan(List.of(), List.of());
+        }
+
+        try {
+            Map<String, Object> root = Json.parseObject(file);
+            List<Path> sharedLibs = readPaths(Json.array(root, "sharedLibs"));
+
+            List<Room> rooms = new ArrayList<>();
+            for (Object item : Json.array(root, "rooms")) {
+                Map<String, Object> node = Json.asObject(item);
+                if (node.isEmpty()) {
+                    continue;
+                }
+
+                String key = Json.string(node, "loader", "newfog");
+                String name = Json.string(node, "classLoaderName", "");
+                if (name.isEmpty()) {
+                    name = sandboxName(key);
+                }
+
+                List<Path> libs = readPaths(Json.array(node, "libs"));
+                List<Path> mods = readPaths(Json.array(node, "mods"));
+                if (libs.isEmpty() && mods.isEmpty()) {
+                    continue;
+                }
+                rooms.add(new Room(key, name, libs, mods));
+            }
+
+            System.out.println(PREFIX + "读取沙盒计划 " + file.getFileName()
+                    + "：房间 " + rooms.size() + " 个");
+            return new Plan(sharedLibs, rooms);
+
+        } catch (IOException | RuntimeException e) {
+            // 计划坏了不能让游戏起不来，退回部署区目录扫描即可
+            System.out.println(PREFIX + "读取沙盒计划失败: " + e.getMessage() + "，退回按目录扫描");
+            return new Plan(List.of(), List.of());
+        }
+    }
+
+    /**
+     * JSON 数组转路径列表
+     *
+     * 只保留真实存在的文件：模组被删掉后旧计划里还留着路径，
+     * 直接进类路径会得到一个指向空气的 URL
+     *
+     * @param array JSON 数组
+     * @return 路径列表
+     */
+    private static List<Path> readPaths(List<Object> array) {
+        List<Path> result = new ArrayList<>();
+        for (Object item : array) {
+            if (!(item instanceof String)) {
+                continue;
+            }
+            String text = (String) item;
+            if (text.isEmpty()) {
+                continue;
+            }
+            Path path = Path.of(text);
+            if (Files.isRegularFile(path)) {
+                result.add(path);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 计划文件缺失时的兜底：按部署区子目录自己划房间
+     *
+     * @param modsDir 部署区根目录
+     * @return 计划；没有模组时为空计划
+     */
+    private static Plan planFromDirs(String modsDir) {
+        List<Room> rooms = new ArrayList<>();
+        for (Map.Entry<String, List<Path>> entry : collectSandboxes(modsDir).entrySet()) {
+            rooms.add(new Room(entry.getKey(), sandboxName(entry.getKey()),
+                    List.of(), entry.getValue()));
+        }
+        return new Plan(List.of(), rooms);
     }
 
     /**

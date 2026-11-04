@@ -1,16 +1,24 @@
 package com.newfogl.loader.launcher;
 
+import com.newfogl.loader.installer.LoaderKind;
 import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.model.ModDescriptor;
+import com.newfogl.loader.sandbox.SandboxPlanner;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * LaunchStage - 阶段 9-10：启动计划、脚本与拉起游戏
@@ -108,14 +116,104 @@ public final class LaunchStage {
 
         StateReporter.state("PLAN_READY", scriptPath.toString());
 
-        if (install != null && install.installed) {
-            return launchWithExternalLoader(context, javaPath, memoryArgs, install, scriptPath);
+        // 共存模式下实例没有加载器，三家 mod 同住一个实例：
+        // 无论装好了几家，一律走沙盒路径，三家房间由计划文件决定。
+        // 装了哪几家只影响房间的私有库，不影响走哪条启动路径
+        return launchWithSandbox(context, javaPath, memoryArgs, scriptPath, install, sandbox);
+    }
+
+    /**
+     * 组装三个房间（加 newfog 兜底房间）的类路径
+     *
+     * @param context 上下文
+     * @param install 安装结果，可为空
+     * @param sandbox 沙盒规划结果，可为空
+     * @return 房间列表，空房间由写入器过滤
+     */
+    private static List<SandboxPlanWriter.Room> buildRooms(LoaderContext context,
+                                                           InstallStage.Result install,
+                                                           DeployStage.Sandbox sandbox) {
+        // 类加载器名沿用沙盒规划的结果，保证日志和规则文件里能对上
+        Map<String, String> names = new HashMap<>();
+        if (sandbox != null) {
+            for (SandboxPlanner.SandboxPlan plan : sandbox.plans) {
+                names.put(plan.getLoader().name(), plan.getClassLoaderName());
+            }
         }
-        return launchWithSandbox(context, javaPath, memoryArgs, scriptPath);
+
+        List<SandboxPlanWriter.Room> rooms = new ArrayList<>();
+        for (LoaderKind kind : LoaderKind.values()) {
+            InstallStage.Installed installed =
+                    install == null ? null : install.rooms.get(kind);
+            List<Path> libs = installed == null ? List.of() : installed.libraries;
+            List<Path> mods = listJars(context.paths.deployedModsDir.resolve(kind.getKey()));
+
+            String name = names.get(kind.name());
+            if (name == null) {
+                name = defaultClassLoaderName(kind);
+            }
+            rooms.add(new SandboxPlanWriter.Room(kind.getKey(), name, libs, mods));
+        }
+
+        // 识别不出归属的模组住 newfog 房间，没有加载器私有库
+        rooms.add(new SandboxPlanWriter.Room(
+                "newfog",
+                "NewFogSandboxClassLoader-NewFog-1",
+                List.of(),
+                listJars(context.paths.deployedModsDir.resolve("newfog"))));
+
+        return rooms;
+    }
+
+    /**
+     * 默认的类加载器名，与 SandboxPlanner 的命名保持一致
+     *
+     * @param kind 加载器类型
+     * @return 形如 NewFogSandboxClassLoader-Forge-1
+     */
+    private static String defaultClassLoaderName(LoaderKind kind) {
+        switch (kind) {
+            case FORGE:
+                return "NewFogSandboxClassLoader-Forge-1";
+            case NEOFORGE:
+                return "NewFogSandboxClassLoader-NeoForge-1";
+            case FABRIC:
+                return "NewFogSandboxClassLoader-Fabric-1";
+            default:
+                return "NewFogSandboxClassLoader-NewFog-1";
+        }
+    }
+
+    /**
+     * 列出目录里的模组 jar
+     *
+     * @param dir 目录
+     * @return jar 路径列表；目录不存在返回空列表
+     */
+    private static List<Path> listJars(Path dir) {
+        if (dir == null || !Files.isDirectory(dir)) {
+            return List.of();
+        }
+        try (Stream<Path> stream = Files.list(dir)) {
+            return stream
+                    .filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString()
+                            .toLowerCase(Locale.ROOT).endsWith(".jar"))
+                    .sorted()
+                    .map(p -> p.toAbsolutePath().normalize())
+                    .collect(Collectors.toList());
+        } catch (IOException e) {
+            return List.of();
+        }
     }
 
     /**
      * 三大加载器启动路径
+     *
+     * 【休眠】共存模式下不再有调用入口：官方主类（modlauncher / Knot）与
+     * NewFog 的"共享父 + 三兄弟房间"结构互相冲突，启动一律走沙盒路径。
+     * 保留本方法只作为版本 json 合并与依赖检查的参考实现，
+     * 等第二阶段的 Mixin 转换管线确定后再决定删除或改造。
      *
      * @param context     上下文
      * @param javaPath    游戏 Java
@@ -142,7 +240,16 @@ public final class LaunchStage {
 
         VersionJsonMerger.Result merged;
         try {
-            merged = VersionJsonMerger.merge(vanillaJson, install.versionJson);
+            // 休眠代码：共存模式下没有调用入口，这里取任意一家的产物即可
+            Path loaderJson = null;
+            for (InstallStage.Installed installed : install.rooms.values()) {
+                loaderJson = installed.versionJson;
+                break;
+            }
+            if (loaderJson == null) {
+                throw new LaunchException("没有可用的加载器安装产物");
+            }
+            merged = VersionJsonMerger.merge(vanillaJson, loaderJson);
         } catch (IOException e) {
             throw new LaunchException("合并版本 json 失败: " + e.getMessage());
         }
@@ -240,18 +347,31 @@ public final class LaunchStage {
      * @param javaPath   游戏 Java
      * @param memoryArgs 内存参数
      * @param scriptPath 启动脚本路径
+     * @param install    安装结果，可为空
+     * @param sandbox    沙盒规划结果，可为空
      * @return 启动结果
      * @throws LaunchException 拉起失败
      */
     private static Result launchWithSandbox(LoaderContext context,
                                             Path javaPath,
                                             List<String> memoryArgs,
-                                            Path scriptPath) throws LaunchException {
+                                            Path scriptPath,
+                                            InstallStage.Result install,
+                                            DeployStage.Sandbox sandbox) throws LaunchException {
         boolean fullscreen = context.arguments.gameArgs.contains("--fullscreen");
         String playerName = context.arguments.playerName;
 
-        // 传部署区根目录：GameBootstrap 按 forge/neoforge/fabric/newfog 子目录分沙盒
+        // 传部署区根目录：GameBootstrap 读计划文件后按房间装类路径，
+        // 计划文件缺失时才退回按 forge/neoforge/fabric/newfog 子目录自己扫
         Path sandboxDir = context.paths.deployedModsDir;
+
+        List<SandboxPlanWriter.Room> rooms = buildRooms(context, install, sandbox);
+        Path planFile = SandboxPlanWriter.write(
+                context.paths.cacheDir,
+                GAME_VERSION,
+                List.of(),          // 第一阶段共享层类路径为空，原版走系统类路径
+                rooms,
+                context.logger);
 
         try {
             int exitCode = GameProcessLauncher.launch(
@@ -268,6 +388,7 @@ public final class LaunchStage {
                     fullscreen,
                     null,
                     sandboxDir,
+                    planFile,
                     context.logger);
             return new Result(scriptPath.toString(), exitCode);
         } catch (RuntimeException e) {
