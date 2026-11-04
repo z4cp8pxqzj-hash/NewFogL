@@ -5,7 +5,7 @@ New Fog 三加载器共存与转换审批设计
 文档编号：11
 文档版本：1.0.0
 编写日期：2026-10-28
-状态：设计稿，代码尚未落地
+状态：设计稿，第一阶段骨架已落地，审批与交互未实现
 适用范围：newfog-loader（Java 21）、游戏引导层（Java 17）、启动器接口
 关联文档：01 架构文档、02 开发接口文档、03 mod 加载器开发文档、
           04 启动器开发文档、07 错误处理规范、09 模块依赖图
@@ -28,8 +28,9 @@ New Fog 三加载器共存与转换审批设计
 
 本文描述的是目标设计，不是现状说明。
 
-当前代码只完成了沙盒骨架：按目录建立类加载器、读取模组清单、反射调用
-入口。共享父加载器、转换审批、跨加载器交互都还没有实现。
+当前代码已经完成共享父与兄弟环境骨架：按部署目录建立环境类加载器、
+读取模组清单、按环境切换上下文，并反射调用 Fabric 的 main 与 client
+入口。转换审批、Mixin 转换、跨加载器交互还没有实现。
 
 本文要定下来的六件事：
 
@@ -382,7 +383,7 @@ NewFogSharedClassLoader
 	· 重写 loadClass 和 findClass：
 		· 已加载的类直接返回。
 		· 共享类由本加载器定义。
-		· 非共享类交给父加载器或环境加载器，本加载器不越权定义。
+		· 非共享类交给父加载器，本加载器不越权定义。
 	· 定义共享类之前，走 3.10 节的流程。
 	· 记录每个共享类的基线哈希、每一步的哈希、最终哈希。
 	· 对外提供查询接口，供运行期日志和调试使用。
@@ -394,9 +395,13 @@ NewFogEnvironmentClassLoader
 	· 子优先范围：该加载器自己的包、模组包、私有库。
 	· 父优先范围：共享白名单。
 	· 禁止定义 net.minecraft.* 和共享白名单里的类。
-	· 提供 setContextClassLoader 的辅助方法，模组初始化前切到本环境。
-	· 现有的 NewFogSandboxClassLoader 改造为本类；日志里的
-	  NewFogSandboxClassLoader-Forge-1 等名字保留，方便对照。
+	· 第一阶段降级：共享父还没有类路径，仅 net.fabricmc.api.* 与
+	  net.fabricmc.fabric.api.* 允许在父缺失时回退到环境定义；接入共享层
+	  后收紧为完全禁止。
+	· 提供切换与恢复上下文类加载器的辅助方法，模组初始化前切到本环境。
+	· 新建 NewFogEnvironmentClassLoader；旧的 NewFogSandboxClassLoader
+	  确认无引用后已删除。日志里的 NewFogSandboxClassLoader-Forge-1
+	  等名字保留，方便对照。
 
 环境加载器的兄弟关系：
 
@@ -949,7 +954,8 @@ NeoForge：
 	------------------------------	----------------------------------------
 	GameBootstrap			读审批单、建共享父加载器、建三个兄弟环境、
 					按环境设置上下文类加载器、按环境初始化模组
-	NewFogSandboxClassLoader		改造为环境加载器，禁止定义共享类
+	NewFogSandboxClassLoader		改造为 NewFogEnvironmentClassLoader（新建类），
+					禁止定义共享类；旧类已删除
 	SandboxPlanner			补齐共享库和私有库，输出兄弟环境列表
 	SharedLibraryResolver		结果写入计划，不再只打日志
 	DeployStage			部署完成后调用审批引擎，保存审批单
@@ -1166,15 +1172,20 @@ ModApproval：
 4.6  与现有代码的对接点
 --------------------------------------------------------------------------------
 
-以下行号是当前代码的位置，落地时会变，只用于定位。
+以下行号是设计时的代码位置，落地时会变，只用于定位。
 
-	文件					现状						改法
+下表“改造前”列记录设计时的代码状态，保留用于说明改造起点；截至
+2026-10-29，GameBootstrap、环境加载器与 ModDiscovery 对应项已落地，
+审批单、转换扫描和运行期回退仍未开始。
+
+	文件					改造前						改法
 	----------------------------------------	----------------------------------------	----------------------------------------
-	bootstrap/GameBootstrap.java			105 行按目录收集沙盒；128 行父是系统类加载器；	读审批单；建共享父加载器；建三个兄弟环境；
+	bootstrap/GameBootstrap.java			105 行按目录收集沙盒；128 行父是系统类加载器；	读审批单；建共享父加载器；建多个兄弟环境；
 							131 到 145 行链式创建；144 行初始化模组；	按环境设置上下文类加载器；按环境初始化；
 							148 行才设置上下文；151 到 154 行直接调主类	通过共享父加载器解析主类
-	sandbox/NewFogSandboxClassLoader.java		43 到 56 行硬编码父优先前缀；80 到 109 行	改造为环境加载器；父优先列表改成配置；
-							只做父子委派，没有转换				禁止定义共享类
+	sandbox/NewFogSandboxClassLoader.java		43 到 56 行硬编码父优先前缀；80 到 109 行	已由 NewFogSharedClassLoader 与
+							只做父子委派，没有转换				NewFogEnvironmentClassLoader 取代；
+															旧类已删除；父优先列表仍需配置化
 	sandbox/SandboxPlanner.java			80 到 109 行只按加载器分组，共享库和私有库	补齐共享库和私有库；输出兄弟环境列表；
 							为空						按审批单排序
 	sandbox/SharedLibraryResolver.java		结果只在 DeployStage 打日志			结果写入计划和审批单
@@ -1291,6 +1302,18 @@ ModApproval：
 	7. RuntimeApprovalGate 和 RuntimeApprovalLog。
 	8. GameBootstrap 改成读审批单、建兄弟环境、按环境初始化。
 	9. ModDiscovery 同时执行 main 和 client；按环境切换上下文。
+
+当前进度（2026-10-29）：
+
+	· 交付 1 已完成：NewFogSharedClassLoader、
+	  NewFogEnvironmentClassLoader 已落地，GameBootstrap 已改为
+	  一个共享父加多个兄弟环境。
+	· 交付 9 部分完成：GameBootstrap 已按环境切换上下文，
+	  ModDiscovery 已同时执行 Fabric main/client 入口；Forge/NeoForge
+	  的注解入口仍待补。
+	· 交付 2 到 7 未开始；交付 8 只完成建兄弟环境，
+	  读审批单和按审批结果初始化尚未接入。
+	· 验收项尚未执行：审批单、Mixin 预检、运行期回退都还未接入。
 
 验收：
 

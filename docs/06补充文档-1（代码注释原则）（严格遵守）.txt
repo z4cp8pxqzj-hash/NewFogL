@@ -521,7 +521,8 @@ NewFogL 代码注释原则
 	JvmArgsBuilder				mod加载器开发文档 12.1/12.2/12.3
 	LaunchPlanWriter			mod加载器开发文档 12.1/12.2/12.3
 	GameOptionsInitializer		mod加载器开发文档 12.1/12.2/12.3
-	NewFogSandboxClassLoader	mod加载器开发文档 10.1
+	NewFogSharedClassLoader		mod加载器开发文档 10.2
+	NewFogEnvironmentClassLoader	mod加载器开发文档 10.2
 
 	Junction.h / .cpp			启动器开发文档 6.3
 	FileLock.h / .cpp			启动器开发文档 6.4

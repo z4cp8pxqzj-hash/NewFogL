@@ -552,17 +552,16 @@ NewFogL 入门指南
 		              CycleGroupResolver / LoaderPrioritySorter
 		deploy(5)     FingerprintGenerator / CacheValidator / FileLinker /
 		              ModDeployer / DeployManifestWriter
-		sandbox(3)    SandboxPlanner / SharedLibraryResolver /
-		              NewFogSandboxClassLoader
+		sandbox(4)    SandboxPlanner / NewFogSharedClassLoader /
+		              NewFogEnvironmentClassLoader / SharedLibraryResolver
 		launcher(19)  LaunchArguments / LoaderPaths / LoaderContext / LoaderPipeline /
 		              StateReporter / ScanStage / PreflightStage / ResolveStage /
 		              DeployStage / InstallStage / LaunchStage / LaunchCommandBuilder /
 		              VersionJsonMerger / NativeExtractor / LaunchPlanWriter /
 		              ScriptGenerator / JvmArgsBuilder / GameOptionsInitializer /
 		              GameProcessLauncher
-		forge(1)      ForgeInstaller
-		installer(6)  LoaderKind / InstallerCatalog / InstallResult /
-		              LoaderInstallService / SilentLoaderInstaller / InstallerCli
+		installer(5)  LoaderKind / InstallerCatalog / InstallResult /
+		              SilentLoaderInstaller / InstallerCli
 		util(1)       Json（版本 json 只读解析）
 		skin(0)       空目录，预留
 

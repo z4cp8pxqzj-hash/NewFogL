@@ -88,7 +88,9 @@ newfog-loader/
 	│	│		├── Main.java
 	│	│		│
 	│	│		├── bootstrap/                  # 游戏进程内引导
-	│	│		│	└── GameBootstrap.java
+	│	│		│	├── GameBootstrap.java
+	│	│		│	├── ModDiscovery.java
+	│	│		│	└── ShimMods.java
 	│	│		│
 	│	│		├── model/                       # 数据模型
 	│	│		│	├── ModDescriptor.java
@@ -136,9 +138,10 @@ newfog-loader/
 	│	│		│	├── CacheValidator.java
 	│	│		│	└── DeployManifestWriter.java
 	│	│		│
-	│	│		├── sandbox/                     # 沙盒规划
+	│	│		├── sandbox/                     # 环境规划与类加载
 	│	│		│	├── SandboxPlanner.java
-	│	│		│	├── NewFogSandboxClassLoader.java
+	│	│		│	├── NewFogSharedClassLoader.java
+	│	│		│	├── NewFogEnvironmentClassLoader.java
 	│	│		│	└── SharedLibraryResolver.java
 	│	│		│
 	│	│		├── launcher/                    # 启动阶段与游戏进程
@@ -158,14 +161,11 @@ newfog-loader/
 	│	│		│	├── GameOptionsInitializer.java
 	│	│		│	└── GameProcessLauncher.java
 	│	│		│
-	│	│		├── forge/                       # Forge 安装器（旧版单文件）
-	│	│		│	└── ForgeInstaller.java
-	│	│		│
 	│	│		├── installer/                   # 三大加载器官方安装器
 	│	│		│	├── LoaderKind.java
 	│	│		│	├── InstallerCatalog.java
 	│	│		│	├── InstallResult.java
-	│	│		│	├── LoaderInstallService.java
+	│	│		│	├── SilentLoaderInstaller.java   # 临时目录静默安装与合并
 	│	│		│	└── InstallerCli.java
 	│	│		│
 	│	│		├── skin/                        # 皮肤相关（空目录，预留）
@@ -1196,17 +1196,21 @@ Result 结构：
 	  不常驻、不参与游戏运行
 	· 运行期三个加载器的代码全部注入同一个 jre-17 游戏 JVM，
 	  "房间"的边界是 ClassLoader，不是进程
-	· 下面的沙盒类加载器是同一个 JVM 内的三个子加载器，它们共用同一份
-	  原版类（由父加载器持有），各自看不到别的沙盒的私有库
+	· 下面的环境类加载器是同一个 JVM 内的多个子加载器，它们共用同一份
+	  原版类（由共享父加载器持有），各自看不到别的环境的私有库
 	· 原版类的转换由共享父加载器统一执行。启动前的预检负责全量审批，
 	  运行期在共享类首次定义前还有一道增量审批；两道关卡的完整设计见
 	  11 号文档《三加载器共存与转换审批设计》
 
-现状说明：
+现状说明（2026-10-29）：
 
-	本节为已确定的设计方向，代码尚未落地（三加载器共存与核心引导层
-	当前版本未实现）。运行期现在走的仍是各加载器自己的类加载器：
-	Fabric 由 Knot 接管，Forge / NeoForge 由各自 coremod 接管。
+	共享父加载器与兄弟环境骨架已经落地：有模组时 GameBootstrap 只建一个
+	NewFogSharedClassLoader，Forge、NeoForge、Fabric、NewFog 按部署目录
+	各建一个 NewFogEnvironmentClassLoader，父加载器相同，彼此不可见。
+	线程上下文类加载器按环境切换，原版主类统一通过共享父解析。
+	共享层类路径目前为空，共享类仍由系统类加载器提供；转换审批、Mixin
+	转换、coremod 和跨加载器交互尚未接入。
+	旧版平铺部署、无模组和单加载器路径继续走原有降级分支。
 
 
 --------------------------------------------------------------------------------
@@ -1243,10 +1247,10 @@ SandboxPlan 结构：
 
 
 --------------------------------------------------------------------------------
-10.2  NewFogSandboxClassLoader（沙盒类加载器）
+10.2  NewFogSharedClassLoader 与 NewFogEnvironmentClassLoader（共享父与环境加载器）
 --------------------------------------------------------------------------------
 
-类加载层级：
+类加载层级（箭头是 parent 方向）：
 
 	Bootstrap ClassLoader
 		↑
@@ -1254,28 +1258,37 @@ SandboxPlan 结构：
 		↑
 	App ClassLoader
 		↑
-	Minecraft 原版类加载器
+	NewFogSharedClassLoader（唯一共享父）
 		↑
-	Loader 核心类加载器
-		↑
-	【沙盒隔离墙】
-		↑
-	前置库类加载器
-		↑
-	模组类加载器
+		├── NewFogEnvironmentClassLoader-Forge
+		├── NewFogEnvironmentClassLoader-NeoForge
+		├── NewFogEnvironmentClassLoader-Fabric
+		└── NewFogEnvironmentClassLoader-NewFog（旧版平铺部署）
 
-命名规则：
+	Forge、NeoForge、Fabric 三个环境是兄弟关系，彼此不可见；
+	设计目标：原版类、Mixin 运行时、NewFog 类和共享接口由共享父唯一定义。
+	第一阶段共享父的类路径为空，共享类暂由系统类加载器提供。
+
+命名规则（日志名保留旧前缀，方便与既有日志对照）：
 
 	NewFogSandboxClassLoader-Forge-1
 	NewFogSandboxClassLoader-NeoForge-1
 	NewFogSandboxClassLoader-Fabric-1
+	NewFogSandboxClassLoader-NewFog-1
 
 加载策略：
 
-	· 优先从本沙盒加载
-	· 找不到时委托给父加载器
-	· 核心类（net.minecraft.*）由父加载器加载
-	· 模组私有类由沙盒加载
+	· JDK 类与共享白名单父优先，由共享父或系统类加载器提供
+	· 环境私有类子优先，先在本环境的模组与私有库中查找
+	· 共享类缺失时直接报错，不允许环境从模组 jar 里补一份
+	· 第一阶段例外：仅允许 net.fabricmc.api.* 和
+	  net.fabricmc.fabric.api.* 在共享父缺失时回退到环境定义
+	· 模组初始化前把线程上下文类加载器切到本环境，结束后恢复
+
+旧类说明：
+
+	NewFogSandboxClassLoader（链式沙盒时期的实现）确认无引用后
+	已删除，sandbox 包现为规划、共享父、环境、共享库 4 个类。
 
 
 --------------------------------------------------------------------------------
@@ -1288,11 +1301,11 @@ SandboxPlan 结构：
 
 处理方式：
 
-	放在父加载器，让所有沙盒子加载器都能访问同一份
+	放在父加载器，让所有环境加载器都能访问同一份
 
 版本敏感库：
 
-	不同沙盒需要不同版本的库，各自在沙盒内加载
+	不同环境需要不同版本的库，各自在环境内加载
 
 判断标准：
 
@@ -1346,6 +1359,8 @@ SandboxPlan 结构：
 	说明：
 		· SHA-1 用于执行前校验本地安装器，防止文件残缺或被替换
 		· NeoForge 官方 Maven 在部分网络下返回 502，可改用 BMCLAPI 镜像
+		· BMCLAPI 协议要求使用方在下载界面或其他可视部分标明来源，
+		  所以库预下载结束时会写一条带来源的日志（bmclapi2.bangbang93.com）
 
 11.3  执行方式
 
@@ -1766,7 +1781,8 @@ SandboxPlan 结构：
 
 	7. 沙盒规划
 		· SandboxPlanner
-		· NewFogSandboxClassLoader
+		· NewFogSharedClassLoader
+		· NewFogEnvironmentClassLoader
 		· SharedLibraryResolver
 
 	8. 启动脚本生成

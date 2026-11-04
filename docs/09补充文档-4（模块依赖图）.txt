@@ -39,7 +39,7 @@ NewFogL 补充文档 4 —— 模块依赖图
 		第4层：preflight（预检，依赖 model + log + scanner + version）
 		第5层：resolver（解析，依赖 model + log + preflight）
 		第6层：deploy（部署，依赖 model + log + resolver）
-		第7层：sandbox（沙盒，依赖 model + log + resolver）
+		第7层：sandbox（环境规划与类加载，依赖 model）
 		第8层：installer（三大加载器安装，依赖 log）
 		第9层：launcher（启动，依赖 model + log + util + 以上全部）
 		第10层：Main（入口，依赖所有层）
@@ -167,13 +167,19 @@ NewFogL 补充文档 4 —— 模块依赖图
 2.7  sandbox 包（第7层）
 --------------------------------------------------------------------------------
 
-	依赖：model、log、resolver
+	依赖：model
 
-	被依赖：Main
+	被依赖：launcher（DeployStage、LaunchPlanWriter）、
+		bootstrap（游戏进程内引导）
+
+	职责：
+		· 加载器 JVM：按加载器分组生成沙盒计划、识别共享库
+		· 游戏 JVM：建立共享父加载器与平级环境加载器
 
 	类清单：
 		· SandboxPlanner
-		· NewFogSandboxClassLoader
+		· NewFogSharedClassLoader
+		· NewFogEnvironmentClassLoader
 		· SharedLibraryResolver
 
 
@@ -191,7 +197,6 @@ NewFogL 补充文档 4 —— 模块依赖图
 		· LoaderKind
 		· InstallerCatalog
 		· InstallResult
-		· LoaderInstallService
 		· SilentLoaderInstaller
 		· InstallerCli
 

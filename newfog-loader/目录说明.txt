@@ -4,8 +4,10 @@ newfog-loader\
 │   │   ├── java\com\newfogl\loader\
 │   │   │   ├── Main.java            ← 程序入口
 │   │   │   │
-│   │   │   ├── bootstrap\           游戏进程内引导（1 个类）
-│   │   │   │   └── GameBootstrap.java   建立模组沙盒后进入原版主类
+│   │   │   ├── bootstrap\           游戏进程内引导（3 个类）
+│   │   │   │   ├── GameBootstrap.java   建共享父与环境后进入原版主类
+│   │   │   │   ├── ModDiscovery.java    扫描模组并调用 main/client 入口
+│   │   │   │   └── ShimMods.java        FabricLoader 模组清单替身
 │   │   │   │
 │   │   │   ├── model\               数据模型（6 个类）
 │   │   │   │   ├── LoaderTag.java
@@ -52,9 +54,10 @@ newfog-loader\
 │   │   │   │   ├── FileLinker.java
 │   │   │   │   └── DeployManifestWriter.java
 │   │   │   │
-│   │   │   ├── sandbox\             沙盒（3 个类）
+│   │   │   ├── sandbox\             环境规划与类加载（4 个类）
 │   │   │   │   ├── SandboxPlanner.java
-│   │   │   │   ├── NewFogSandboxClassLoader.java
+│   │   │   │   ├── NewFogSharedClassLoader.java
+│   │   │   │   ├── NewFogEnvironmentClassLoader.java
 │   │   │   │   └── SharedLibraryResolver.java
 │   │   │   │
 │   │   │   ├── launcher\            启动阶段与游戏进程（19 个类）
@@ -78,14 +81,10 @@ newfog-loader\
 │   │   │   │   ├── GameOptionsInitializer.java  初始化 options.txt
 │   │   │   │   └── GameProcessLauncher.java  拉起游戏进程
 │   │   │   │
-│   │   │   ├── forge\               Forge 安装器（旧版单文件，1 个类）
-│   │   │   │   └── ForgeInstaller.java
-│   │   │   │
-│   │   │   ├── installer\           三大加载器安装（6 个类）
+│   │   │   ├── installer\           三大加载器安装（5 个类）
 │   │   │   │   ├── LoaderKind.java
 │   │   │   │   ├── InstallerCatalog.java
 │   │   │   │   ├── InstallResult.java
-│   │   │   │   ├── LoaderInstallService.java
 │   │   │   │   ├── SilentLoaderInstaller.java  临时目录静默安装与合并
 │   │   │   │   └── InstallerCli.java
 │   │   │   │
