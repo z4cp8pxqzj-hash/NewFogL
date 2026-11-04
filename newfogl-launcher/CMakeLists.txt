@@ -49,6 +49,12 @@ set(SOURCES
     src/net/FileDownloader.h
     src/net/FileDownloader.cpp
 
+    src/mod/AddonTypes.h
+    src/mod/ModrinthClient.h
+    src/mod/ModrinthClient.cpp
+    src/mod/AddonService.h
+    src/mod/AddonService.cpp
+
     src/resource/GameDownloader.h
     src/resource/GameDownloader.cpp
     src/fs/FileUtil.h
@@ -96,6 +102,8 @@ set(SOURCES
     src/instance/InstanceManager.cpp
     src/instance/JunctionSync.h
     src/instance/JunctionSync.cpp
+    src/instance/InstallerFetcher.h
+    src/instance/InstallerFetcher.cpp
 
     src/pack/PackManifest.h
     src/pack/ManifestValidator.h
@@ -136,6 +144,8 @@ set(SOURCES
     src/ui/MultiVersionDialog.cpp
     src/ui/ModManagePage.h
     src/ui/ModManagePage.cpp
+    src/ui/ModBrowserDialog.h
+    src/ui/ModBrowserDialog.cpp
     src/ui/ExportPage.h
     src/ui/ExportPage.cpp
     src/ui/SettingsPage.h
@@ -202,6 +212,20 @@ if(NF_BUNDLED_MODS)
     message(STATUS "内置依赖模组: ${NF_BUNDLED_MODS}")
 else()
     message(STATUS "未找到内置依赖模组，跳过")
+endif()
+
+# 内置安装器：三家加载器的官方安装器随 exe 发布，首次安装时由
+# instance/InstallerFetcher 释放到 NewFogL\installers；缺失时才走在线下载
+set(NF_INSTALLER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources/installers")
+file(GLOB NF_BUNDLED_INSTALLERS CONFIGURE_DEPENDS "${NF_INSTALLER_DIR}/*.jar")
+if(NF_BUNDLED_INSTALLERS)
+    qt_add_resources(NewFogL "nfinstallers"
+        PREFIX "/installers"
+        BASE "${NF_INSTALLER_DIR}"
+        FILES ${NF_BUNDLED_INSTALLERS})
+    message(STATUS "内置安装器: ${NF_BUNDLED_INSTALLERS}")
+else()
+    message(STATUS "未找到内置安装器，跳过（运行时改为在线下载）")
 endif()
 
 target_include_directories(NewFogL PRIVATE

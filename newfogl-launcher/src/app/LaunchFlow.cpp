@@ -13,6 +13,7 @@
 #include "core/Config.h"
 #include "fs/FileUtil.h"
 #include "instance/InstanceManager.h"
+#include "instance/InstallerFetcher.h"
 #include "instance/JunctionSync.h"
 #include "process/ProcessLauncher.h"
 #include "ipc/StateParser.h"
@@ -475,13 +476,35 @@ namespace NewFogL {
         std::string configPath  = PathResolver::getInstanceConfigPath(instanceName);
         std::string logFilePath = PathResolver::getInstanceLogDir(instanceName) + "\\runtime.log";
 
-        // Fabric 的依赖模组（Fabric API 等）不在官方安装器里，
-        // 必须在统计数量之前补齐，否则 mod 会因为缺前置直接崩在启动阶段
-        if (cfg.loader == "fabric") {
+        // 共存模式下实例不声明加载器：三家 mod 由扫描器按 jar 自己判断归属，
+        // 部署进 mods-deployed/{forge,neoforge,fabric,newfog} 四个子目录，
+        // 游戏进程里由 GameBootstrap 按子目录划房间。
+        // 启动走沙盒路径，官方加载器不参与，所以这里没有“装哪一家”的分支
+        {
             std::string modsError;
-            if (!RuntimeDeployer::ensureBundledMods(cfg.loader, modsDir, modsError)) {
+            // Fabric 房间需要 Fabric API 这类前置，它不在任何官方安装器里，
+            // 必须在统计 mod 数量之前补齐
+            if (!RuntimeDeployer::ensureBundledMods("fabric", modsDir, modsError)) {
                 report("[错误] 释放依赖模组失败: " + modsError);
                 return 1;
+            }
+        }
+
+        // 三家加载器的官方安装器：内嵌优先，缺了才联网补。
+        // 真正的安装由加载器侧的 InstallStage 执行，而且只装"房间里有模组"的那几家，
+        // 所以这里只要把安装器文件摆好。取不到不中断启动：
+        // 加载器侧会再报一次并把那个房间降级掉，其它房间照常起来
+        {
+            const std::string installerDir =
+                InstallerFetcher::installerDir(PathResolver::getMcDir());
+            static const char* const kLoaders[] = { "forge", "neoforge", "fabric" };
+
+            for (const char* loader : kLoaders) {
+                std::string fetchError;
+                if (!InstallerFetcher::ensure(loader, installerDir, fetchError)) {
+                    report(std::string("[警告] ") + loader + " 安装器未就位: "
+                           + fetchError);
+                }
             }
         }
 
