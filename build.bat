@@ -27,6 +27,8 @@ echo.
 REM 输出目录
 set "SRC_DIR=newfog-loader\src\main\java"
 set "OUT_DIR=newfog-loader\build\classes"
+set "LIB_DIR=newfog-loader\lib"
+set "RES_DIR=newfog-loader\src\main\resources"
 
 REM 全量编译：先清空输出目录，避免已删除源文件留下旧 class
 if exist "%OUT_DIR%" (
@@ -58,7 +60,7 @@ if not exist "%TEMP%\newfogl-sources.txt" (
 
 REM 加载器 jar 会同时进入游戏进程（JRE 17）的 classpath，
 REM 所以必须用 --release 17 编译，否则 GameBootstrap 在 JRE 17 下会报 UnsupportedClassVersionError
-"%JAVA_HOME%\bin\javac.exe" --release 17 -encoding UTF-8 -d "%OUT_DIR%" @"%TEMP%\newfogl-sources.txt"
+"%JAVA_HOME%\bin\javac.exe" --release 17 -encoding UTF-8 -proc:none -cp "%LIB_DIR%\*" -d "%OUT_DIR%" @"%TEMP%\newfogl-sources.txt"
 
 if errorlevel 1 (
     echo.
@@ -74,5 +76,20 @@ echo ========================================
 echo.
 echo 输出目录: %OUT_DIR%
 echo.
+
+REM 编译期依赖（sponge-mixin、ASM）解包进输出目录：
+REM 加载器 jar 同时是游戏进程的 classpath，游戏进程没有 lib 目录，
+REM 不解包的话 Mixin 引擎在真实启动时会 NoClassDefFoundError
+if exist "%LIB_DIR%" (
+    echo [信息] 解包编译期依赖...
+    pushd "%OUT_DIR%"
+    for %%J in ("%~dp0%LIB_DIR%\*.jar") do "%JAVA_HOME%\bin\jar.exe" xf "%%~fJ"
+    popd
+)
+
+if exist "%RES_DIR%" (
+    echo [信息] 复制资源到输出目录...
+    xcopy "%RES_DIR%\*" "%OUT_DIR%\" /E /I /Y >nul
+)
 
 if not "%~1"=="nopause" pause
