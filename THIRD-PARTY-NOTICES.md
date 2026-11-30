@@ -110,7 +110,24 @@ qtbase 自身打包了若干第三方库，包括但不限于 zlib、libpng、li
 
 ---
 
-## 六、维护约定
+## 六、随仓库分发的编译期依赖（JAR）
+
+以下依赖位于 `newfog-loader/lib/`，用于加载器模块的编译与离线自检；
+运行期由各加载器安装产物提供同族版本，不随本项目重新分发。
+
+- 组件：SpongePowered Mixin 0.17.5（内含 Mixin 0.8.7）
+- 版权：SpongePowered 及其贡献者
+- 许可：MIT
+- 源码 / 许可全文获取位置：https://github.com/SpongePowered/Mixin
+
+- 组件：ASM 9.5（asm、asm-tree、asm-commons、asm-analysis、asm-util）
+- 版权：OW2 及 ASM 贡献者
+- 许可：BSD 3-Clause
+- 源码 / 许可全文获取位置：https://gitlab.ow2.org/asm/asm
+
+---
+
+## 七、维护约定
 
 新增任何第三方依赖（库、资源、字体、图标等）时，请在本文件中按同样格式补充：
 

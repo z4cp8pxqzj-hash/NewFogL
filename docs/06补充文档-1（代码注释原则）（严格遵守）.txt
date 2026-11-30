@@ -523,6 +523,9 @@ NewFogL 代码注释原则
 	GameOptionsInitializer		mod加载器开发文档 12.1/12.2/12.3
 	NewFogSharedClassLoader		mod加载器开发文档 10.2
 	NewFogEnvironmentClassLoader	mod加载器开发文档 10.2
+	IntermediaryMappings		11 号文档 3.1 节（B1 阶段）
+	MojangSrgMappings			11 号文档 3.1 节（B5 阶段）
+	ModAnnotationScanner		03 号文档 11.2 节（B5 阶段）
 
 	Junction.h / .cpp			启动器开发文档 6.3
 	FileLock.h / .cpp			启动器开发文档 6.4

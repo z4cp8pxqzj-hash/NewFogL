@@ -54,6 +54,11 @@ Desktop.ini
 Qt/
 runtime-build/
 
+# ============ 签名材料 ============
+# 私钥绝不进仓库；公钥证书（.cer）可以进
+*.pfx
+*.p12
+
 # ============ 内置运行环境 ============
 # 允许提交 jlink 生成的运行环境包，其余 zip 仍然忽略
 !newfogl-launcher/resources/runtime/*.zip

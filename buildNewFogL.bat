@@ -112,6 +112,20 @@ if errorlevel 1 (
     exit /b 1
 )
 
+REM ============ 代码签名 ============
+REM 证书缺失或签名失败只提示，不让整个构建失败：
+REM 干净克隆的机器上本来就没有证书，照样要能编出可用的 exe
+echo.
+echo [步骤3] 代码签名
+set "NEWFOGL_SIGN_NOPAUSE=1"
+call "%~dp0sign.bat" "!PROJECT_DIR!build\Release\NewFogL.exe"
+if errorlevel 1 (
+    echo [警告] 签名未完成，exe 保持未签名状态
+    echo         先执行 sign.bat cert 生成证书，或放入正式证书后重试
+) else (
+    echo [完成] 已签名并通过校验
+)
+
 echo.
 echo ========================================
 echo   编译成功
