@@ -2,7 +2,9 @@ package com.newfogl.loader.launcher;
 
 import com.newfogl.loader.installer.LoaderKind;
 import com.newfogl.loader.log.LogModule;
+import com.newfogl.loader.model.LoaderProfile;
 import com.newfogl.loader.model.ModDescriptor;
+import com.newfogl.loader.model.RoomRequirements;
 import com.newfogl.loader.sandbox.SandboxPlanner;
 
 import java.io.IOException;
@@ -116,23 +118,99 @@ public final class LaunchStage {
 
         StateReporter.state("PLAN_READY", scriptPath.toString());
 
-        // 共存模式下实例没有加载器，三家 mod 同住一个实例：
-        // 无论装好了几家，一律走沙盒路径，三家房间由计划文件决定。
-        // 装了哪几家只影响房间的私有库，不影响走哪条启动路径
+        // 分流统一走能力矩阵：房间要求什么（RoomRequirements 按规范扫描 jar）
+        // 对档案已具备什么（LoaderProfile），有官方兜底的就交出去
+        // SRG 基座优先：产物齐备时不再把宿主让给官方加载器
+        if (SrgBase.enabled()) {
+            SrgBase.Base base = SrgBase.find(
+                    context.paths.cacheDir, context.paths.librariesDir);
+            if (base != null) {
+                context.logger.info(LogModule.Game,
+                        "SRG 基座已就绪（" + base.srgJar.getFileName()
+                                + " + " + base.extraJar.getFileName()
+                                + "），跳过官方宿主，由 NewFog 直接拉起");
+                return launchWithSandbox(context, javaPath, memoryArgs,
+                        scriptPath, install, sandbox);
+            }
+            context.logger.warn(LogModule.Game,
+                    "已请求 SRG 基座但产物不全，退回原有分流");
+        }
+
+        InstallStage.Installed fabric = (install == null)
+                ? null : install.rooms.get(LoaderKind.FABRIC);
+        if (fabric != null) {
+            RoomStatus status = assessRoom(context, LoaderKind.FABRIC);
+            if (!status.runnable && status.hasMods()) {
+                context.logger.warn(LogModule.Game,
+                        "Fabric 房间要求的能力还没接（" + status.needs + "），档案: "
+                                + status.profile.summary());
+                if (status.profile.hasOfficialHost()) {
+                    context.logger.warn(LogModule.Game, "本次交给官方加载器当宿主");
+                    // 宿主接管主类之前，先把其余房间的计划准备好，
+                    // 由代理在 premain 里挂载，不然后面根本没有机会建它们
+                    List<SandboxPlanWriter.Room> rooms =
+                            buildRooms(context, install, sandbox, LoaderKind.FABRIC.getKey());
+                    return launchWithExternalLoader(context, javaPath, memoryArgs,
+                            fabric, scriptPath, rooms);
+                }
+            }
+        }
         return launchWithSandbox(context, javaPath, memoryArgs, scriptPath, install, sandbox);
     }
 
+    /**
+     * 一个房间的评估结果
+     */
+    private static final class RoomStatus {
+        final LoaderKind kind;
+        final LoaderProfile profile;
+        final RoomRequirements needs;
+        final List<Path> mods;
+        final boolean runnable;
+
+        RoomStatus(LoaderKind kind, LoaderProfile profile, RoomRequirements needs,
+                   List<Path> mods, boolean runnable) {
+            this.kind = kind;
+            this.profile = profile;
+            this.needs = needs;
+            this.mods = mods;
+            this.runnable = runnable;
+        }
+
+        boolean hasMods() {
+            return !mods.isEmpty();
+        }
+    }
+
+    /**
+     * 评估一个房间：有什么模组、要求什么能力、我们能不能在沙盒里跑
+     *
+     * @param context 上下文
+     * @param kind    加载器类型
+     * @return 评估结果
+     */
+    private static RoomStatus assessRoom(LoaderContext context, LoaderKind kind) {
+        Path roomDir = SrgBase.roomDir(context.paths.cacheDir,
+                context.paths.deployedModsDir, kind.getKey());
+        List<Path> mods = listJars(roomDir);
+        LoaderProfile profile = LoaderProfile.ofRoom(kind.getKey());
+        RoomRequirements needs = RoomRequirements.scan(roomDir);
+        boolean runnable = mods.isEmpty() || profile.canRunInSandbox(needs);
+        return new RoomStatus(kind, profile, needs, mods, runnable);
+    }
     /**
      * 组装三个房间（加 newfog 兜底房间）的类路径
      *
      * @param context 上下文
      * @param install 安装结果，可为空
      * @param sandbox 沙盒规划结果，可为空
+     * @param hostOwnedLoader 由宿主自己负责的房间键；沙盒路径传 null
      * @return 房间列表，空房间由写入器过滤
      */
     private static List<SandboxPlanWriter.Room> buildRooms(LoaderContext context,
                                                            InstallStage.Result install,
-                                                           DeployStage.Sandbox sandbox) {
+                                                           DeployStage.Sandbox sandbox,
+                                                           String hostOwnedLoader) {
         // 类加载器名沿用沙盒规划的结果，保证日志和规则文件里能对上
         Map<String, String> names = new HashMap<>();
         if (sandbox != null) {
@@ -143,16 +221,29 @@ public final class LaunchStage {
 
         List<SandboxPlanWriter.Room> rooms = new ArrayList<>();
         for (LoaderKind kind : LoaderKind.values()) {
+            RoomStatus status = assessRoom(context, kind);
             InstallStage.Installed installed =
                     install == null ? null : install.rooms.get(kind);
             List<Path> libs = installed == null ? List.of() : installed.libraries;
-            List<Path> mods = listJars(context.paths.deployedModsDir.resolve(kind.getKey()));
+
+            // 跑不了的房间不把模组放进计划：放进去只会在缺类里刷屏，
+            // 结论应该是"这个房间暂时不支持"并明说原因
+            List<Path> mods = status.runnable ? status.mods : List.of();
+            if (!status.runnable && status.hasMods()) {
+                context.logger.warn(LogModule.Arbiter,
+                        "跳过 " + kind.getLabel() + " 房间的 " + status.mods.size()
+                                + " 个模组：要求 " + status.needs
+                                + "，档案 " + status.profile.summary());
+            }
 
             String name = names.get(kind.name());
             if (name == null) {
                 name = defaultClassLoaderName(kind);
             }
-            rooms.add(new SandboxPlanWriter.Room(kind.getKey(), name, libs, mods));
+            boolean hostOwned = hostOwnedLoader != null
+                    && hostOwnedLoader.equalsIgnoreCase(kind.getKey());
+            rooms.add(new SandboxPlanWriter.Room(kind.getKey(), name, libs, mods,
+                    status.profile.remap.name().toLowerCase(Locale.ROOT), hostOwned));
         }
 
         // 识别不出归属的模组住 newfog 房间，没有加载器私有库
@@ -160,7 +251,9 @@ public final class LaunchStage {
                 "newfog",
                 "NewFogSandboxClassLoader-NewFog-1",
                 List.of(),
-                listJars(context.paths.deployedModsDir.resolve("newfog"))));
+                listJars(SrgBase.roomDir(context.paths.cacheDir,
+                        context.paths.deployedModsDir, "newfog")),
+                "none"));
 
         return rooms;
     }
@@ -208,26 +301,27 @@ public final class LaunchStage {
     }
 
     /**
-     * 三大加载器启动路径
+     * 官方加载器启动路径（当前用作 Fabric 宿主）
      *
-     * 【休眠】共存模式下不再有调用入口：官方主类（modlauncher / Knot）与
-     * NewFog 的"共享父 + 三兄弟房间"结构互相冲突，启动一律走沙盒路径。
-     * 保留本方法只作为版本 json 合并与依赖检查的参考实现，
-     * 等第二阶段的 Mixin 转换管线确定后再决定删除或改造。
+     * 说明：Fabric 模组引用的是 intermediary 名，只有 Knot 能把它映射回混淆名，
+     * 所以房间里有 Fabric 模组时必须走这条路径。Forge / NeoForge 房间将来
+     * 以兼容层的形式挂到这个宿主上，而不是各自再拉一个官方主类。
      *
      * @param context     上下文
      * @param javaPath    游戏 Java
      * @param memoryArgs  内存参数
-     * @param install     安装结果
+     * @param installed   Fabric 的安装结果
      * @param scriptPath  启动脚本路径
+     * @param rooms       三个房间的计划，用于挂载宿主之外的房间；可为空
      * @return 启动结果
      * @throws LaunchException 拉起失败
      */
     private static Result launchWithExternalLoader(LoaderContext context,
                                                    Path javaPath,
                                                    List<String> memoryArgs,
-                                                   InstallStage.Result install,
-                                                   Path scriptPath) throws LaunchException {
+                                                   InstallStage.Installed installed,
+                                                   Path scriptPath,
+                                                   List<SandboxPlanWriter.Room> rooms) throws LaunchException {
         Path vanillaJson = findVanillaJson(context);
         if (vanillaJson == null) {
             throw new LaunchException("找不到原版 " + GAME_VERSION + " 版本 json");
@@ -240,16 +334,7 @@ public final class LaunchStage {
 
         VersionJsonMerger.Result merged;
         try {
-            // 休眠代码：共存模式下没有调用入口，这里取任意一家的产物即可
-            Path loaderJson = null;
-            for (InstallStage.Installed installed : install.rooms.values()) {
-                loaderJson = installed.versionJson;
-                break;
-            }
-            if (loaderJson == null) {
-                throw new LaunchException("没有可用的加载器安装产物");
-            }
-            merged = VersionJsonMerger.merge(vanillaJson, loaderJson);
+            merged = VersionJsonMerger.merge(vanillaJson, installed.versionJson);
         } catch (IOException e) {
             throw new LaunchException("合并版本 json 失败: " + e.getMessage());
         }
@@ -296,31 +381,47 @@ public final class LaunchStage {
                 merged, env, clientJar);
         command.jvmArgs.addAll(0, memoryArgs);
 
-        // Fabric 只扫 gameDir\mods。正常情况下启动器已把这个目录链接到部署区，
-        // 但直接双击 scripts 下的 bat、或 Junction 创建失败时链接会缺失，
-        // 那样部署出来的 jar 一个都加载不到 —— 这里补一次显式声明
-        if ("fabric".equalsIgnoreCase(readConfig(context, "loader", ""))) {
-            Path deployedDir = context.paths.deployedModsDir.resolve("fabric");
-            Path modsDir = context.paths.gameDir.resolve("mods");
-            boolean linked;
-            if (!Files.exists(modsDir)) {
-                linked = false;
-            } else {
-                try {
-                    linked = !Files.exists(deployedDir)
-                            || Files.isSameFile(modsDir, deployedDir);
-                } catch (IOException e) {
-                    // 判断不了就当作已链接：宁可少加参数，
-                    // 也不能让同一个目录被扫两遍，否则 Fabric 会报重复 mod
-                    linked = true;
-                }
+        // 宿主是 Fabric 时，Forge / NeoForge / NewFog 房间要挂进同一个游戏进程：
+        // 先写计划文件，再生成带 Premain 的代理 jar，由 HostAgent 在主类接管前挂载。
+        // 没有额外房间时不加代理，避免白改一个 jar 上去
+        boolean hasExtraRoom = false;
+        for (SandboxPlanWriter.Room room : rooms) {
+            if (!"fabric".equalsIgnoreCase(room.loader) && !room.mods.isEmpty()) {
+                hasExtraRoom = true;
+                break;
             }
-            if (!linked && Files.isDirectory(deployedDir)) {
-                command.jvmArgs.add("-Dfabric.addMods="
-                        + deployedDir.toAbsolutePath().toString());
+        }
+        if (hasExtraRoom) {
+            Path planFile = SandboxPlanWriter.write(
+                    context.paths.cacheDir,
+                    GAME_VERSION,
+                    context.paths.librariesDir,
+                    List.of(),
+                    rooms,
+                    approvalPlanFile(context),
+                    context.logger);
+            Path agentJar = AgentJarWriter.ensure(context.paths.cacheDir);
+            if (planFile != null && agentJar != null) {
+                command.jvmArgs.add(0, "-javaagent:" + agentJar.toAbsolutePath());
+                command.jvmArgs.add("-Dnewfogl.plan=" + planFile.toAbsolutePath());
                 context.logger.info(LogModule.Game,
-                        "mods 未链接到部署区，改用 -Dfabric.addMods: " + deployedDir);
+                        "宿主模式挂载额外房间: " + planFile.getFileName());
+            } else {
+                context.logger.warn(LogModule.Game,
+                        "宿主模式无法生成代理 jar，跳过 Forge / NeoForge 挂载");
             }
+        }
+
+        // Fabric 只扫 gameDir\mods 这一层，不看子目录。共存模式下部署区按加载器
+        // 分子目录、实例 mods 目录链到的是部署区根，于是子目录里的 jar 一个都
+        // 扫不到 —— 这里显式把 fabric 房间目录声明成额外的模组源
+        Path deployedFabric = context.paths.deployedModsDir.resolve(LoaderKind.FABRIC.getKey());
+        Path modsDir = context.paths.gameDir.resolve("mods");
+        if (Files.isDirectory(deployedFabric) && !isSameDirectory(modsDir, deployedFabric)) {
+            command.jvmArgs.add("-Dfabric.addMods="
+                    + deployedFabric.toAbsolutePath().toString());
+            context.logger.info(LogModule.Game,
+                    "Fabric 模组目录: " + deployedFabric + "（mods 未直接指向它）");
         }
 
         if (context.arguments.disableMultiplayer) {
@@ -365,14 +466,33 @@ public final class LaunchStage {
         // 计划文件缺失时才退回按 forge/neoforge/fabric/newfog 子目录自己扫
         Path sandboxDir = context.paths.deployedModsDir;
 
-        List<SandboxPlanWriter.Room> rooms = buildRooms(context, install, sandbox);
+        // 基座：srg jar 交给共享父定义原版类，extra jar 只带资源上系统类路径
+        //（11 号文档 2.2 节要求原版类由共享父唯一定义）
+        List<Path> sharedBase = List.of();
+        List<Path> cpBase = null;
+        if (SrgBase.enabled()) {
+            SrgBase.Base base = SrgBase.find(
+                    context.paths.cacheDir, context.paths.librariesDir);
+            if (base != null) {
+                sharedBase = base.parentJars();
+                cpBase = base.classpathJars();
+                context.logger.info(LogModule.Game,
+                        "基座: " + base.srgJar.getFileName() + " 由共享父定义原版类，"
+                                + base.extraJar.getFileName() + " 只上资源");
+            }
+        }
+
+        List<SandboxPlanWriter.Room> rooms = buildRooms(context, install, sandbox, null);
         Path planFile = SandboxPlanWriter.write(
                 context.paths.cacheDir,
                 GAME_VERSION,
-                List.of(),          // 第一阶段共享层类路径为空，原版走系统类路径
+                context.paths.librariesDir,
+                sharedBase,
                 rooms,
+                approvalPlanFile(context),
                 context.logger);
 
+        // 基座已在上方解析：原版类交给共享父，这里只传类路径上的资源条目
         try {
             int exitCode = GameProcessLauncher.launch(
                     javaPath,
@@ -389,11 +509,26 @@ public final class LaunchStage {
                     null,
                     sandboxDir,
                     planFile,
+                    cpBase,
                     context.logger);
             return new Result(scriptPath.toString(), exitCode);
         } catch (RuntimeException e) {
             throw new LaunchException("游戏进程启动失败: " + e.getMessage());
         }
+    }
+
+    /**
+     * 审批单路径
+     *
+     * 文档依据：11 号文档 3.4 节（审批单是运行期的输入）
+     *
+     * @param context 上下文
+     * @return 审批单文件；不存在返回 null（运行期不启用审批）
+     */
+    private static Path approvalPlanFile(LoaderContext context) {
+        Path file = context.paths.cacheDir.resolve(
+                com.newfogl.loader.approval.ApprovalPlanWriter.FILE_NAME);
+        return Files.isRegularFile(file) ? file : null;
     }
 
     /**
@@ -451,6 +586,27 @@ public final class LaunchStage {
         Path inVersions = context.paths.mcDir.resolve("versions")
                 .resolve(GAME_VERSION).resolve(GAME_VERSION + ".jar");
         return Files.exists(inVersions) ? inVersions : null;
+    }
+
+    /**
+     * 判断两个目录是不是同一个
+     *
+     * 判断不了时返回 true：宁可少加一个参数，也不能让同一个目录被扫两遍，
+     * 否则 Fabric 会报重复 mod
+     *
+     * @param a 目录一
+     * @param b 目录二
+     * @return 同目录或无法判断时返回 true
+     */
+    private static boolean isSameDirectory(Path a, Path b) {
+        if (!Files.exists(a) || !Files.exists(b)) {
+            return false;
+        }
+        try {
+            return Files.isSameFile(a, b);
+        } catch (IOException e) {
+            return true;
+        }
     }
 
     /**

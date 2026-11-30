@@ -145,6 +145,22 @@ public final class Json {
         return fallback;
     }
 
+    /**
+     * 取布尔字段
+     *
+     * @param object   对象
+     * @param key      字段名
+     * @param fallback 缺省值
+     * @return 字段值；不存在或类型不符时返回缺省值
+     */
+    public static boolean bool(Map<String, Object> object, String key, boolean fallback) {
+        Object value = object.get(key);
+        if (value instanceof Boolean) {
+            return (Boolean) value;
+        }
+        return fallback;
+    }
+
     // ------------------------------------------------------------------
     // 以下为解析内部实现
     // ------------------------------------------------------------------

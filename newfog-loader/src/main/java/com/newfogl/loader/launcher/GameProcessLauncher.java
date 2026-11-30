@@ -99,6 +99,37 @@ public class GameProcessLauncher {
                              Path deployedModsDir,
                              Path sandboxPlanFile,
                              NewFogLogger logger) {
+        return launch(javaPath, mcDir, gameDir, assetsDir, gameVersion, jvmArgs,
+                username, userUuid, extraGameArgs, disableMultiplayer, fullscreen,
+                language, deployedModsDir, sandboxPlanFile, null, logger);
+    }
+
+    /**
+     * 沙盒模式：用指定 jar 替换原版 client jar 上类路径
+     *
+     * 文档依据：11 号文档 2.2 节（原版类唯一）、3.5 节（可选预转换）
+     *
+     * 说明：原版类的定义权在共享父（由计划里的 sharedLibs 指定），
+     * 这里的 jar 只承担系统类路径上的资源，通常是 extra jar。
+     *
+     * @param cpBaseJars 替代原版 client jar 的类路径条目；为空表示沿用原版
+     */
+    public static int launch(Path javaPath,
+                             Path mcDir,
+                             Path gameDir,
+                             Path assetsDir,
+                             String gameVersion,
+                             List<String> jvmArgs,
+                             String username,
+                             String userUuid,
+                             List<String> extraGameArgs,
+                             boolean disableMultiplayer,
+                             boolean fullscreen,
+                             String language,
+                             Path deployedModsDir,
+                             Path sandboxPlanFile,
+                             List<Path> cpBaseJars,
+                             NewFogLogger logger) {
 
         if (javaPath == null || !Files.exists(javaPath)) {
             logger.error(LogModule.Game, "Java 可执行文件不存在: " + javaPath);
@@ -108,7 +139,18 @@ public class GameProcessLauncher {
         Path clientJar = gameDir.resolve(gameVersion + ".jar");
         Path versionJson = gameDir.resolve(gameVersion + ".json");
 
-        if (!Files.exists(clientJar) || !Files.exists(versionJson)) {
+        // 指定替代条目时不再要求原版 client jar 存在，但每个条目必须真实存在
+        boolean useCpBase = cpBaseJars != null && !cpBaseJars.isEmpty();
+        if (useCpBase) {
+            for (Path jar : cpBaseJars) {
+                if (jar == null || !Files.isRegularFile(jar)) {
+                    logger.error(LogModule.Game, "类路径基座条目缺失: " + jar);
+                    return -1;
+                }
+            }
+            logger.info(LogModule.Game,
+                    "类路径基座: " + cpBaseJars.size() + " 个条目（原版类由共享父定义）");
+        } else if (!Files.exists(clientJar) || !Files.exists(versionJson)) {
             Path legacyDir = mcDir.resolve("versions/" + gameVersion);
             Path legacyJar = legacyDir.resolve(gameVersion + ".jar");
             Path legacyJson = legacyDir.resolve(gameVersion + ".json");
@@ -120,8 +162,12 @@ public class GameProcessLauncher {
 
         Path librariesDir = mcDir.resolve("libraries");
 
-        if (!Files.exists(clientJar) || !Files.exists(versionJson)) {
+        if (!useCpBase && (!Files.exists(clientJar) || !Files.exists(versionJson))) {
             logger.error(LogModule.Game, "MC 核心缺失: " + clientJar);
+            return -1;
+        }
+        if (!Files.exists(versionJson)) {
+            logger.error(LogModule.Game, "版本 json 缺失: " + versionJson);
             return -1;
         }
         if (!Files.exists(librariesDir)) {
@@ -152,7 +198,20 @@ public class GameProcessLauncher {
                     + "（已从 libraries 全集中过滤）");
 
             StringBuilder cp = new StringBuilder();
-            cp.append(toSlash(clientJar));
+            if (useCpBase) {
+                // 原版 client jar 不上类路径；测试基座条目只带资源，
+                // 原版类由共享父从 sharedLibs 定义
+                for (int i = 0; i < cpBaseJars.size(); i++) {
+                    if (i > 0) {
+                        cp.append(";");
+                    }
+                    cp.append(toSlash(cpBaseJars.get(i)));
+                    logger.info(LogModule.Game,
+                            "类路径基座[" + i + "]: " + cpBaseJars.get(i).getFileName());
+                }
+            } else {
+                cp.append(toSlash(clientJar));
+            }
             for (Path jar : libJars) {
                 cp.append(";").append(toSlash(jar));
             }

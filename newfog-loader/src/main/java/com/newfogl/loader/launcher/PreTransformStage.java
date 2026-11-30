@@ -1,0 +1,502 @@
+package com.newfogl.loader.launcher;
+
+import com.newfogl.loader.approval.AccessTransformer;
+import com.newfogl.loader.approval.ApprovalEngine;
+import com.newfogl.loader.approval.ApprovalPlan;
+import com.newfogl.loader.approval.ApprovalPlanWriter;
+import com.newfogl.loader.approval.ClassHierarchy;
+import com.newfogl.loader.approval.ModApproval;
+import com.newfogl.loader.approval.NamespaceMapper;
+import com.newfogl.loader.approval.PreTransformer;
+import com.newfogl.loader.approval.TransformRequest;
+import com.newfogl.loader.approval.TransformScanner;
+import com.newfogl.loader.bootstrap.mapping.IntermediaryToOfficialMappings;
+import com.newfogl.loader.bootstrap.mapping.NewFogClassRemapper;
+import com.newfogl.loader.installer.LoaderKind;
+import com.newfogl.loader.log.LogModule;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+/**
+ * PreTransformStage - 预转换阶段（PRE_TRANSFORMED 模式）
+ *
+ * 文档依据：11 号文档 3.5 节（可选预转换）、3.8 节（命名空间统一）、3.3 节（目标名统一）
+ *
+ * 职责：
+ *   · 把 fabric 房间的模组 jar 预先转换到 SRG 命名空间，产物写到
+ *     {cacheDir}\transformed\{房间}\
+ *   · 同时改写 refmap.json 与 .accesswidener 里的名字
+ *   · 统计产物里残留的 intermediary 名字，写进 pretransform-report.json
+ *
+ * 不负责：
+ *   · 改写基线原版类（AW 作用到 MC 的那一半属于后续步骤）
+ *   · 改写 Forge / NeoForge 房间（它们本来就是 SRG，无需转换）
+ *   · 拉起游戏（由 LaunchStage 负责）
+ *
+ * 依赖：
+ *   · IntermediaryToOfficialMappings - intermediary → 官方名 + SRG
+ *   · NamespaceMapper               - refmap 与 accesswidener 的文本改写
+ *   · NewFogClassRemapper           - class 字节码改写
+ *
+ * 被依赖：
+ *   · LoaderPipeline - 部署之后、安装之前调用
+ *
+ * 为什么默认关闭：
+ *   · 文档 3.5 节明确"第一阶段先用 RUNTIME_TRANSFORM，预转换作为后续选项"
+ *   · 预转换产物只有在运行期基座换成 SRG 之后才可用；在此之前打开会破坏现有启动链
+ *   · 打开方式：-Dnewfogl.pretransform=true
+ *
+ * @author NewFogL
+ * @since 1.0.0
+ */
+public final class PreTransformStage {
+
+    /** 打开预转换的系统属性 */
+    public static final String ENABLED_PROPERTY = "newfogl.pretransform";
+
+    /** 产物目录名，位于 cacheDir 下 */
+    private static final String OUTPUT_DIR = "transformed";
+
+    /** 报告文件名 */
+    private static final String REPORT_NAME = "pretransform-report.json";
+
+    /** 需要转换的房间；其余房间原样不动 */
+    private static final String TRANSFORM_ROOM = LoaderKind.FABRIC.getKey();
+
+    /** 项目只做 1.20.1（AGENTS 第二节），审批单里记版本用于防错配 */
+    private static final String GAME_VERSION = "1.20.1";
+
+    private PreTransformStage() {
+    }
+
+    /**
+     * 一个房间的预转换结果
+     */
+    public static final class RoomResult {
+        /** 房间键 */
+        public final String room;
+        /** 转换后的 jar 数量 */
+        public final int jars;
+        /** 发生改名的类数量 */
+        public final int remappedClasses;
+        /** 改写的名字处数 */
+        public final int remappedNames;
+        /** 改写成功后仍残留 intermediary 名字的处数 */
+        public final int residues;
+        /** refmap 改写条数 */
+        public final int refmapRewritten;
+        /** refmap 未能解析的条数 */
+        public final int refmapUnresolved;
+        /** accesswidener 直接改写行数 */
+        public final int awRewritten;
+        /** accesswidener 经父链回退命中的行数 */
+        public final int awInherited;
+        /** accesswidener 经签名兜底命中的行数 */
+        public final int awSignature;
+        /** accesswidener 未能解析的行数 */
+        public final int awUnresolved;
+
+        RoomResult(String room, int jars, int remappedClasses, int remappedNames,
+                   int residues, int refmapRewritten, int refmapUnresolved,
+                   int awRewritten, int awInherited, int awSignature, int awUnresolved) {
+            this.room = room;
+            this.jars = jars;
+            this.remappedClasses = remappedClasses;
+            this.remappedNames = remappedNames;
+            this.residues = residues;
+            this.refmapRewritten = refmapRewritten;
+            this.refmapUnresolved = refmapUnresolved;
+            this.awRewritten = awRewritten;
+            this.awInherited = awInherited;
+            this.awSignature = awSignature;
+            this.awUnresolved = awUnresolved;
+        }
+    }
+
+    /**
+     * 执行预转换
+     *
+     * 未打开开关时只打一行日志并返回空结果，不改变任何现有行为。
+     *
+     * @param context 加载器上下文
+     * @return 各房间的结果；未启用时返回空列表
+     */
+    public static List<RoomResult> run(LoaderContext context) {
+        if (!Boolean.getBoolean(ENABLED_PROPERTY)) {
+            context.logger.info(LogModule.Deploy,
+                    "预转换未启用（-D" + ENABLED_PROPERTY + "=true 可打开），运行期仍按映射表转换");
+            return List.of();
+        }
+
+        List<RoomResult> results = new ArrayList<>();
+
+        Path roomDir = context.paths.deployedModsDir.resolve(TRANSFORM_ROOM);
+        if (!Files.isDirectory(roomDir)) {
+            context.logger.info(LogModule.Deploy, "fabric 房间不存在，无需预转换");
+            return results;
+        }
+
+        Path intermediaryJar = findIntermediaryJar(context.paths.librariesDir);
+        if (intermediaryJar == null) {
+            context.logger.warn(LogModule.Deploy,
+                    "找不到 intermediary 映射表，预转换跳过（未装 Fabric 时会这样）");
+            return results;
+        }
+
+        IntermediaryToOfficialMappings chain;
+        try {
+            chain = IntermediaryToOfficialMappings.load(
+                    intermediaryJar, context.paths.librariesDir);
+        } catch (IOException | RuntimeException e) {
+            context.logger.error(LogModule.Deploy,
+                    "预转换映射链载入失败: " + e.getMessage());
+            return results;
+        }
+
+        Map<String, ClassHierarchy.Node> hierarchy = loadHierarchy(context);
+        NamespaceMapper mapper = new NamespaceMapper(chain, hierarchy);
+        NewFogClassRemapper remapper = new NewFogClassRemapper(chain);
+
+        Path outDir = context.paths.cacheDir.resolve(OUTPUT_DIR).resolve(TRANSFORM_ROOM);
+        List<Path> jars = listJars(roomDir);
+
+        try {
+            Files.createDirectories(outDir);
+        } catch (IOException e) {
+            context.logger.error(LogModule.Deploy,
+                    "预转换输出目录创建失败: " + e.getMessage());
+            return results;
+        }
+
+        context.logger.info(LogModule.Deploy,
+                "预转换开始: " + jars.size() + " 个 jar → " + outDir);
+
+        PreTransformer.Stats stats = new PreTransformer.Stats();
+
+        for (Path jar : jars) {
+            try {
+                PreTransformer.Stats one = PreTransformer.transformJar(
+                        jar, outDir.resolve(jar.getFileName().toString()),
+                        remapper, mapper);
+                stats.add(one);
+            } catch (IOException | RuntimeException e) {
+                context.logger.warn(LogModule.Deploy,
+                        "预转换失败: " + jar.getFileName() + "，" + e.getMessage());
+            }
+        }
+
+        RoomResult result = new RoomResult(TRANSFORM_ROOM, jars.size(),
+                remapper.remappedClasses(), remapper.remappedNames(),
+                stats.residues, stats.refmapRewritten, stats.refmapUnresolved,
+                stats.awRewritten, stats.awInherited, stats.awSignature,
+                stats.awUnresolved);
+        results.add(result);
+
+        transformBase(context, stats);
+
+        writeApprovalPlan(context, chain, hierarchy);
+
+        writeReport(context, results);
+
+        context.logger.info(LogModule.Deploy,
+                "预转换完成: 类 " + result.remappedClasses
+                        + " / 名字 " + result.remappedNames
+                        + " / 残留 " + result.residues
+                        + " / refmap " + result.refmapRewritten
+                        + "（未解析 " + result.refmapUnresolved + "）"
+                        + " / AW " + result.awRewritten
+                        + "（父链回退 " + result.awInherited
+                        + "，签名兜底 " + result.awSignature
+                        + "，未解析 " + result.awUnresolved + "）");
+
+        if (!stats.awInheritedSamples.isEmpty()) {
+            context.logger.info(LogModule.Deploy,
+                    "AW 回退命中示例: " + stats.awInheritedSamples.get(0));
+        }
+
+        return results;
+    }
+
+    // ------------------------------------------------------------------
+    // 辅助
+    // ------------------------------------------------------------------
+
+    // ------------------------------------------------------------------
+    // 基座访问转换
+    // ------------------------------------------------------------------
+
+    /**
+     * 生成应用了访问转换的 SRG 基座
+     *
+     * 文档依据：11 号文档 3.3 节（ACCESS_TRANSFORMER）、3.5 节（可选预转换）
+     *
+     * 说明：
+     *   · 只改 access_flags，不改类结构，输入输出类数必须一致
+     *   · 找不到 srg jar 或没有任何 AW 时只打日志跳过，不影响其他产物
+     *
+     * @param context 上下文
+     * @param stats   房间转换统计，其中带着已统一到 SRG 的 AW 文本
+     */
+    private static void transformBase(LoaderContext context, PreTransformer.Stats stats) {
+        if (stats.awTexts.isEmpty()) {
+            context.logger.info(LogModule.Deploy,
+                    "没有 accesswidener，跳过基座访问转换");
+            return;
+        }
+
+        Path srgJar = findSrgJar(context.paths.librariesDir);
+        if (srgJar == null) {
+            context.logger.warn(LogModule.Deploy,
+                    "找不到 client-*-srg.jar，跳过基座访问转换（未装 Forge 时会这样）");
+            return;
+        }
+
+        Path outDir = context.paths.cacheDir.resolve(OUTPUT_DIR).resolve("base");
+        Path outJar = outDir.resolve("client-srg-at.jar");
+        try {
+            Files.createDirectories(outDir);
+            AccessTransformer.Stats base = AccessTransformer.apply(
+                    srgJar, outJar, stats.awTexts);
+
+            if (base.classesIn != base.classesOut) {
+                context.logger.error(LogModule.Deploy,
+                        "基座访问转换后类数不一致: " + base.classesIn
+                                + " → " + base.classesOut + "，产物不可用");
+                return;
+            }
+
+            context.logger.info(LogModule.Deploy,
+                    "基座访问转换完成: 规则 " + base.rules
+                            + " / 应用 " + base.applied
+                            + " / 未命中 " + base.missed
+                            + " / 变动类 " + base.classesChanged
+                            + " → " + outJar.getFileName());
+
+            if (!base.missedSamples.isEmpty()) {
+                context.logger.warn(LogModule.Deploy,
+                        "基座未命中示例: " + base.missedSamples.get(0));
+            }
+        } catch (IOException | RuntimeException e) {
+            context.logger.error(LogModule.Deploy,
+                    "基座访问转换失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 生成审批单
+     *
+     * 文档依据：11 号文档 3.4 节（审批单是预检的输出、运行期的输入）、3.3 节（转换请求）
+     *
+     * 说明：
+     *   · 基线取共享父将要读取的那份 jar（有基座产物就用产物，否则用原始 srg jar）
+     *   · 步骤来自 TransformScanner：目标在基线里的请求按类归并，不在基线里的记进外部目标
+     *   · 每个模组的通过/拒绝汇总进 mods，全部被拒的模组也要出现，不静默丢弃
+     *
+     * @param context   上下文
+     * @param chain     名字翻译链
+     * @param hierarchy 基线类层级，可为空
+     */
+    private static void writeApprovalPlan(LoaderContext context,
+                                          IntermediaryToOfficialMappings chain,
+                                          Map<String, ClassHierarchy.Node> hierarchy) {
+        Path baseJar = context.paths.cacheDir.resolve(OUTPUT_DIR)
+                .resolve("base").resolve("client-srg-at.jar");
+        if (!Files.isRegularFile(baseJar)) {
+            baseJar = findSrgJar(context.paths.librariesDir);
+        }
+        if (baseJar == null) {
+            context.logger.warn(LogModule.Deploy,
+                    "找不到基线 jar，审批单跳过（未装 Forge 时会这样）");
+            return;
+        }
+
+        Path roomDir = context.paths.deployedModsDir.resolve(TRANSFORM_ROOM);
+        List<Path> jars = Files.isDirectory(roomDir) ? listJars(roomDir) : List.of();
+        TransformScanner.Result scan = TransformScanner.scan(
+                jars, TRANSFORM_ROOM, chain, hierarchy);
+
+        try {
+            ApprovalPlan plan = ApprovalEngine.build(
+                    baseJar, GAME_VERSION, scan.requests, scan.modJars);
+            Path file = ApprovalPlanWriter.write(context.paths.cacheDir, plan);
+
+            int approved = 0;
+            int rejected = 0;
+            for (ModApproval mod : plan.mods()) {
+                approved += mod.approved;
+                rejected += mod.rejected;
+            }
+            context.logger.info(LogModule.Deploy,
+                    "审批单: 类 " + plan.size()
+                            + " / 步骤 " + plan.stepCount()
+                            + " / 模组 " + plan.mods().size()
+                            + "（通过 " + approved + "，拒绝 " + rejected + "）"
+                            + " / 外部目标 " + plan.externalTargets().size()
+                            + " / 指纹 " + plan.fingerprint.substring(0, 8)
+                            + " → " + file.getFileName());
+
+            if (rejected > 0 && !scan.stats.samples.isEmpty()) {
+                context.logger.warn(LogModule.Deploy,
+                        "审批拒绝示例: " + scan.stats.samples.get(0));
+            }
+        } catch (IOException | RuntimeException e) {
+            context.logger.error(LogModule.Deploy, "审批单生成失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 载入基线类层级，供 accesswidener 的父链回退使用
+     *
+     * 依据：11 号文档 3.3 节。AW 可以指向继承成员，只按声明类精确查表会漏。
+     * 层级取自未转换的 srg jar：访问转换只改 access_flags、不改成员，
+     * 与产物层级一致，同时避免"产物还没生成"的先后依赖。
+     *
+     * @param context 上下文
+     * @return 层级表；找不到 srg jar 或解析失败返回 null（回退自动关闭）
+     */
+    private static Map<String, ClassHierarchy.Node> loadHierarchy(LoaderContext context) {
+        Path srgJar = findSrgJar(context.paths.librariesDir);
+        if (srgJar == null) {
+            context.logger.info(LogModule.Deploy,
+                    "找不到 client-*-srg.jar，accesswidener 不做父链回退（未装 Forge 时会这样）");
+            return null;
+        }
+        try {
+            Map<String, ClassHierarchy.Node> table = ClassHierarchy.load(srgJar);
+            context.logger.info(LogModule.Deploy,
+                    "类层级已载入: " + table.size() + " 个类（来源 "
+                            + srgJar.getFileName() + "）");
+            return table;
+        } catch (IOException | RuntimeException e) {
+            context.logger.warn(LogModule.Deploy, "类层级载入失败: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 在 libraries 下找 Forge 产出的 srg jar
+     *
+     * @param librariesDir libraries 根目录
+     * @return jar 路径；找不到返回 null
+     */
+    private static Path findSrgJar(Path librariesDir) {
+        if (librariesDir == null) {
+            return null;
+        }
+        Path root = librariesDir.resolve("net").resolve("minecraft").resolve("client");
+        if (!Files.isDirectory(root)) {
+            return null;
+        }
+        try (Stream<Path> stream = Files.walk(root, 3)) {
+            return stream
+                    .filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString()
+                            .toLowerCase(Locale.ROOT).endsWith("-srg.jar"))
+                    .sorted()
+                    .findFirst()
+                    .orElse(null);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 在 libraries 下找 intermediary 映射 jar
+     *
+     * @param librariesDir libraries 根目录
+     * @return jar 路径；找不到返回 null
+     */
+    private static Path findIntermediaryJar(Path librariesDir) {
+        if (librariesDir == null) {
+            return null;
+        }
+        Path root = librariesDir.resolve("net").resolve("fabricmc").resolve("intermediary");
+        if (!Files.isDirectory(root)) {
+            return null;
+        }
+        try (Stream<Path> stream = Files.walk(root, 3)) {
+            return stream
+                    .filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString()
+                            .toLowerCase(Locale.ROOT).endsWith(".jar"))
+                    .sorted()
+                    .findFirst()
+                    .orElse(null);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 列出目录里的 jar
+     *
+     * @param dir 目录
+     * @return jar 列表
+     */
+    private static List<Path> listJars(Path dir) {
+        try (Stream<Path> stream = Files.list(dir)) {
+            return stream
+                    .filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString()
+                            .toLowerCase(Locale.ROOT).endsWith(".jar"))
+                    .sorted()
+                    .collect(Collectors.toList());
+        } catch (IOException e) {
+            return List.of();
+        }
+    }
+
+    /**
+     * 写预转换报告
+     *
+     * @param context 上下文
+     * @param results 结果
+     */
+    private static void writeReport(LoaderContext context, List<RoomResult> results) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\n");
+        sb.append("  \"mode\": \"pre_transformed\",\n");
+        sb.append("  \"rooms\": [\n");
+
+        for (int i = 0; i < results.size(); i++) {
+            RoomResult r = results.get(i);
+            sb.append("    {\n");
+            sb.append("      \"room\": \"").append(r.room).append("\",\n");
+            sb.append("      \"jars\": ").append(r.jars).append(",\n");
+            sb.append("      \"remappedClasses\": ").append(r.remappedClasses).append(",\n");
+            sb.append("      \"remappedNames\": ").append(r.remappedNames).append(",\n");
+            sb.append("      \"residues\": ").append(r.residues).append(",\n");
+            sb.append("      \"refmapRewritten\": ").append(r.refmapRewritten).append(",\n");
+            sb.append("      \"refmapUnresolved\": ").append(r.refmapUnresolved).append(",\n");
+            sb.append("      \"accessWidenerRewritten\": ").append(r.awRewritten).append(",\n");
+            sb.append("      \"accessWidenerInherited\": ").append(r.awInherited).append(",\n");
+            sb.append("      \"accessWidenerSignature\": ").append(r.awSignature).append(",\n");
+            sb.append("      \"accessWidenerUnresolved\": ").append(r.awUnresolved).append("\n");
+            sb.append("    }");
+            if (i < results.size() - 1) {
+                sb.append(",");
+            }
+            sb.append("\n");
+        }
+
+        sb.append("  ]\n");
+        sb.append("}\n");
+
+        try {
+            Path file = context.paths.cacheDir.resolve(REPORT_NAME);
+            Files.writeString(file, sb.toString(), StandardCharsets.UTF_8);
+            context.logger.info(LogModule.Deploy, "预转换报告: " + file.getFileName());
+        } catch (IOException e) {
+            context.logger.warn(LogModule.Deploy, "预转换报告写入失败: " + e.getMessage());
+        }
+    }
+}

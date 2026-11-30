@@ -1,10 +1,25 @@
 package com.newfogl.loader.sandbox;
 
+import com.newfogl.loader.bootstrap.mapping.NameMapper;
+import com.newfogl.loader.bootstrap.mapping.NewFogClassRemapper;
+import com.newfogl.loader.jij.NestedJars;
+import com.newfogl.loader.mixin.MixinEngine;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.net.URLConnection;
+import java.net.URLStreamHandler;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Enumeration;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * NewFogEnvironmentClassLoader - 单个加载器环境
@@ -15,11 +30,13 @@ import java.util.List;
  *   · 每家一个实例，父加载器统一是 NewFogSharedClassLoader
  *   · 环境私有类子优先，共享白名单与 JDK 类父优先
  *   · 禁止定义 net.minecraft.* 与共享白名单里的类
+ *   · 把本房间 jar 的内嵌 jar 也纳入查找（外层优先），类与资源都可见
  *   · 提供切换线程上下文类加载器的辅助方法
  *
  * 不负责：
  *   · 共享层定义（由 NewFogSharedClassLoader 负责）
  *   · 跨环境交互（第一阶段不做，后续走共享层类型）
+ *   · 内嵌模组的入口初始化（ModDiscovery 只扫外层 jar，属已知缺口）
  *   · 模组扫描与入口调用（由 bootstrap\ModDiscovery 负责）
  *
  * 被依赖：
@@ -61,6 +78,32 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
     private final Object decisionLock = new Object();
     private int decisionReported = 0;
 
+    /** 本房间的类名翻译器；为空表示这个房间不做重映射 */
+    private final NewFogClassRemapper remapper;
+
+    /**
+     * 内嵌 jar 的全部条目：条目名 → 字节
+     *
+     * 顶层 jar 优先于内嵌 jar（查找时先查 getURLs），
+     * 多个内嵌 jar 之间按 jar 顺序与声明顺序先到先得。
+     */
+    private final Map<String, byte[]> nestedEntries = new LinkedHashMap<>();
+
+    /** 内嵌 jar 数（去重后） */
+    private int nestedJarCount;
+    /** 内嵌 jar 提供的 class 条目数 */
+    private int nestedClassCount;
+    /** 内嵌 jar 去重样例，最多 5 条 */
+    private final List<String> nestedSamples = new ArrayList<>();
+    /** 从内嵌 jar 定义的类数 */
+    private int nestedDefinedClasses;
+    /** 过 Mixin 成功的类数 */
+    private int mixinApplied;
+    /** 过 Mixin 失败的类数 */
+    private int mixinFailures;
+    /** Mixin 依赖不可用时置位，避免每个类都重复报错 */
+    private boolean mixinUnavailable;
+
     /**
      * @param environmentName 日志名，例如 NewFogSandboxClassLoader-Forge-1
      * @param urls            本环境的模组与私有库路径
@@ -69,9 +112,118 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
     public NewFogEnvironmentClassLoader(String environmentName,
                                         URL[] urls,
                                         NewFogSharedClassLoader parent) {
+        this(environmentName, urls, parent, null);
+    }
+
+    /**
+     * 带重映射的环境加载器
+     *
+     * @param environmentName 日志名
+     * @param urls            本环境的模组与私有库路径
+     * @param parent          共享父加载器
+     * @param mapper          本房间的名字翻译表；null 表示不重映射
+     */
+    public NewFogEnvironmentClassLoader(String environmentName,
+                                        URL[] urls,
+                                        NewFogSharedClassLoader parent,
+                                        NameMapper mapper) {
         super(urls, parent);
         this.environmentName = environmentName;
         this.loadedClasses = Collections.synchronizedList(new ArrayList<>());
+        this.remapper = mapper == null ? null : new NewFogClassRemapper(mapper);
+        loadNestedJars(urls);
+    }
+
+    /**
+     * 载入本房间所有 jar 的内嵌 jar
+     *
+     * 文档依据：Fabric 的 jar-in-jar 规范、11 号文档 3.3 节。
+     * 外层的类仍然优先：findClass 先查 getURLs，再查这里。
+     *
+     * @param urls 本房间的 jar
+     */
+    private void loadNestedJars(URL[] urls) {
+        if (urls == null) {
+            return;
+        }
+        for (URL url : urls) {
+            Path jar = toPath(url);
+            if (jar == null) {
+                continue;
+            }
+            try {
+                NestedJars.Result result = NestedJars.load(jar);
+                if (result.jars.isEmpty()) {
+                    continue;
+                }
+                nestedJarCount += result.jars.size();
+                for (NestedJars.NestedJar nested : result.jars) {
+                    nestedClassCount += nested.classCount();
+                    for (Map.Entry<String, byte[]> entry : nested.entries.entrySet()) {
+                        // 先到先得：外层 jar 顺序 → 内嵌 jar 声明顺序
+                        nestedEntries.putIfAbsent(entry.getKey(), entry.getValue());
+                    }
+                }
+                for (String sample : result.samples) {
+                    if (nestedSamples.size() < 5) {
+                        nestedSamples.add(sample);
+                    }
+                }
+            } catch (IOException | RuntimeException e) {
+                System.out.println("[NewFog] " + environmentName + " 内嵌 jar 读取失败 "
+                        + jar.getFileName() + ": " + e.getMessage());
+            }
+        }
+        if (nestedJarCount > 0) {
+            System.out.println("[NewFog] " + environmentName + " 内嵌 jar "
+                    + nestedJarCount + " 个，类 " + nestedClassCount + " 个");
+            for (String sample : nestedSamples) {
+                System.out.println("[NewFog]   去重: " + sample);
+            }
+        }
+    }
+
+    /**
+     * 内嵌 jar 摘要
+     *
+     * @return 形如 "内嵌 jar 53 个 / 类 2841 个 / 已定义 12 个"
+     */
+    public String nestedSummary() {
+        return "内嵌 jar " + nestedJarCount + " 个 / 类 " + nestedClassCount
+                + " 个 / 已定义 " + nestedDefinedClasses + " 个";
+    }
+
+    /**
+     * URL 转本地 jar 路径
+     *
+     * @param url 类路径
+     * @return 文件路径；不是 file 协议或不是 jar 时返回 null
+     */
+    private static Path toPath(URL url) {
+        if (url == null || !"file".equals(url.getProtocol())) {
+            return null;
+        }
+        try {
+            Path path = Path.of(url.toURI());
+            String name = path.getFileName() == null ? ""
+                    : path.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+            return name.endsWith(".jar") ? path : null;
+        } catch (java.net.URISyntaxException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 本房间的重映射统计
+     *
+     * @return 形如 "重映射 241 个类 / 3167 处名字"；没接映射时返回空串
+     */
+    public String remapSummary() {
+        if (remapper == null) {
+            return "";
+        }
+        return "重映射 " + remapper.remappedClasses() + " 个类 / "
+                + remapper.remappedNames() + " 处名字";
     }
 
     public String getEnvironmentName() {
@@ -217,7 +369,204 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
             throw new ClassNotFoundException(
                     name + "（原版类只能由共享父加载器定义）");
         }
-        return super.findClass(name);
+
+        String entry = name.replace('.', '/') + ".class";
+        byte[] original = readOwnClassBytes(entry);
+        boolean fromNested = false;
+        if (original == null) {
+            // 顶层 jar 没有才查内嵌 jar，保证"外层优先"
+            original = nestedEntries.get(entry);
+            fromNested = original != null;
+        }
+        if (original == null) {
+            throw new ClassNotFoundException(name);
+        }
+
+        byte[] bytes = original;
+        if (remapper != null) {
+            try {
+                bytes = remapper.remap(original);
+            } catch (IOException e) {
+                // 改不动就用原始字节：宁可少翻几个名字，也不能让模组直接起不来
+                System.out.println("[NewFog] " + environmentName + " 重写失败 "
+                        + name + ": " + e.getMessage());
+            }
+        }
+
+        if (fromNested) {
+            nestedDefinedClasses++;
+        }
+
+        // 只有审批单点名要改的类才过 Mixin；名单为空时这段不生效
+        String internalName = name.replace('.', '/');
+        if (!mixinUnavailable) {
+            try {
+                if (MixinEngine.shouldTransform(internalName)) {
+                    bytes = MixinEngine.transform(internalName, bytes);
+                    mixinApplied++;
+                }
+            } catch (NoClassDefFoundError | ExceptionInInitializerError e) {
+                // Mixin 依赖没随 jar 分发：只关掉这段，不能拖垮整个类加载
+                mixinUnavailable = true;
+                System.out.println("[NewFog] " + environmentName
+                        + " Mixin 依赖不可用，本房间跳过注入: " + e);
+            } catch (Throwable t) {
+                // 注入被拒绝时 Mixin 抛 MixinError，原始字节没有被改写；
+                // 这里计数并保留原字节，等价于"拒绝这条修改"，不拖垮启动
+                mixinFailures++;
+                System.out.println("[NewFog] " + environmentName + " Mixin 失败 "
+                        + name + ": " + t);
+            }
+        }
+
+        return defineClass(name, bytes, 0, bytes.length);
+    }
+
+    /**
+     * Mixin 处理摘要
+     *
+     * @return 形如 "Mixin 应用 12 个 / 失败 1 个"；未启用时返回空串
+     */
+    public String mixinSummary() {
+        if (mixinApplied == 0 && mixinFailures == 0) {
+            return "";
+        }
+        return "Mixin 应用 " + mixinApplied + " 个 / 失败 " + mixinFailures + " 个";
+    }
+
+    /**
+     * 只从本环境的 jar 里读类字节，不碰父加载器
+     *
+     * 用 getResourceAsStream 会把父加载器也搜进来，
+     * 那样会把父已有的类在本环境再定义一份，反而破坏隔离
+     *
+     * @param entry jar 内路径，形如 net/minecraft/class_1297.class
+     * @return 字节；本环境没有这个类时返回 null
+     */
+    private byte[] readOwnClassBytes(String entry) {
+        for (URL url : getURLs()) {
+            try {
+                URL target = new URL("jar:" + url.toExternalForm() + "!/" + entry);
+                try (InputStream in = target.openStream()) {
+                    return in.readAllBytes();
+                } catch (IOException ignored) {
+                    // 这个 jar 里没有，继续下一个
+                }
+            } catch (MalformedURLException ignored) {
+                // 不是 jar URL，跳过
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 找资源：父与顶层 jar 优先，没有再查内嵌 jar
+     *
+     * 文档依据：Fabric 的 jar-in-jar 规范——内嵌 jar 里的资源（fabric.mod.json、
+     * mixin 配置、assets）对外层同样可见，但同名的外层资源优先。
+     *
+     * @param name 资源名
+     * @return 资源 URL；没有返回 null
+     */
+    @Override
+    public URL getResource(String name) {
+        URL top = super.getResource(name);
+        if (top != null || name == null) {
+            return top;
+        }
+        byte[] data = nestedEntries.get(name);
+        return data == null ? null : nestedUrl(name, data);
+    }
+
+    /**
+     * 以流的方式找资源，行为同 getResource
+     *
+     * @param name 资源名
+     * @return 输入流；没有返回 null
+     */
+    @Override
+    public InputStream getResourceAsStream(String name) {
+        InputStream top = super.getResourceAsStream(name);
+        if (top != null || name == null) {
+            return top;
+        }
+        byte[] data = nestedEntries.get(name);
+        return data == null ? null : new ByteArrayInputStream(data);
+    }
+
+    /**
+     * 找全部同名资源：顶层在前，内嵌 jar 在后
+     *
+     * ServiceLoader 会走这里，缺了它内嵌 jar 里的 META-INF/services 就看不到。
+     *
+     * @param name 资源名
+     * @return 资源 URL 枚举
+     * @throws IOException 父加载器读取失败
+     */
+    @Override
+    public Enumeration<URL> getResources(String name) throws IOException {
+        List<URL> urls = new ArrayList<>();
+        Enumeration<URL> top = super.getResources(name);
+        while (top.hasMoreElements()) {
+            urls.add(top.nextElement());
+        }
+        if (name != null) {
+            byte[] data = nestedEntries.get(name);
+            if (data != null) {
+                URL nested = nestedUrl(name, data);
+                if (nested != null) {
+                    urls.add(nested);
+                }
+            }
+        }
+        return Collections.enumeration(urls);
+    }
+
+    /**
+     * 把内存里的资源包成 URL
+     *
+     * @param name 资源名
+     * @param data 字节
+     * @return URL；构造失败返回 null
+     */
+    private static URL nestedUrl(String name, byte[] data) {
+        try {
+            return new URL(null, "newfog-nested:/" + name, new BytesHandler(data));
+        } catch (MalformedURLException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 内存字节的 URL 处理器
+     */
+    private static final class BytesHandler extends URLStreamHandler {
+
+        private final byte[] data;
+
+        BytesHandler(byte[] data) {
+            this.data = data;
+        }
+
+        @Override
+        protected URLConnection openConnection(URL url) {
+            return new URLConnection(url) {
+                @Override
+                public void connect() {
+                    connected = true;
+                }
+
+                @Override
+                public InputStream getInputStream() {
+                    return new ByteArrayInputStream(data);
+                }
+
+                @Override
+                public int getContentLength() {
+                    return data.length;
+                }
+            };
+        }
     }
 
     /**

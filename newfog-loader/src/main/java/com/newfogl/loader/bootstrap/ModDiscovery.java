@@ -1,14 +1,20 @@
 package com.newfogl.loader.bootstrap;
 
+import com.newfogl.loader.jij.NestedJars;
+
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -27,13 +33,25 @@ import java.util.zip.ZipFile;
  * 不负责：
  *   · 创建沙盒类加载器（由 GameBootstrap 负责）
  *   · 扫描 mods 目录、预检、部署（由加载器侧各阶段负责）
- *   · 字节码注解扫描（Forge 的 @Mod 需要读 class 常量池，本类不做）
+ *   · 注解内容的解析（由 ModAnnotationScanner 只判断有无 @Mod）
  *
- * 支持的清单，按优先级：
+ * 支持的清单，按房间选择优先级：
  *   · newfog.json                 自有清单，entrypoint 显式声明入口类
- *   · fabric.mod.json             entrypoints.main 与 entrypoints.client 的全部值
- *   · META-INF/neoforge.mods.toml 只有 modId，无入口（NeoForge 靠注解）
- *   · META-INF/mods.toml          只有 modId，无入口（Forge 靠注解）
+ *   · fabric.mod.json             entrypoints.main / client / preLaunch 的全部值
+ *   · META-INF/neoforge.mods.toml 只有 modId，入口由 @Mod 注解扫描得来
+ *   · META-INF/mods.toml          只有 modId，入口由 @Mod 注解扫描得来
+ *
+ * 房间与清单的对应：
+ *   · fabric 房间优先 fabric.mod.json；forge 房间优先 mods.toml；
+ *     neoforge 房间优先 neoforge.mods.toml，通用 jar（三套清单都有）因此各回各家
+ *
+ * 内嵌 jar：
+ *   · META-INF/jars/ 与 META-INF/jarjar/ 里的模组同样参与发现与初始化，
+ *     标签写成 "外层.jar!/META-INF/jars/x.jar"；同 modId 只保留先出现的
+ *
+ * 入口类型：
+ *   · main / client  Fabric 风格入口，调无参初始化方法
+ *   · mod            Forge / NeoForge 的 @Mod 类，无参构造器实例化
  *
  * 已知限制：
  *   · 入口类 implements 第三方加载器接口时，缺少对应 API 类会加载失败
@@ -55,6 +73,23 @@ public final class ModDiscovery {
     private static final String META_NEOFORGE = "META-INF/neoforge.mods.toml";
     private static final String META_FORGE = "META-INF/mods.toml";
 
+    /** 清单查找顺序：默认（未知房间） */
+    private static final String[] DEFAULT_MANIFEST_ORDER = {
+            META_NEWFOG, META_FABRIC, META_NEOFORGE, META_FORGE
+    };
+    /** 清单查找顺序：fabric 房间 */
+    private static final String[] FABRIC_MANIFEST_ORDER = {
+            META_NEWFOG, META_FABRIC, META_NEOFORGE, META_FORGE
+    };
+    /** 清单查找顺序：forge 房间 */
+    private static final String[] FORGE_MANIFEST_ORDER = {
+            META_NEWFOG, META_FORGE, META_NEOFORGE, META_FABRIC
+    };
+    /** 清单查找顺序：neoforge 房间 */
+    private static final String[] NEOFORGE_MANIFEST_ORDER = {
+            META_NEWFOG, META_NEOFORGE, META_FORGE, META_FABRIC
+    };
+
     /** main 入口可调用的初始化方法，按顺序尝试，只认无参 */
     private static final String[] MAIN_INIT_METHODS = {
             "onInitialize", "initialize", "init", "main"
@@ -63,6 +98,11 @@ public final class ModDiscovery {
     /** client 入口可调用的初始化方法，按顺序尝试，只认无参 */
     private static final String[] CLIENT_INIT_METHODS = {
             "onInitializeClient", "onInitialize", "initialize", "init", "main"
+    };
+
+    /** preLaunch 入口可调用的初始化方法，按顺序尝试，只认无参 */
+    private static final String[] PRE_LAUNCH_INIT_METHODS = {
+            "onPreLaunch", "initialize", "init"
     };
 
     /** 形如 com.foo.Bar 的类名，用来从 entrypoints 数组里挑入口 */
@@ -85,7 +125,7 @@ public final class ModDiscovery {
      */
     public static final class Entrypoint {
 
-        /** main 或 client */
+        /** main / client / mod */
         public final String type;
         /** 入口类名 */
         public final String className;
@@ -148,6 +188,21 @@ public final class ModDiscovery {
      */
     public static int initMods(String sandboxName, ClassLoader loader,
                                List<DiscoveredMod> mods) {
+        return initMods(sandboxName, loader, mods, null);
+    }
+
+    /**
+     * 对已扫描出的模组执行初始化，并记录动态顺序
+     *
+     * @param sandboxName 沙盒名，仅用于日志与报告
+     * @param loader      该沙盒的类加载器
+     * @param mods        已扫描出的模组
+     * @param recorder    动态顺序记录器，可为空
+     * @return 成功初始化的模组数
+     */
+    public static int initMods(String sandboxName, ClassLoader loader,
+                               List<DiscoveredMod> mods,
+                               LoadOrderRecorder recorder) {
         if (mods.isEmpty()) {
             System.out.println(PREFIX + sandboxName + " 未发现可识别的模组清单");
             return 0;
@@ -155,24 +210,42 @@ public final class ModDiscovery {
 
         int initialized = 0;
 
+        // preLaunch 必须早于其他入口，先单独跑一批（Fabric 的约定）
+        runPreLaunch(sandboxName, loader, mods);
+
         for (DiscoveredMod mod : mods) {
             String label = mod.modId == null ? mod.jarName : mod.modId;
+            long startedAt = System.nanoTime();
 
+            // 没有入口的模组（资源包、纯库、Fabric API 这类）不算失败，
+            // 只是不需要初始化，单独记成 no-entry 便于统计
             if (mod.entrypoints.isEmpty()) {
                 System.out.println(PREFIX + "发现 " + label + "（" + mod.source
                         + "），未声明入口类，跳过初始化");
+                record(recorder, sandboxName, mod, "no-entry", "未声明入口类", startedAt);
                 continue;
             }
 
             int succeeded = 0;
+            String detail = null;
             for (Entrypoint entrypoint : mod.entrypoints) {
-                if (invokeEntrypoint(label, entrypoint, loader)) {
+                // preLaunch 已在前面单独跑过，这里不重复调用
+                if ("preLaunch".equals(entrypoint.type)) {
+                    continue;
+                }
+                String failure = invokeEntrypoint(label, entrypoint, loader);
+                if (failure == null) {
                     succeeded++;
+                } else {
+                    detail = failure;
                 }
             }
 
             if (succeeded > 0) {
                 initialized++;
+                record(recorder, sandboxName, mod, "ok", null, startedAt);
+            } else {
+                record(recorder, sandboxName, mod, "failed", detail, startedAt);
             }
         }
 
@@ -182,23 +255,78 @@ public final class ModDiscovery {
     }
 
     /**
+     * 先跑所有模组的 preLaunch 入口
+     *
+     * 文档依据：Fabric 的 preLaunch 早于游戏主类与其他入口，必须单独一批。
+     *
+     * @param sandboxName 房间名
+     * @param loader      环境加载器
+     * @param mods        已扫描的模组
+     * @return 成功条数
+     */
+    private static int runPreLaunch(String sandboxName, ClassLoader loader,
+                                    List<DiscoveredMod> mods) {
+        int ok = 0;
+        for (DiscoveredMod mod : mods) {
+            String label = mod.modId == null ? mod.jarName : mod.modId;
+            for (Entrypoint entrypoint : mod.entrypoints) {
+                if (!"preLaunch".equals(entrypoint.type)) {
+                    continue;
+                }
+                if (invokeEntrypoint(label, entrypoint, loader) == null) {
+                    ok++;
+                }
+            }
+        }
+        if (ok > 0) {
+            System.out.println(PREFIX + sandboxName + " preLaunch 完成 " + ok + " 个");
+        }
+        return ok;
+    }
+
+    /**
+     * 记一条动态顺序
+     *
+     * @param recorder  记录器，可为空
+     * @param room      房间名
+     * @param mod       模组
+     * @param result    结果
+     * @param detail    失败原因，可为空
+     * @param startedAt 开始时间（纳秒）
+     */
+    private static void record(LoadOrderRecorder recorder, String room,
+                               DiscoveredMod mod, String result, String detail,
+                               long startedAt) {
+        if (recorder == null) {
+            return;
+        }
+        long millis = (System.nanoTime() - startedAt) / 1_000_000L;
+        recorder.record(room, mod.modId, mod.version, mod.jarName,
+                result, detail, millis);
+    }
+
+    /**
      * 调用一条入口
      *
      * @param label      日志用模组名
      * @param entrypoint 入口类型与类名
      * @param loader     本环境的类加载器
-     * @return 是否成功调用
+     * @return 成功返回 null；失败返回失败原因
      */
-    private static boolean invokeEntrypoint(String label, Entrypoint entrypoint,
-                                            ClassLoader loader) {
+    private static String invokeEntrypoint(String label, Entrypoint entrypoint,
+                                           ClassLoader loader) {
         try {
+            if ("mod".equals(entrypoint.type)) {
+                return instantiateModEntry(label, entrypoint, loader);
+            }
+
             Class<?> entry = Class.forName(entrypoint.className, true, loader);
             Method method = findInitMethod(entry, entrypoint.type);
 
             if (method == null) {
-                System.out.println(PREFIX + "发现 " + label + "，入口 "
-                        + entrypoint.className + " 没有可调用的无参初始化方法，跳过");
-                return false;
+                String reason = "入口 " + entrypoint.className + " 没有可调用的无参初始化方法";
+                System.out.println(PREFIX + "发现 " + label + "，" + reason + "，跳过");
+                return reason;
             }
 
             Object target = null;
@@ -211,19 +339,136 @@ public final class ModDiscovery {
 
             System.out.println(PREFIX + "已初始化 " + label + "（" + entrypoint.type
                     + "：" + entrypoint.className + "）");
-            return true;
+            return null;
 
         } catch (ClassNotFoundException e) {
-            System.out.println(PREFIX + "发现 " + label + "，但入口类缺失: "
-                    + entrypoint.className);
+            String reason = "入口类缺失: " + entrypoint.className;
+            System.out.println(PREFIX + "发现 " + label + "，但" + reason);
+            return reason;
         } catch (NoClassDefFoundError e) {
-            System.out.println(PREFIX + "发现 " + label + "，但缺少依赖类: "
-                    + e.getMessage() + "（多半是没装对应加载器）");
+            String reason = "缺少依赖类: " + e.getMessage();
+            System.out.println(PREFIX + "发现 " + label + "，但" + reason
+                    + "（多半是没装对应加载器）");
+            return reason;
         } catch (Throwable t) {
-            System.out.println(PREFIX + "发现 " + label + "，入口 "
-                    + entrypoint.className + " 初始化失败: " + describeFailure(t));
+            String reason = "入口 " + entrypoint.className + " 初始化失败: " + describeFailure(t);
+            System.out.println(PREFIX + "发现 " + label + "，" + reason);
+            return reason;
         }
-        return false;
+    }
+
+    /**
+     * 实例化一个 @Mod 入口类
+     *
+     * 文档依据：11 号文档 3.11 节（Forge 扫描 @Mod、第一阶段实现最小生命周期）
+     *
+     * 最大兼容策略：
+     *   · 按参数个数从多到少尝试构造器，能凑齐参数就用最"完整"的那个
+     *   · 目前能提供的参数只有 IEventBus（来自 Forge/NeoForge 自带的事件总线）
+     *   · 需要 ModContainer 等其他参数的构造器暂不支持，计数并给样例
+     *
+     * @param label      日志用模组名
+     * @param entrypoint 入口
+     * @param loader     本环境的类加载器
+     * @return 成功返回 null；失败返回失败原因
+     */
+    private static String instantiateModEntry(String label, Entrypoint entrypoint,
+                                              ClassLoader loader) {
+        try {
+            Class<?> entry = Class.forName(entrypoint.className, true, loader);
+
+            Constructor<?>[] constructors = entry.getDeclaredConstructors();
+            java.util.Arrays.sort(constructors,
+                    java.util.Comparator
+                            .comparingInt((Constructor<?> c) -> c.getParameterCount())
+                            .reversed());
+
+            for (Constructor<?> ctor : constructors) {
+                Object[] args = fillArguments(ctor, loader);
+                if (args == null) {
+                    continue;
+                }
+                ctor.setAccessible(true);
+                ctor.newInstance(args);
+                System.out.println(PREFIX + "已实例化 " + label
+                        + "（@Mod：" + entrypoint.className
+                        + "，参数 " + args.length + " 个）");
+                return null;
+            }
+
+            String reason = "@Mod 入口 " + entrypoint.className
+                    + " 的构造参数无法提供（当前只支持 IEventBus）";
+            System.out.println(PREFIX + "发现 " + label + "，" + reason + "，跳过");
+            return reason;
+
+        } catch (ClassNotFoundException e) {
+            String reason = "@Mod 入口类缺失: " + entrypoint.className;
+            System.out.println(PREFIX + "发现 " + label + "，但" + reason);
+            return reason;
+        } catch (NoClassDefFoundError e) {
+            String reason = "缺少依赖类: " + e.getMessage();
+            System.out.println(PREFIX + "发现 " + label + "，但" + reason
+                    + "（多半是没装对应加载器）");
+            return reason;
+        } catch (Throwable t) {
+            String reason = "@Mod 入口 " + entrypoint.className
+                    + " 实例化失败: " + describeFailure(t);
+            System.out.println(PREFIX + "发现 " + label + "，" + reason);
+            return reason;
+        }
+    }
+
+    /**
+     * 按构造器参数类型准备实参
+     *
+     * @param ctor   构造器
+     * @param loader 环境加载器
+     * @return 实参数组；有任一参数无法提供时返回 null
+     */
+    private static Object[] fillArguments(Constructor<?> ctor, ClassLoader loader) {
+        Class<?>[] types = ctor.getParameterTypes();
+        Object[] args = new Object[types.length];
+
+        for (int i = 0; i < types.length; i++) {
+            String typeName = types[i].getName();
+            if (typeName.endsWith(".IEventBus")) {
+                Object bus = createEventBus(loader);
+                if (bus == null || !types[i].isInstance(bus)) {
+                    return null;
+                }
+                args[i] = bus;
+            } else {
+                // 暂不支持的参数类型，放弃这个构造器
+                return null;
+            }
+        }
+        return args;
+    }
+
+    /**
+     * 用加载器自带的事件总线创建实例
+     *
+     * 说明：Forge 与 NeoForge 都提供 BusBuilder，优先用环境里的真实实现，
+     * 不自己造替身，避免和后续事件派发对不上。
+     *
+     * @param loader 环境加载器
+     * @return 事件总线；不可用返回 null
+     */
+    private static Object createEventBus(ClassLoader loader) {
+        String[] builders = {
+                "net.minecraftforge.eventbus.api.BusBuilder",
+                "net.neoforged.bus.api.BusBuilder"
+        };
+        for (String name : builders) {
+            try {
+                Class<?> builderType = Class.forName(name, true, loader);
+                Object builder = builderType.getMethod("builder").invoke(null);
+                return builder.getClass().getMethod("build").invoke(builder);
+            } catch (Throwable ignored) {
+                // 换下一家；都没有就返回 null，由调用方放弃该构造器
+            }
+        }
+        return null;
     }
 
     /**
@@ -266,95 +511,460 @@ public final class ModDiscovery {
      * @return 发现结果，无法识别清单的 jar 不返回
      */
     public static List<DiscoveredMod> scan(List<Path> jars) {
-        List<DiscoveredMod> found = new ArrayList<>();
+        return scan(jars, null);
+    }
+
+    /**
+     * 扫描一组 jar，按房间选择清单，并把内嵌 jar 里的模组一并纳入
+     *
+     * 文档依据：Fabric 的 jar-in-jar 规范、Forge / NeoForge 的 jarjar 约定、
+     *           11 号文档 3.3 节（请求来源）
+     *
+     * 房间与清单的对应：
+     *   · fabric   优先 fabric.mod.json，让通用 jar 走 Fabric 入口
+     *   · forge    优先 mods.toml
+     *   · neoforge 优先 neoforge.mods.toml
+     *   · 其余     保持原顺序（新清单 → fabric → neoforge → forge）
+     * 通用 jar（一份 jar 带三套清单）因此能各回各家，不会被先命中的清单抢走。
+     *
+     * 内嵌 jar：
+     *   · 与顶层一样解析清单与入口，标签写成 "外层.jar!/META-INF/jars/x.jar"
+     *   · 同 modId 只保留先出现的（顶层先于内嵌），跳过数写进 ScanResult
+     *
+     * @param jars    沙盒里的 jar
+     * @param roomKey 房间键：fabric / forge / neoforge / newfog；可为空
+     * @return 发现结果
+     */
+    public static List<DiscoveredMod> scan(List<Path> jars, String roomKey) {
+        return scanDetailed(jars, roomKey).mods;
+    }
+
+    /**
+     * 扫描并返回统计
+     *
+     * @param jars    沙盒里的 jar
+     * @param roomKey 房间键，可为空
+     * @return 发现结果与统计
+     */
+    public static ScanResult scanDetailed(List<Path> jars, String roomKey) {
+        Deduper deduper = new Deduper();
+        int nestedJars = 0;
+        int nestedFound = 0;
+
         for (Path jar : jars) {
-            DiscoveredMod mod = readOne(jar);
-            if (mod != null) {
-                found.add(mod);
+            String jarName = jar.getFileName().toString();
+            try (ZipFile zip = new ZipFile(jar.toFile())) {
+                DiscoveredMod top = readOne(new ZipAccess(zip), jarName, roomKey);
+                if (top != null) {
+                    deduper.add(top);
+                }
+
+                NestedJars.Result nested = NestedJars.load(zip);
+                nestedJars += nested.jars.size();
+                for (NestedJars.NestedJar child : nested.jars) {
+                    DiscoveredMod mod = readOne(new MapAccess(child.entries),
+                            jarName + "!/" + child.path, roomKey);
+                    if (mod != null) {
+                        nestedFound++;
+                        deduper.add(mod);
+                    }
+                }
+            } catch (IOException e) {
+                System.out.println(PREFIX + "读取模组失败: " + jarName + "，" + e.getMessage());
             }
         }
-        return found;
+
+        int nestedKept = 0;
+        for (DiscoveredMod mod : deduper.mods) {
+            if (mod.jarName.contains("!/")) {
+                nestedKept++;
+            }
+        }
+        if (deduper.duplicates > 0) {
+            System.out.println(PREFIX + "内嵌模组发现 " + nestedFound
+                    + " 个，按「顶层优先、同层取高版本」保留 " + nestedKept
+                    + " 个（替换 " + deduper.replaced + "，跳过 "
+                    + deduper.nestedSkipped + "）");
+        }
+
+        return new ScanResult(deduper.mods, nestedJars, nestedKept,
+                deduper.nestedSkipped, deduper.duplicates, deduper.samples);
+    }
+
+    /**
+     * 按 modId 去重
+     *
+     * 文档依据：Fabric 的 jar-in-jar 规范——外层已提供的模组不再从内嵌 jar 加载；
+     *           内嵌之间同 id 取版本更高者（本项目文档 3.3 的"目标名统一"同理，
+     *           同一个 mod 只能有一份实现）。
+     *
+     * 规则：
+     *   · 新的是顶层、旧的是内嵌 → 用顶层替换内嵌
+     *   · 旧的是顶层 → 跳过新的（无论新旧版本）
+     *   · 两者都是内嵌 → 版本高者胜，版本相同保留先出现的
+     */
+    private static final class Deduper {
+
+        final List<DiscoveredMod> mods = new ArrayList<>();
+        final Map<String, Integer> indexById = new LinkedHashMap<>();
+        final List<String> samples = new ArrayList<>();
+        int duplicates;
+        int nestedSkipped;
+        int replaced;
+
+        /**
+         * 加入一个模组
+         *
+         * @param mod 模组
+         */
+        void add(DiscoveredMod mod) {
+            String id = mod.modId;
+            if (id == null || id.isEmpty()) {
+                mods.add(mod);
+                return;
+            }
+            Integer at = indexById.get(id);
+            if (at == null) {
+                indexById.put(id, mods.size());
+                mods.add(mod);
+                return;
+            }
+
+            DiscoveredMod existing = mods.get(at);
+            boolean newTop = !isNested(mod);
+            boolean oldTop = !isNested(existing);
+            duplicates++;
+
+            if (oldTop) {
+                skip(mod, id, "保留顶层 " + existing.jarName);
+                return;
+            }
+            if (!newTop) {
+                if (compareVersion(mod.version, existing.version) > 0) {
+                    mods.set(at, mod);
+                    replaced++;
+                    sample("同 id 保留高版本: " + id + " " + existing.version
+                            + " → " + mod.version + "（" + mod.jarName + "）");
+                } else {
+                    skip(mod, id, "版本不高于已保留的 " + existing.version);
+                }
+                return;
+            }
+
+            // 新的是顶层、旧的是内嵌：顶层永远压过内嵌
+            mods.set(at, mod);
+            replaced++;
+            sample("同 id 用顶层替换内嵌: " + id + "（" + existing.jarName + " → "
+                    + mod.jarName + "）");
+        }
+
+        /**
+         * 记一次跳过
+         *
+         * @param mod    被跳过的模组
+         * @param id     modId
+         * @param reason 原因
+         */
+        private void skip(DiscoveredMod mod, String id, String reason) {
+            if (isNested(mod)) {
+                nestedSkipped++;
+            }
+            sample("跳过重复模组 id: " + id + "（" + mod.jarName + "，" + reason + "）");
+            System.out.println(PREFIX + "跳过重复模组 id: " + id + "（" + mod.jarName + "）");
+        }
+
+        /**
+         * 记一条样例
+         *
+         * @param text 描述
+         */
+        private void sample(String text) {
+            if (samples.size() < 5) {
+                samples.add(text);
+            }
+        }
+
+        /**
+         * 是否来自内嵌 jar
+         *
+         * @param mod 模组
+         * @return 内嵌返回 true
+         */
+        private static boolean isNested(DiscoveredMod mod) {
+            return mod.jarName != null && mod.jarName.contains("!/");
+        }
+
+        /**
+         * 比较版本，高者胜
+         *
+         * @param left  新版本
+         * @param right 旧版本
+         * @return 正数表示新版本更高
+         */
+        private static int compareVersion(String left, String right) {
+            try {
+                return com.newfogl.loader.version.ModVersion.parse(left)
+                        .compareTo(com.newfogl.loader.version.ModVersion.parse(right));
+            } catch (RuntimeException e) {
+                return String.valueOf(left).compareTo(String.valueOf(right));
+            }
+        }
+    }
+
+    /**
+     * 一次扫描的统计
+     */
+    public static final class ScanResult {
+
+        /** 发现结果（已按 modId 去重） */
+        public final List<DiscoveredMod> mods;
+        /** 内嵌 jar 数 */
+        public final int nestedJars;
+        /** 保留下来的内嵌模组数 */
+        public final int nestedMods;
+        /** 因 modId 重复被跳过的内嵌模组数 */
+        public final int nestedSkipped;
+        /** 因 modId 重复被跳过的总数（含顶层） */
+        public final int duplicates;
+        /** 跳过样例，最多 5 条 */
+        public final List<String> samples;
+
+        ScanResult(List<DiscoveredMod> mods, int nestedJars, int nestedMods,
+                   int nestedSkipped, int duplicates, List<String> samples) {
+            this.mods = List.copyOf(mods);
+            this.nestedJars = nestedJars;
+            this.nestedMods = nestedMods;
+            this.nestedSkipped = nestedSkipped;
+            this.duplicates = duplicates;
+            this.samples = List.copyOf(samples);
+        }
     }
 
     /**
      * 读取单个 jar 的清单
      *
-     * @param jar jar 文件
+     * @param access  条目访问器（顶层 jar 或内嵌 jar）
+     * @param jarName 日志用的标签
+     * @param roomKey 房间键，可为空
      * @return 发现结果；没有任何可识别清单时返回 null
      */
-    private static DiscoveredMod readOne(Path jar) {
-        String jarName = jar.getFileName().toString();
-
-        try (ZipFile zip = new ZipFile(jar.toFile())) {
-            // 1. 自有清单优先：入口类写得最明确
-            String text = readEntry(zip, META_NEWFOG);
-            if (text != null) {
-                List<Entrypoint> entrypoints = new ArrayList<>();
-                String entry = extractJsonString(text, "entrypoint");
-                if (entry != null && !entry.isBlank()) {
-                    entrypoints.add(new Entrypoint("main", entry.trim()));
-                }
-                return new DiscoveredMod(jarName,
-                        extractJsonString(text, "id"),
-                        extractJsonString(text, "version"),
-                        entrypoints,
-                        META_NEWFOG);
+    private static DiscoveredMod readOne(JarAccess access, String jarName, String roomKey) {
+        for (String manifest : manifestOrder(roomKey)) {
+            String text;
+            try {
+                text = access.read(manifest);
+            } catch (IOException e) {
+                System.out.println(PREFIX + "读取清单失败: " + jarName + "/" + manifest
+                        + "，" + e.getMessage());
+                return null;
             }
-
-            // 2. Fabric 清单：main 与 client 都收，交给初始化阶段分别调用
-            text = readEntry(zip, META_FABRIC);
-            if (text != null) {
-                List<Entrypoint> entrypoints = new ArrayList<>();
-                for (String className : extractEntrypoints(text, "main")) {
-                    entrypoints.add(new Entrypoint("main", className));
-                }
-                for (String className : extractEntrypoints(text, "client")) {
-                    entrypoints.add(new Entrypoint("client", className));
-                }
-                return new DiscoveredMod(jarName,
-                        extractJsonString(text, "id"),
-                        extractJsonString(text, "version"),
-                        entrypoints,
-                        META_FABRIC);
+            if (text == null) {
+                continue;
             }
+            return modOf(manifest, text, access, jarName);
+        }
+        return null;
+    }
 
-            // 3. Forge / NeoForge：清单只声明 modId，入口靠 @Mod 注解，
-            //    本类不做注解扫描，所以只报发现、不给入口
-            text = readEntry(zip, META_NEOFORGE);
-            if (text != null) {
-                return new DiscoveredMod(jarName,
-                        extractTomlModId(text), null, List.of(), META_NEOFORGE);
+    /**
+     * 按清单生成模组记录
+     *
+     * @param manifest 清单名
+     * @param text     清单文本
+     * @param access   条目访问器
+     * @param jarName  标签
+     * @return 模组记录
+     */
+    private static DiscoveredMod modOf(String manifest, String text,
+                                       JarAccess access, String jarName) {
+        if (META_NEWFOG.equals(manifest)) {
+            List<Entrypoint> entrypoints = new ArrayList<>();
+            String entry = extractJsonString(text, "entrypoint");
+            if (entry != null && !entry.isBlank()) {
+                entrypoints.add(new Entrypoint("main", entry.trim()));
             }
+            return new DiscoveredMod(jarName,
+                    extractJsonString(text, "id"),
+                    extractJsonString(text, "version"),
+                    entrypoints, META_NEWFOG);
+        }
 
-            text = readEntry(zip, META_FORGE);
-            if (text != null) {
-                return new DiscoveredMod(jarName,
-                        extractTomlModId(text), null, List.of(), META_FORGE);
+        if (META_FABRIC.equals(manifest)) {
+            List<Entrypoint> entrypoints = new ArrayList<>();
+            for (String className : extractEntrypoints(text, "preLaunch")) {
+                entrypoints.add(new Entrypoint("preLaunch", className));
             }
+            for (String className : extractEntrypoints(text, "main")) {
+                entrypoints.add(new Entrypoint("main", className));
+            }
+            for (String className : extractEntrypoints(text, "client")) {
+                entrypoints.add(new Entrypoint("client", className));
+            }
+            return new DiscoveredMod(jarName,
+                    extractJsonString(text, "id"),
+                    extractJsonString(text, "version"),
+                    entrypoints, META_FABRIC);
+        }
 
-            return null;
+        // Forge / NeoForge：清单只声明 modId，入口类靠 @Mod 注解
+        return new DiscoveredMod(jarName,
+                extractTomlModId(text), null,
+                scanModAnnotations(access), manifest);
+    }
 
-        } catch (IOException e) {
-            System.out.println(PREFIX + "读取模组失败: " + jarName + "，" + e.getMessage());
-            return null;
+    /**
+     * 清单的查找顺序
+     *
+     * @param roomKey 房间键，可为空
+     * @return 清单名数组
+     */
+    private static String[] manifestOrder(String roomKey) {
+        if (roomKey == null || roomKey.isEmpty()) {
+            return DEFAULT_MANIFEST_ORDER;
+        }
+        switch (roomKey.toLowerCase(java.util.Locale.ROOT)) {
+            case "fabric":
+                return FABRIC_MANIFEST_ORDER;
+            case "forge":
+                return FORGE_MANIFEST_ORDER;
+            case "neoforge":
+                return NEOFORGE_MANIFEST_ORDER;
+            default:
+                return DEFAULT_MANIFEST_ORDER;
         }
     }
 
     /**
-     * 读 jar 内的文本条目
+     * 扫一个 jar 里所有 class，找出被 @Mod 标注的入口类
      *
-     * @param zip  已打开的 jar
-     * @param name 条目名
-     * @return 文本；条目不存在返回 null
-     * @throws IOException 读取失败
+     * 只认类级别注解，不看方法注解：入口类由加载器实例化，事件订阅方法不用我们调。
+     *
+     * @param access 条目访问器
+     * @return 入口列表，类型为 mod；一个都没有时返回空列表
      */
-    private static String readEntry(ZipFile zip, String name) throws IOException {
-        ZipEntry entry = zip.getEntry(name);
-        if (entry == null) {
-            return null;
+    private static List<Entrypoint> scanModAnnotations(JarAccess access) {
+        List<Entrypoint> entrypoints = new ArrayList<>();
+        for (String name : access.classEntries()) {
+            byte[] bytes;
+            try {
+                bytes = access.readBytes(name);
+            } catch (IOException e) {
+                continue;
+            }
+            if (bytes == null || !ModAnnotationScanner.hasModAnnotation(bytes)) {
+                continue;
+            }
+            entrypoints.add(new Entrypoint("mod",
+                    name.substring(0, name.length() - ".class".length())
+                            .replace('/', '.')));
         }
-        try (InputStream in = zip.getInputStream(entry)) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        return entrypoints;
+    }
+
+    /**
+     * 条目访问器：把顶层 jar 与内嵌 jar 统一成同一套读取方式
+     */
+    private interface JarAccess {
+
+        /**
+         * 读文本条目
+         *
+         * @param name 条目名
+         * @return 文本；不存在返回 null
+         * @throws IOException 读取失败
+         */
+        String read(String name) throws IOException;
+
+        /**
+         * 读字节条目
+         *
+         * @param name 条目名
+         * @return 字节；不存在返回 null
+         * @throws IOException 读取失败
+         */
+        byte[] readBytes(String name) throws IOException;
+
+        /**
+         * 类文件条目
+         *
+         * @return 以 .class 结尾的条目名
+         */
+        List<String> classEntries();
+    }
+
+    /**
+     * 顶层 jar 的访问器
+     */
+    private static final class ZipAccess implements JarAccess {
+
+        private final ZipFile zip;
+
+        ZipAccess(ZipFile zip) {
+            this.zip = zip;
+        }
+
+        @Override
+        public String read(String name) throws IOException {
+            byte[] bytes = readBytes(name);
+            return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
+        }
+
+        @Override
+        public byte[] readBytes(String name) throws IOException {
+            ZipEntry entry = zip.getEntry(name);
+            if (entry == null || entry.isDirectory()) {
+                return null;
+            }
+            try (InputStream in = zip.getInputStream(entry)) {
+                return in.readAllBytes();
+            }
+        }
+
+        @Override
+        public List<String> classEntries() {
+            List<String> names = new ArrayList<>();
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                if (!entry.isDirectory() && entry.getName().endsWith(".class")) {
+                    names.add(entry.getName());
+                }
+            }
+            return names;
+        }
+    }
+
+    /**
+     * 内嵌 jar 的访问器（条目已在内存里）
+     */
+    private static final class MapAccess implements JarAccess {
+
+        private final Map<String, byte[]> entries;
+
+        MapAccess(Map<String, byte[]> entries) {
+            this.entries = entries;
+        }
+
+        @Override
+        public String read(String name) {
+            byte[] bytes = entries.get(name);
+            return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
+        }
+
+        @Override
+        public byte[] readBytes(String name) {
+            return entries.get(name);
+        }
+
+        @Override
+        public List<String> classEntries() {
+            List<String> names = new ArrayList<>();
+            for (String name : entries.keySet()) {
+                if (name.endsWith(".class")) {
+                    names.add(name);
+                }
+            }
+            return names;
         }
     }
 
@@ -445,8 +1055,14 @@ public final class ModDiscovery {
      * @return 可调用的方法；没有返回 null
      */
     private static Method findInitMethod(Class<?> entry, String type) {
-        String[] names = "client".equals(type)
-                ? CLIENT_INIT_METHODS : MAIN_INIT_METHODS;
+        String[] names;
+        if ("client".equals(type)) {
+            names = CLIENT_INIT_METHODS;
+        } else if ("preLaunch".equals(type)) {
+            names = PRE_LAUNCH_INIT_METHODS;
+        } else {
+            names = MAIN_INIT_METHODS;
+        }
         for (String name : names) {
             try {
                 Method method = entry.getDeclaredMethod(name);

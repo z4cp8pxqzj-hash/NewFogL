@@ -15,22 +15,24 @@ import java.util.List;
  *   · 游戏进程（Java 17）启动后由 GameBootstrap 创建本类
  *
  * 职责：
- *   · 持有共享层类路径，后续由它唯一定义原版类、补丁类、共享接口与 Mixin 运行时
+ *   · 持有共享层类路径，由它唯一定义原版类、补丁类、共享接口与 Mixin 运行时
  *   · 集中维护共享白名单，供环境加载器查询，避免前缀散落在多个类里
  *   · 共享类父优先；非共享类只交给父加载器，本加载器不越权定义
  *
  * 不负责：
  *   · 环境隔离（由 NewFogEnvironmentClassLoader 负责）
  *   · 模组扫描与入口调用（由 bootstrap\ModDiscovery 负责）
- *   · 转换管线与审批关卡（第二阶段接入，本阶段只留位置）
+ *   · 转换管线与审批关卡（下一步接入，届时在 findClass 的读字节与
+ *     defineClass 之间插入）
  *
  * 被依赖：
  *   · NewFogEnvironmentClassLoader - 作为三家环境的共同父加载器
  *   · GameBootstrap - 创建唯一实例
  *
- * 第一阶段说明：
- *   · 共享层类路径允许为空，此时共享类仍由系统类加载器提供
- *   · findClass 暂不定义类，等共享层类路径与转换管线接入后再实现
+ * 类路径来源：
+ *   · sharedUrls 来自 newfog-sandbox.json 的 sharedLibs
+ *   · SRG 基座模式下由启动器填入 srg jar，原版类就只由本加载器定义
+ *   · sharedUrls 为空时退回父加载器，保持旧行为可用
  */
 public class NewFogSharedClassLoader extends ClassLoader {
 
@@ -78,6 +80,13 @@ public class NewFogSharedClassLoader extends ClassLoader {
     private final URL[] sharedUrls;
     private final List<String> definedClasses;
 
+    /** 运行期审批关卡；为 null 表示本次不启用审批 */
+    private final RuntimeApprovalGate approvalGate;
+
+    /** 打开的共享层 jar，按 URL 缓存，避免每读一个类都重新打开 */
+    private final java.util.Map<String, java.util.zip.ZipFile> jarCache =
+            new java.util.HashMap<>();
+
     /**
      * @param sharedName 日志名，建议使用 NewFogSharedClassLoader-1
      * @param sharedUrls 共享层类路径；第一阶段允许为空
@@ -86,10 +95,44 @@ public class NewFogSharedClassLoader extends ClassLoader {
     public NewFogSharedClassLoader(String sharedName,
                                    URL[] sharedUrls,
                                    ClassLoader parent) {
+        this(sharedName, sharedUrls, parent, null);
+    }
+
+    /**
+     * 带运行期审批的共享父
+     *
+     * @param sharedName   日志名
+     * @param sharedUrls   共享层类路径
+     * @param parent       父加载器
+     * @param approvalGate 审批关卡；null 表示不启用
+     */
+    public NewFogSharedClassLoader(String sharedName,
+                                   URL[] sharedUrls,
+                                   ClassLoader parent,
+                                   RuntimeApprovalGate approvalGate) {
         super(parent);
         this.sharedName = sharedName;
         this.sharedUrls = sharedUrls == null ? new URL[0] : sharedUrls.clone();
         this.definedClasses = Collections.synchronizedList(new ArrayList<>());
+        this.approvalGate = approvalGate;
+    }
+
+    /**
+     * 审批摘要
+     *
+     * @return 形如 审批通过 123 / 拒绝 0；未启用审批返回空串
+     */
+    public String approvalSummary() {
+        return approvalGate == null ? "" : approvalGate.summary();
+    }
+
+    /**
+     * 审批拒绝样例
+     *
+     * @return 最多 20 条；未启用审批返回空列表
+     */
+    public List<String> approvalRejectSamples() {
+        return approvalGate == null ? List.of() : approvalGate.rejectSamples();
     }
 
     public String getSharedName() {
@@ -195,7 +238,6 @@ public class NewFogSharedClassLoader extends ClassLoader {
 
                 try {
                     Class<?> c = findClass(name);
-                    definedClasses.add(name);
                     if (resolve) {
                         resolveClass(c);
                     }
@@ -229,10 +271,111 @@ public class NewFogSharedClassLoader extends ClassLoader {
 
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
-        // 第一阶段：共享层类路径与转换管线尚未接入，本加载器不定义任何类。
-        // 共享类仍由系统类加载器提供；第二阶段在这里读取 sharedUrls，
-        // 走“读取字节 → 转换 → 审批 → defineClass”的流程。
-        throw new ClassNotFoundException(name + "（共享层尚未接入类路径）");
+        // 原版类与共享类由本加载器唯一定义（11 号文档 2.2 / 2.4 节）。
+        // 非共享类不在这里定义，避免越权。
+        if (!isSharedClass(name)) {
+            throw new ClassNotFoundException(name + "（不属于共享层）");
+        }
+
+        byte[] data = readClassBytes(name.replace('.', '/') + ".class");
+        if (data == null) {
+            throw new ClassNotFoundException(name + "（共享层类路径里没有）");
+        }
+
+        // 原版类必须先过审批：未登记或字节与基线不一致一律拒绝。
+        // 强制点就在这里——defineClass 之前（文档 3.6 节）
+        if (approvalGate != null && isVanillaClass(name)) {
+            RuntimeApprovalGate.Decision decision = approvalGate.check(name, data);
+            if (decision != RuntimeApprovalGate.Decision.ALLOW) {
+                System.out.println("[NewFog] 审批拒绝 " + name + "（" + decision + "）");
+                throw new ClassNotFoundException(name + "（审批拒绝: " + decision + "）");
+            }
+        }
+
+        definePackageIfNeeded(name);
+        Class<?> defined = defineClass(name, data, 0, data.length);
+        definedClasses.add(name);
+        return defined;
+    }
+
+    /**
+     * 从共享层类路径读一个 class 的字节
+     *
+     * @param resourcePath 形如 net/minecraft/client/Main.class
+     * @return 字节；找不到返回 null
+     */
+    private byte[] readClassBytes(String resourcePath) {
+        for (URL url : sharedUrls) {
+            byte[] data = readFrom(url, resourcePath);
+            if (data != null) {
+                return data;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 从一个 URL 读资源
+     *
+     * 支持文件系统 jar 与普通目录两种形态；其它协议一律跳过，
+     * 避免把网络 URL 引入游戏进程。
+     *
+     * @param url          共享层条目
+     * @param resourcePath 资源路径
+     * @return 字节；读不到返回 null
+     */
+    private byte[] readFrom(URL url, String resourcePath) {
+        try {
+            String text = url.toString();
+            if (text.startsWith("file:") && text.toLowerCase(java.util.Locale.ROOT).endsWith(".jar")) {
+                String key = text;
+                java.util.zip.ZipFile zip = jarCache.get(key);
+                if (zip == null) {
+                    java.nio.file.Path path = java.nio.file.Path.of(url.toURI());
+                    zip = new java.util.zip.ZipFile(path.toFile());
+                    jarCache.put(key, zip);
+                }
+                java.util.zip.ZipEntry entry = zip.getEntry(resourcePath);
+                if (entry == null) {
+                    return null;
+                }
+                try (java.io.InputStream in = zip.getInputStream(entry)) {
+                    return in.readAllBytes();
+                }
+            }
+
+            if (text.startsWith("file:")) {
+                java.nio.file.Path dir = java.nio.file.Path.of(url.toURI());
+                java.nio.file.Path file = dir.resolve(resourcePath);
+                return java.nio.file.Files.isRegularFile(file)
+                        ? java.nio.file.Files.readAllBytes(file) : null;
+            }
+            return null;
+        } catch (Exception e) {
+            // 单个条目读失败按"没有"处理，由调用方继续找下一个 URL
+            return null;
+        }
+    }
+
+    /**
+     * 按需定义包
+     *
+     * @param className 类名
+     */
+    private void definePackageIfNeeded(String className) {
+        int lastDot = className.lastIndexOf('.');
+        if (lastDot <= 0) {
+            return;
+        }
+        String packageName = className.substring(0, lastDot);
+        if (getDefinedPackage(packageName) != null) {
+            return;
+        }
+        try {
+            definePackage(packageName, null, null, null, null, null, null, null);
+        } catch (IllegalArgumentException ignored) {
+            // 并发下另一线程已定义同名包，忽略
+        }
     }
 
     @Override

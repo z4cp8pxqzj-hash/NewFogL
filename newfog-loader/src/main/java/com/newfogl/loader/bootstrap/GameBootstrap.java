@@ -1,7 +1,15 @@
 package com.newfogl.loader.bootstrap;
 
+import com.newfogl.loader.approval.ApprovalPlan;
+import com.newfogl.loader.approval.ApprovalPlanReader;
+import com.newfogl.loader.approval.TransformScanner;
+import com.newfogl.loader.bootstrap.mapping.IntermediaryMappings;
+import com.newfogl.loader.bootstrap.mapping.MojangSrgMappings;
+import com.newfogl.loader.bootstrap.mapping.NameMapper;
+import com.newfogl.loader.mixin.MixinEngine;
 import com.newfogl.loader.sandbox.NewFogEnvironmentClassLoader;
 import com.newfogl.loader.sandbox.NewFogSharedClassLoader;
+import com.newfogl.loader.sandbox.RuntimeApprovalGate;
 import com.newfogl.loader.util.Json;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
@@ -12,10 +20,12 @@ import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -127,12 +137,27 @@ public final class GameBootstrap {
         final List<Path> libs;
         /** 模组 jar */
         final List<Path> mods;
+        /** 计划里声明的映射种类：none / intermediary / mojang_srg */
+        final String remap;
+        /** 是否由宿主自己负责，代理挂载时必须跳过 */
+        final boolean hostOwned;
 
         Room(String key, String name, List<Path> libs, List<Path> mods) {
+            this(key, name, libs, mods, "none", false);
+        }
+
+        Room(String key, String name, List<Path> libs, List<Path> mods, String remap) {
+            this(key, name, libs, mods, remap, false);
+        }
+
+        Room(String key, String name, List<Path> libs, List<Path> mods,
+             String remap, boolean hostOwned) {
             this.key = key;
             this.name = name;
             this.libs = libs;
             this.mods = mods;
+            this.remap = remap == null ? "none" : remap;
+            this.hostOwned = hostOwned;
         }
 
         /**
@@ -156,13 +181,24 @@ public final class GameBootstrap {
      */
     private static final class Plan {
 
+        /** libraries 目录，游戏进程靠它找 intermediary 映射表；可为空 */
+        final Path librariesDir;
         /** 共享层类路径 */
         final List<Path> sharedLibs;
+        /** 审批单文件；为空表示运行期不启用审批 */
+        final Path approvalPlan;
         /** 房间列表 */
         final List<Room> rooms;
 
-        Plan(List<Path> sharedLibs, List<Room> rooms) {
+        Plan(Path librariesDir, List<Path> sharedLibs, List<Room> rooms) {
+            this(librariesDir, sharedLibs, null, rooms);
+        }
+
+        Plan(Path librariesDir, List<Path> sharedLibs, Path approvalPlan,
+             List<Room> rooms) {
+            this.librariesDir = librariesDir;
             this.sharedLibs = sharedLibs;
+            this.approvalPlan = approvalPlan;
             this.rooms = rooms;
         }
 
@@ -185,19 +221,31 @@ public final class GameBootstrap {
             plan = planFromDirs(modsDir);
         }
 
-        // 无模组时保持系统类加载器；有模组时换成共享父
-        ClassLoader gameLoader = ClassLoader.getSystemClassLoader();
+        // B 路线地基：先把 intermediaries 与 SRG 两张映射表读进来。
+        // B2/B3 靠 intermediary 翻 Fabric 模组，B5 靠 SRG 翻 Forge / NeoForge 模组
+        prepareMappings(plan.librariesDir);
+        prepareSrgMappings(plan.librariesDir);
 
-        if (plan.isEmpty()) {
-            System.out.println(PREFIX + "部署区没有模组，直接启动游戏");
+        // 无模组且无共享层时保持系统类加载器；
+        // 只要计划里有共享层类路径（SRG 基座），就必须建共享父来定义原版类
+        // （11 号文档 2.2 节：原版类只能由共享父定义）
+        ClassLoader gameLoader = ClassLoader.getSystemClassLoader();
+        boolean needShared = !plan.isEmpty() || !plan.sharedLibs.isEmpty();
+
+        if (!needShared) {
+            System.out.println(PREFIX + "部署区没有模组且无共享层，直接启动游戏");
         } else {
             // 先把所有房间扫一遍：模组入口里可能查 FabricLoader，
             // 在任何一个入口被实例化之前，模组清单必须已经注入
             List<List<ModDiscovery.DiscoveredMod>> discovered = new ArrayList<>();
             List<ModContainer> containers = new ArrayList<>();
 
+            // 动态分析：记录真实初始化顺序、耗时与结果
+            LoadOrderRecorder recorder = new LoadOrderRecorder();
+
             for (Room room : plan.rooms) {
-                List<ModDiscovery.DiscoveredMod> mods = ModDiscovery.scan(room.mods);
+                List<ModDiscovery.DiscoveredMod> mods =
+                        ModDiscovery.scan(room.mods, room.key);
                 discovered.add(mods);
 
                 for (ModDiscovery.DiscoveredMod mod : mods) {
@@ -210,34 +258,57 @@ public final class GameBootstrap {
             FabricLoader.getInstance().newfoglRegister(gameDirOf(gameArgs), containers);
 
             // 共享父只建一个：原版类、共享接口和后续转换后的类都由它定义。
-            // 第一阶段共享层类路径为空，共享类仍由系统类加载器提供。
+            // 审批单存在时，defineClass 之前多一道校验（文档 3.6 节）
+            ApprovalPlan approval = readApprovalPlan(plan.approvalPlan);
+            RuntimeApprovalGate gate = approval == null
+                    ? null : new RuntimeApprovalGate(approval);
             NewFogSharedClassLoader shared = new NewFogSharedClassLoader(
-                    "NewFogSharedClassLoader-1", toUrls(plan.sharedLibs), gameLoader);
+                    "NewFogSharedClassLoader-1", toUrls(plan.sharedLibs),
+                    gameLoader, gate);
             gameLoader = shared;
 
             System.out.println(PREFIX + "共享父已建立，房间 " + plan.rooms.size()
                     + " 个，共享层 jar " + plan.sharedLibs.size() + " 个");
+            reportApprovalOnExit(shared);
 
             for (int i = 0; i < plan.rooms.size(); i++) {
                 Room room = plan.rooms.get(i);
 
-                // 每家一个环境，parent 都是共享父，彼此不可见
+                // 每家一个环境，parent 都是共享父，彼此不可见；
+                // 名字空间各用各的：Fabric 房间走 intermediary → 混淆名，
+                // Forge / NeoForge 的 Mojang + SRG 映射在 B5 阶段接
                 NewFogEnvironmentClassLoader environment =
                         new NewFogEnvironmentClassLoader(
-                                room.name, toUrls(room.classpath()), shared);
+                                room.name, toUrls(room.classpath()), shared,
+                                mapperFor(room.remap));
 
                 System.out.println(PREFIX + "沙盒 " + room.name
                         + " 装载 " + room.mods.size() + " 个模组、"
                         + room.libs.size() + " 个加载器库");
 
+                // Mixin 必须在模组初始化前接好：模组类一被加载就会走到注入
+                prepareMixin(room, approval, environment);
+
                 // 模组静态代码可能用上下文类加载器找资源，初始化前切到本环境
                 ClassLoader previous = environment.applyContextClassLoader();
                 try {
-                    ModDiscovery.initMods(room.name, environment, discovered.get(i));
+                    ModDiscovery.initMods(room.name, environment, discovered.get(i), recorder);
                 } finally {
                     NewFogEnvironmentClassLoader.restoreContextClassLoader(previous);
                 }
+
+                String remap = environment.remapSummary();
+                if (!remap.isEmpty()) {
+                    System.out.println(PREFIX + "沙盒 " + room.name + " " + remap);
+                }
+                String mixin = environment.mixinSummary();
+                if (!mixin.isEmpty()) {
+                    System.out.println(PREFIX + "沙盒 " + room.name + " " + mixin);
+                }
             }
+
+            // 全部房间初始化完再落盘：报告里是"真实发生过的顺序"
+            recorder.write(loadOrderFile(planFile));
 
             // 主线程后续取上下文类加载器时落到共享父，不再指向某一家环境
             Thread.currentThread().setContextClassLoader(shared);
@@ -247,6 +318,339 @@ public final class GameBootstrap {
         Class<?> mainClass = Class.forName(MAIN_CLASS, true, gameLoader);
         mainClass.getMethod("main", String[].class)
                 .invoke(null, (Object) gameArgs.toArray(new String[0]));
+    }
+
+    /**
+     * 在官方宿主进程里挂载额外房间
+     *
+     * 文档依据：11 号文档 3.1 节（共享层与环境层）、03 号文档 12.3 节（启动路径接管）
+     *
+     * 说明：
+     *   · 只在 -javaagent 的 premain 里调用（见 HostAgent）
+     *   · Fabric 房间必须跳过：宿主是官方 Fabric 加载器，重复初始化会重复注册
+     *   · 不注入 FabricLoader 清单，也不切主线程上下文类加载器：
+     *     主线程随后要交给宿主，动了会干扰它的类加载
+     *
+     * @param planFile 沙盒计划文件
+     * @return 至少挂载了一个房间返回 true
+     */
+    public static boolean attachExtraRooms(Path planFile) {
+        if (planFile == null || !Files.isRegularFile(planFile)) {
+            System.out.println(PREFIX + "计划文件不存在，宿主不挂载额外房间: " + planFile);
+            return false;
+        }
+
+        Plan plan = readPlan(planFile.toString());
+        if (plan.isEmpty()) {
+            System.out.println(PREFIX + "计划为空，宿主不挂载额外房间");
+            return false;
+        }
+
+        prepareMappings(plan.librariesDir);
+        prepareSrgMappings(plan.librariesDir);
+
+        // 父加载器用系统类加载器：宿主进程的原版类与加载器库都在系统类路径上
+        NewFogSharedClassLoader shared = new NewFogSharedClassLoader(
+                "NewFogSharedClassLoader-Host-1",
+                toUrls(plan.sharedLibs),
+                ClassLoader.getSystemClassLoader());
+
+        LoadOrderRecorder recorder = new LoadOrderRecorder();
+        // 房间键必须唯一：重复会让同一个模组被扫两遍、入口被调两次
+        Set<String> seenKeys = new HashSet<>();
+        int attached = 0;
+
+        for (Room room : plan.rooms) {
+            if (room.hostOwned) {
+                System.out.println(PREFIX + "跳过宿主负责的房间: " + room.key);
+                continue;
+            }
+            if (room.mods.isEmpty()) {
+                continue;
+            }
+            if (!seenKeys.add(room.key.toLowerCase(Locale.ROOT))) {
+                System.out.println(PREFIX + "计划里房间键重复，跳过重复项: " + room.key);
+                continue;
+            }
+
+            NewFogEnvironmentClassLoader environment =
+                    new NewFogEnvironmentClassLoader(
+                            room.name, toUrls(room.classpath()), shared,
+                            mapperFor(room.remap));
+
+            System.out.println(PREFIX + "宿主挂载 " + room.name
+                    + "，模组 " + room.mods.size() + " 个、加载器库 "
+                    + room.libs.size() + " 个");
+
+            ClassLoader previous = environment.applyContextClassLoader();
+            try {
+                ModDiscovery.initMods(room.key, environment,
+                        ModDiscovery.scan(room.mods, room.key), recorder);
+            } finally {
+                NewFogEnvironmentClassLoader.restoreContextClassLoader(previous);
+            }
+
+            String remap = environment.remapSummary();
+            if (!remap.isEmpty()) {
+                System.out.println(PREFIX + "宿主房间 " + room.name + " " + remap);
+            }
+            attached++;
+        }
+
+        if (attached == 0) {
+            return false;
+        }
+
+        recorder.write(loadOrderFile(planFile.toString()));
+        System.out.println(PREFIX + "宿主进程额外挂载 " + attached + " 个房间");
+        return true;
+    }
+
+    /**
+     * 进程退出时打印审批摘要
+     *
+     * 说明：游戏主循环会一直阻塞，审批计数只能在退出时汇总，
+     * 所以挂一个关闭钩子，保证日志里一定有这道关卡的最终结果。
+     *
+     * @param shared 共享父
+     */
+    private static void reportApprovalOnExit(NewFogSharedClassLoader shared) {
+        if (shared.approvalSummary().isEmpty()) {
+            return;
+        }
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            System.out.println(PREFIX + "审批摘要: " + shared.approvalSummary());
+            for (String sample : shared.approvalRejectSamples()) {
+                System.out.println(PREFIX + "审批拒绝样例: " + sample);
+            }
+        }, "NewFog-Approval-Report"));
+    }
+
+    /**
+     * 载入审批单
+     *
+     * 文档依据：11 号文档 3.4 节（审批单是运行期的输入）、3.6 节（运行期审批）
+     *
+     * 说明：
+     *   · 审批单不存在时返回 null，保持旧行为，不阻断启动
+     *   · 读取失败只提示，不启用审批（宁可少一道关卡，也不让游戏起不来）
+     *
+     * @param planFile 审批单路径，可为空
+     * @return 审批单；不启用时返回 null
+     */
+    private static ApprovalPlan readApprovalPlan(Path planFile) {
+        if (planFile == null) {
+            return null;
+        }
+        if (!Files.isRegularFile(planFile)) {
+            System.out.println(PREFIX + "审批单不存在，运行期不启用审批: " + planFile);
+            return null;
+        }
+        try {
+            ApprovalPlan plan = ApprovalPlanReader.read(planFile);
+            String shortFingerprint = plan.fingerprint.length() > 8
+                    ? plan.fingerprint.substring(0, 8) : plan.fingerprint;
+            System.out.println(PREFIX + "审批单已载入: 类 " + plan.size()
+                    + " 个，步骤 " + plan.stepCount() + " 条，指纹 " + shortFingerprint);
+            return plan;
+        } catch (IOException | RuntimeException e) {
+            System.out.println(PREFIX + "审批单读取失败，运行期不启用审批: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /** Mixin 引擎是进程级单例，只能绑定一个房间的类加载器 */
+    private static boolean mixinReady;
+
+    /**
+     * 给一个房间接上 Mixin 引擎
+     *
+     * 文档依据：11 号文档 3.3 节（修改原版类必须经 NewFog）、
+     *           3.6 节（定义前按审批单执行）、5.1 节交付 6
+     *
+     * 说明：
+     *   · 只处理审批单里 kind=MIXIN 且裁决为通过的步骤，目标按 loader 归到房间
+     *   · 没有目标或没有配置时什么都不做，类加载路径完全不变（默认不改现有行为）
+     *   · Mixin 的配置与混入类通过环境加载器查资源，内嵌 jar 里的也能读到
+     *   · 引擎只能绑一个类加载器，第二个房间有目标时明确跳过并打日志
+     *
+     * @param room        房间
+     * @param approval    审批单，可为空
+     * @param environment 本房间环境加载器
+     */
+    private static void prepareMixin(Room room, ApprovalPlan approval,
+                                     NewFogEnvironmentClassLoader environment) {
+        Set<String> targets = approval == null
+                ? Set.of() : approval.mixinTargets(room.key);
+        if (targets.isEmpty()) {
+            return;
+        }
+        if (mixinReady) {
+            System.out.println(PREFIX + "Mixin 引擎已绑定其他房间，跳过 " + room.name
+                    + " 的 " + targets.size() + " 个目标");
+            return;
+        }
+
+        List<String> configs = TransformScanner.configNames(room.mods);
+        if (configs.isEmpty()) {
+            System.out.println(PREFIX + "Mixin 目标 " + targets.size()
+                    + " 个，但 " + room.name + " 没有配置，跳过");
+            return;
+        }
+
+        try {
+            MixinEngine.initialize(environment, null, targets);
+            for (String config : configs) {
+                MixinEngine.addConfiguration(config);
+            }
+            mixinReady = true;
+            System.out.println(PREFIX + "Mixin 已接入 " + room.name
+                    + "：目标 " + targets.size() + " 个，配置 " + configs.size() + " 份");
+        } catch (Throwable t) {
+            // 依赖缺失或引擎初始化失败只让 Mixin 不生效，不能让类加载路径崩掉
+            System.out.println(PREFIX + "Mixin 初始化失败 " + room.name + ": " + t);
+        }
+    }
+
+    /**
+     * 已载入的 intermediary 映射表
+     *
+     * B2/B3 阶段的环境类加载器会用它做重映射；为空表示当前环境没有映射数据
+     */
+    private static IntermediaryMappings mappings;
+
+    /**
+     * 已载入的 Mojang 官方名 + SRG 映射表
+     *
+     * B5 阶段：Forge / NeoForge 房间用它把模组的官方类名与 SRG 成员名翻成混淆名。
+     * 为空表示没装 Forge / NeoForge，或安装产物里缺映射数据
+     */
+    private static MojangSrgMappings srgMappings;
+
+    /**
+     * 载入 intermediary 映射表
+     *
+     * 说明：
+     *   · 映射表来自 Fabric 安装产物里的 libraries\net\fabricmc\intermediary\*
+     *   · 找不到只打一行日志，不阻断启动：重映射是 B 路线的增强，不是启动前提
+     *
+     * @param librariesDir libraries 目录，可为空
+     */
+    private static void prepareMappings(Path librariesDir) {
+        if (librariesDir == null) {
+            System.out.println(PREFIX + "计划里没有 libraries 目录，跳过映射表加载");
+            return;
+        }
+
+        Path root = librariesDir.resolve("net").resolve("fabricmc").resolve("intermediary");
+        if (!Files.isDirectory(root)) {
+            System.out.println(PREFIX + "没有 intermediary 映射表，重映射暂不可用（未装 Fabric 时会这样）");
+            return;
+        }
+
+        Path jar = null;
+        try (Stream<Path> stream = Files.walk(root, 3)) {
+            jar = stream
+                    .filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString()
+                            .toLowerCase(Locale.ROOT).endsWith(".jar"))
+                    .sorted()
+                    .findFirst()
+                    .orElse(null);
+        } catch (IOException e) {
+            System.out.println(PREFIX + "查找映射表失败: " + e.getMessage());
+            return;
+        }
+
+        if (jar == null) {
+            System.out.println(PREFIX + "intermediary 目录里没有 jar，重映射暂不可用");
+            return;
+        }
+
+        try {
+            long startedAt = System.nanoTime();
+            mappings = IntermediaryMappings.load(jar);
+            long millis = (System.nanoTime() - startedAt) / 1_000_000L;
+            System.out.println(PREFIX + "映射表已载入: 类 " + mappings.classCount()
+                    + " / 字段 " + mappings.fieldCount()
+                    + " / 方法 " + mappings.methodCount()
+                    + "，耗时 " + millis + " ms（" + jar.getFileName() + "）");
+        } catch (IOException | RuntimeException e) {
+            System.out.println(PREFIX + "映射表解析失败: " + e.getMessage());
+            mappings = null;
+        }
+    }
+
+    /**
+     * 载入 Mojang 官方名 + SRG 映射表
+     *
+     * 说明：
+     *   · 数据来自 Forge / NeoForge 安装产物：
+     *     libraries\de\oceanlabs\mcp\mcp_config\* 的 joined.tsrg
+     *     libraries\net\minecraft\client\* 的 client-*-mappings.txt
+     *   · 找不到只打一行日志，不阻断启动：没装 Forge 时本来就该没有
+     *
+     * @param librariesDir libraries 目录，可为空
+     */
+    private static void prepareSrgMappings(Path librariesDir) {
+        if (librariesDir == null) {
+            System.out.println(PREFIX + "计划里没有 libraries 目录，跳过 SRG 映射表加载");
+            return;
+        }
+
+        try {
+            long startedAt = System.nanoTime();
+            srgMappings = MojangSrgMappings.load(librariesDir);
+            long millis = (System.nanoTime() - startedAt) / 1_000_000L;
+            System.out.println(PREFIX + "SRG 映射表已载入: 类 " + srgMappings.classCount()
+                    + " / 字段 " + srgMappings.fieldCount()
+                    + " / 方法 " + srgMappings.methodCount()
+                    + "，耗时 " + millis + " ms");
+        } catch (IOException | RuntimeException e) {
+            System.out.println(PREFIX + "SRG 映射表解析失败: " + e.getMessage());
+            srgMappings = null;
+        }
+    }
+
+    /**
+     * 取某个房间要用的名字翻译表
+     *
+     * @param loaderKey 房间键：forge / neoforge / fabric / newfog
+     * @return 翻译表；该房间暂不做重映射时返回 null
+     */
+    private static NameMapper mapperFor(String remap) {
+        // 计划里写明每个房间用哪种映射，这里只做种类到实现的映射，
+        // 不猜房间键：换一家加载器、加一种映射都不用改这里
+        if ("intermediary".equalsIgnoreCase(remap)) {
+            return mappings;
+        }
+        if ("mojang_srg".equalsIgnoreCase(remap)) {
+            return srgMappings;
+        }
+        return null;
+    }
+
+    /**
+     * 取当前已载入的映射表
+     *
+     * @return 映射表；没载入时返回 null
+     */
+    static IntermediaryMappings mappings() {
+        return mappings;
+    }
+
+    /**
+     * 动态报告的落地路径：与沙盒计划放同一目录
+     *
+     * @param planFile 计划文件路径，可为空
+     * @return 报告路径；没有计划文件时返回 null（只打摘要）
+     */
+    private static Path loadOrderFile(String planFile) {
+        if (planFile == null || planFile.isEmpty()) {
+            return null;
+        }
+        Path dir = Path.of(planFile).getParent();
+        return dir == null ? null : dir.resolve(LoadOrderRecorder.FILE_NAME);
     }
 
     /**
@@ -261,18 +665,22 @@ public final class GameBootstrap {
      */
     private static Plan readPlan(String planFile) {
         if (planFile == null || planFile.isEmpty()) {
-            return new Plan(List.of(), List.of());
+            return new Plan(null, List.of(), List.of());
         }
 
         Path file = Path.of(planFile);
         if (!Files.isRegularFile(file)) {
             System.out.println(PREFIX + "沙盒计划不存在: " + planFile + "，退回按目录扫描");
-            return new Plan(List.of(), List.of());
+            return new Plan(null, List.of(), List.of());
         }
 
         try {
             Map<String, Object> root = Json.parseObject(file);
             List<Path> sharedLibs = readPaths(Json.array(root, "sharedLibs"));
+
+            // libraries 目录：后面几阶段要在这里找 intermediary 映射表与 ASM
+            String librariesText = Json.string(root, "librariesDir", "");
+            Path librariesDir = librariesText.isEmpty() ? null : Path.of(librariesText);
 
             List<Room> rooms = new ArrayList<>();
             for (Object item : Json.array(root, "rooms")) {
@@ -292,17 +700,23 @@ public final class GameBootstrap {
                 if (libs.isEmpty() && mods.isEmpty()) {
                     continue;
                 }
-                rooms.add(new Room(key, name, libs, mods));
+                rooms.add(new Room(key, name, libs, mods,
+                        Json.string(node, "remap", "none"),
+                        Json.bool(node, "hostOwned", false)));
             }
+
+            // 审批单：存在才启用运行期审批，缺失时保持旧行为
+            String approvalText = Json.string(root, "approvalPlan", "");
+            Path approvalPlan = approvalText.isEmpty() ? null : Path.of(approvalText);
 
             System.out.println(PREFIX + "读取沙盒计划 " + file.getFileName()
                     + "：房间 " + rooms.size() + " 个");
-            return new Plan(sharedLibs, rooms);
+            return new Plan(librariesDir, sharedLibs, approvalPlan, rooms);
 
         } catch (IOException | RuntimeException e) {
             // 计划坏了不能让游戏起不来，退回部署区目录扫描即可
             System.out.println(PREFIX + "读取沙盒计划失败: " + e.getMessage() + "，退回按目录扫描");
-            return new Plan(List.of(), List.of());
+            return new Plan(null, List.of(), List.of());
         }
     }
 
@@ -345,7 +759,7 @@ public final class GameBootstrap {
             rooms.add(new Room(entry.getKey(), sandboxName(entry.getKey()),
                     List.of(), entry.getValue()));
         }
-        return new Plan(List.of(), rooms);
+        return new Plan(null, List.of(), rooms);
     }
 
     /**

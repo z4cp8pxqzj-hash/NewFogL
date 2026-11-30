@@ -73,6 +73,10 @@ public final class LoaderPipeline {
             ResolveStage.Result resolved = ResolveStage.resolve(context, mods);
             StateReporter.state("RESOLVE_DONE", "PASS");
 
+            // 静态分析：分类统计 + 依赖拓扑给出的加载顺序 + 环组，
+            // 写成 newfog-analysis.json，进游戏前就能查
+            LoadOrderReportWriter.write(context, mods, resolved.loadOrder, resolved.cycleGroups);
+
             // ---------- 阶段 6：沙盒规划 ----------
             StateReporter.state("SANDBOX_START", "");
             DeployStage.Sandbox sandbox = DeployStage.planSandbox(context, mods);
@@ -83,7 +87,13 @@ public final class LoaderPipeline {
             DeployStage.Deployed deployed = DeployStage.deploy(context, mods);
             StateReporter.state("DEPLOY_DONE", String.valueOf(deployed.fileCount));
 
-            // ---------- 阶段 8.5：三大加载器静默安装 ----------
+            // ---------- 阶段 8.5：预转换（文档 3.5 节，默认关闭） ----------
+            // 把 fabric 房间统一到 SRG 并落盘；未启用时只打一行日志
+            StateReporter.state("PRETRANSFORM_START", "");
+            PreTransformStage.run(context);
+            StateReporter.state("PRETRANSFORM_DONE", "");
+
+            // ---------- 阶段 8.6：三大加载器静默安装 ----------
             // 共存模式下三家一起准备，只为房间里有模组的那几家跑安装器；
             // 某一家失败只降级该房间，全部失败才按退出码 8 中止
             StateReporter.state("INSTALL_START", "");

@@ -51,13 +51,35 @@ public final class SandboxPlanWriter {
         public final List<Path> libs;
         /** 模组 jar（部署区里属于这个房间的） */
         public final List<Path> mods;
+        /** 该房间需要的映射种类：none / intermediary / mojang_srg */
+        public final String remap;
+        /**
+         * 该房间是否由宿主自己负责
+         *
+         * 走官方 Fabric 宿主时 fabric 房间归宿主，代理看到这个标记必须跳过，
+         * 不能靠"房间键是 fabric"的隐式判断，否则以后加房间容易重复初始化
+         */
+        public final boolean hostOwned;
 
         public Room(String loader, String classLoaderName,
                     List<Path> libs, List<Path> mods) {
+            this(loader, classLoaderName, libs, mods, "none", false);
+        }
+
+        public Room(String loader, String classLoaderName,
+                    List<Path> libs, List<Path> mods, String remap) {
+            this(loader, classLoaderName, libs, mods, remap, false);
+        }
+
+        public Room(String loader, String classLoaderName,
+                    List<Path> libs, List<Path> mods, String remap,
+                    boolean hostOwned) {
             this.loader = loader;
             this.classLoaderName = classLoaderName;
             this.libs = libs == null ? List.of() : List.copyOf(libs);
             this.mods = mods == null ? List.of() : List.copyOf(mods);
+            this.remap = remap == null ? "none" : remap;
+            this.hostOwned = hostOwned;
         }
 
         /**
@@ -75,6 +97,7 @@ public final class SandboxPlanWriter {
      *
      * @param cacheDir    缓存目录
      * @param gameVersion 游戏版本
+     * @param librariesDir libraries 目录；游戏进程靠它找 intermediary 映射表
      * @param sharedLibs  共享父的类路径；第一阶段为空，原版由系统类路径提供
      * @param rooms       房间列表
      * @param logger      日志
@@ -82,8 +105,10 @@ public final class SandboxPlanWriter {
      */
     public static Path write(Path cacheDir,
                              String gameVersion,
+                             Path librariesDir,
                              List<Path> sharedLibs,
                              List<Room> rooms,
+                             Path approvalPlan,
                              NewFogLogger logger) {
         if (cacheDir == null) {
             return null;
@@ -95,7 +120,13 @@ public final class SandboxPlanWriter {
             StringBuilder sb = new StringBuilder();
             sb.append("{\n");
             sb.append("  \"gameVersion\": \"").append(esc(gameVersion)).append("\",\n");
+            sb.append("  \"librariesDir\": \"")
+                    .append(esc(librariesDir == null ? "" : slash(librariesDir)))
+                    .append("\",\n");
             sb.append("  \"sharedLibs\": ").append(pathArray(sharedLibs)).append(",\n");
+            sb.append("  \"approvalPlan\": \"")
+                    .append(esc(approvalPlan == null ? "" : slash(approvalPlan)))
+                    .append("\",\n");
             sb.append("  \"rooms\": [\n");
 
             List<Room> kept = new ArrayList<>();
@@ -113,6 +144,8 @@ public final class SandboxPlanWriter {
                 sb.append("      \"loader\": \"").append(esc(room.loader)).append("\",\n");
                 sb.append("      \"classLoaderName\": \"")
                         .append(esc(room.classLoaderName)).append("\",\n");
+                sb.append("      \"remap\": \"").append(esc(room.remap)).append("\",\n");
+                sb.append("      \"hostOwned\": ").append(room.hostOwned).append(",\n");
                 sb.append("      \"libs\": ").append(pathArray(room.libs)).append(",\n");
                 sb.append("      \"mods\": ").append(pathArray(room.mods)).append("\n");
                 sb.append("    }");
