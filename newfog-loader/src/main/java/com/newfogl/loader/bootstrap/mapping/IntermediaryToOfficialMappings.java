@@ -1,0 +1,250 @@
+package com.newfogl.loader.bootstrap.mapping;
+
+import java.io.IOException;
+import java.nio.file.Path;
+
+/**
+ * IntermediaryToOfficialMappings - Fabric 名 到 官方名 + SRG 的对照表
+ *
+ * 文档依据：11 号文档 3.1 节（共享层与环境层）、B6 阶段（统一运行时命名空间）
+ *
+ * 【重要】这个类运行在游戏进程侧，不在加载器侧。
+ *
+ * 职责：
+ *   · 把 Fabric 模组里的 intermediary 类名、成员名、描述符翻成"官方类名 + SRG 成员名"
+ *   · 也就是把 Fabric 模组送进 Forge 原生运行时命名空间
+ *
+ * 不负责：
+ *   · 读取 class 文件与改写字节码（由 NewFogClassRemapper 负责）
+ *   · 读取中间的两张表（由 IntermediaryMappings 与 MojangSrgMappings 负责）
+ *   · mixin refmap 的重生成（后续阶段单独处理）
+ *
+ * 依赖：
+ *   · IntermediaryMappings - intermediary ↔ 混淆
+ *   · MojangSrgMappings    - 官方 ↔ 混淆，以及混淆成员 → SRG
+ *
+ * 被依赖：
+ *   · 部署期的 Fabric 模组转换器
+ *
+ * 为什么需要：
+ *   · 项目定下"官方 + SRG"作为唯一运行时命名空间（Forge 的原生运行时）
+ *   · Forge / NeoForge 模组在这个空间里零转换；Fabric 模组必须一次性转进来
+ *   · 转换发生在部署期，运行时不翻译：模组落盘后就是官方名，加载器只管装载
+ *
+ * 链路：
+ *   · 类：intermediary --(tiny)--> 混淆 --(mappings.txt)--> 官方
+ *   · 成员：intermediary --(tiny)--> 混淆成员名 --(tsrg)--> SRG 名
+ *   · 描述符：intermediary 描述符 --(tiny)--> 混淆描述符 --(mappings.txt)--> 官方描述符
+ *
+ * @author NewFogL
+ * @since 1.0.0
+ */
+public final class IntermediaryToOfficialMappings implements NameMapper {
+
+    private final IntermediaryMappings intermediary;
+    private final MojangSrgMappings srg;
+
+    /** (intermediary 成员名 + 官方描述符) → SRG 名；空串表示同名对应多个 SRG 名 */
+    private java.util.Map<String, String> fieldSignatureCache;
+    private java.util.Map<String, String> methodSignatureCache;
+
+    private IntermediaryToOfficialMappings(IntermediaryMappings intermediary,
+                                           MojangSrgMappings srg) {
+        this.intermediary = intermediary;
+        this.srg = srg;
+    }
+
+    /**
+     * 载入转换链
+     *
+     * @param intermediaryJar Fabric 的 intermediary jar
+     * @param librariesDir     libraries 目录（提供 mcp_config 与官方映射）
+     * @return 对照表
+     * @throws IOException 任一数据文件缺失或格式不对
+     */
+    public static IntermediaryToOfficialMappings load(Path intermediaryJar,
+                                                      Path librariesDir) throws IOException {
+        if (intermediaryJar == null || !java.nio.file.Files.isRegularFile(intermediaryJar)) {
+            throw new IOException("找不到 intermediary jar: " + intermediaryJar);
+        }
+        return new IntermediaryToOfficialMappings(
+                IntermediaryMappings.load(intermediaryJar),
+                MojangSrgMappings.load(librariesDir));
+    }
+
+    @Override
+    public String mapClass(String internalName) {
+        String obf = intermediary.classToObf(internalName);
+        return obf == null ? null : srg.officialClassOfObf(obf);
+    }
+
+    /**
+     * 类名：intermediary → 混淆
+     *
+     * 只给诊断用：调用方据此区分"tiny 表里没有这个类"和
+     * "tiny 有类名、但官方映射里查不到对应名字"两种未解析原因。
+     *
+     * @param internalName intermediary 内部名
+     * @return 混淆内部名；tiny 表里没有返回 null
+     */
+    public String obfClassOf(String internalName) {
+        return intermediary.classToObf(internalName);
+    }
+
+    @Override
+    public String mapField(String ownerInternal, String name, String desc) {
+        String obfOwner = intermediary.classToObf(ownerInternal);
+        if (obfOwner == null) {
+            return null;
+        }
+        String obfName = intermediary.fieldToObf(ownerInternal, name, desc);
+        return obfName == null ? null : srg.srgFieldOfObf(obfOwner, obfName);
+    }
+
+    @Override
+    public String mapMethod(String ownerInternal, String name, String desc) {
+        String obfOwner = intermediary.classToObf(ownerInternal);
+        if (obfOwner == null) {
+            return null;
+        }
+        String obfName = intermediary.methodToObf(ownerInternal, name, desc);
+        if (obfName == null) {
+            return null;
+        }
+        // tsrg 的方法表按混淆描述符建键，先把 intermediary 描述符翻过去
+        return srg.srgMethodOfObf(obfOwner, obfName, intermediary.descToObf(desc));
+    }
+
+    /**
+     * 描述符：intermediary → 官方
+     *
+     * @param intDesc intermediary 描述符
+     * @return 官方描述符
+     */
+    public String officialDescOfIntermediary(String intDesc) {
+        return srg.officialDescOfObf(intermediary.descToObf(intDesc));
+    }
+
+    /**
+     * 字段的签名对照：intermediary 成员名 + 官方描述符 → SRG 名
+     *
+     * refmap 与部分 accesswidener 行不带 owner，只能按签名反查。
+     * 同一个签名对应多个 SRG 名时值写成空串，调用方据此拒绝而不是猜。
+     *
+     * @return 只读对照表
+     */
+    public java.util.Map<String, String> fieldSrgBySignature() {
+        if (fieldSignatureCache == null) {
+            fieldSignatureCache = buildSignatureCache(intermediary.fieldEntries(), false);
+        }
+        return java.util.Collections.unmodifiableMap(fieldSignatureCache);
+    }
+
+    /**
+     * 方法的签名对照，作用同上
+     *
+     * @return 只读对照表
+     */
+    public java.util.Map<String, String> methodSrgBySignature() {
+        if (methodSignatureCache == null) {
+            methodSignatureCache = buildSignatureCache(intermediary.methodEntries(), true);
+        }
+        return java.util.Collections.unmodifiableMap(methodSignatureCache);
+    }
+
+    /**
+     * 建签名对照表
+     *
+     * @param entries intermediary 键表，键形如 owner.name:desc
+     * @param isMethod true 处理方法，false 处理字段
+     * @return 签名 → SRG 名
+     */
+    private java.util.Map<String, String> buildSignatureCache(
+            java.util.Map<String, String> entries, boolean isMethod) {
+        java.util.Map<String, String> cache = new java.util.HashMap<>();
+        for (String key : entries.keySet()) {
+            String[] parts = splitKey(key);
+            if (parts == null) {
+                continue;
+            }
+            String srgName = isMethod
+                    ? mapMethod(parts[0], parts[1], parts[2])
+                    : mapField(parts[0], parts[1], parts[2]);
+            if (srgName == null) {
+                continue;
+            }
+
+            String signature = parts[1] + ':' + officialDescOfIntermediary(parts[2]);
+            String existing = cache.get(signature);
+            if (existing == null) {
+                cache.put(signature, srgName);
+            } else if (!existing.equals(srgName)) {
+                cache.put(signature, "");
+            }
+        }
+        return cache;
+    }
+
+    /**
+     * 把 owner.name:desc 拆成三段
+     *
+     * @param key 键
+     * @return {owner, name, desc}；格式不对返回 null
+     */
+    private static String[] splitKey(String key) {
+        if (key == null) {
+            return null;
+        }
+        int colon = key.lastIndexOf(':');
+        if (colon < 0) {
+            return null;
+        }
+        int dot = key.lastIndexOf('.', colon);
+        if (dot < 0) {
+            return null;
+        }
+        return new String[]{
+                key.substring(0, dot),
+                key.substring(dot + 1, colon),
+                key.substring(colon + 1)
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // 规模统计
+    // ------------------------------------------------------------------
+
+    /** intermediary 类映射条数 */
+    public int classCount() {
+        return intermediary.classCount();
+    }
+
+    /** 字段映射条数 */
+    public int fieldCount() {
+        return intermediary.fieldCount();
+    }
+
+    /** 方法映射条数 */
+    public int methodCount() {
+        return intermediary.methodCount();
+    }
+
+    // ------------------------------------------------------------------
+    // 自检用的只读入口（同包内可见，不对外暴露）
+    // ------------------------------------------------------------------
+
+    /** intermediary 类名表，自检取样用 */
+    java.util.Map<String, String> classEntries() {
+        return intermediary.classEntries();
+    }
+
+    /** 字段对照表，自检取样用 */
+    java.util.Map<String, String> fieldEntries() {
+        return intermediary.fieldEntries();
+    }
+
+    /** 方法对照表，自检取样用 */
+    java.util.Map<String, String> methodEntries() {
+        return intermediary.methodEntries();
+    }
+}
