@@ -38,6 +38,7 @@
 #include "NFDialog.h"
 #include "InstanceWidgets.h"
 #include "ModManagePage.h"
+#include "ModBrowserPage.h"
 #include "ExportPage.h"
 #include "NFTheme.h"
 #include "core/PathResolver.h"
@@ -155,6 +156,9 @@ void InstanceSettingsPage::setInstanceName(const QString& instanceName) {
     }
     if (exportPage_) {
         exportPage_->setInstanceName(instanceName);
+    }
+    if (browsePage_) {
+        browsePage_->setInstanceName(instanceName);
     }
 
     // 切到另一个实例时回到概览，避免停留在上个实例看过的子页
@@ -375,6 +379,24 @@ void InstanceSettingsPage::setupUi() {
     pageStack_->addWidget(modPage_);
     exportPage_ = new ExportPage(pageStack_);
     pageStack_->addWidget(exportPage_);
+
+    // 下载 Mod 是页面栈里的第 5 页（索引 4），不占导航行：
+    // 只能从 Mod 管理的「浏览下载」按钮进来，返回时回到 Mod 管理页
+    browsePage_ = new ModBrowserPage(pageStack_);
+    pageStack_->addWidget(browsePage_);
+
+    connect(modPage_, &ModManagePage::browseRequested, this, [this]() {
+        browsePage_->setInstanceName(currentInstanceName_);
+        pageStack_->setCurrentWidget(browsePage_);
+    });
+
+    connect(browsePage_, &ModBrowserPage::backRequested, this, [this]() {
+        // 走导航行而不是直接 setCurrentWidget，让侧边底片也滑回“Mod 管理”
+        navList_->setCurrentRow(2);
+    });
+
+    connect(browsePage_, &ModBrowserPage::modDownloaded,
+            modPage_, &ModManagePage::reloadFromDisk);
 
     // 导出：选好保存位置后在后台打包，避免阻塞界面
     connect(exportPage_, &ExportPage::exportRequested, this, [this]() {

@@ -203,11 +203,13 @@ namespace NewFogL {
         std::string sourceDir = cacheDir + "\\" + dirName;
 
         // mods 是唯一的例外：游戏读的是加载器的部署区。
-        // 共存模式下部署区按加载器分子目录（forge / neoforge / fabric / newfog），
-        // 房间由 GameBootstrap 按子目录划分，所以这里链到部署区根目录，
-        // 不再按实例声明的单一加载器挑子目录
+        // 当前宿主是 Fabric（intermediary 重映射只有 Knot 会做），而 Fabric 只扫
+        // mods 这一层、不进子目录，所以 mods 指向部署区里的 fabric 房间，
+        // 用户打开 mods 目录也能直接看到 jar
         if (dirName == "mods") {
-            sourceDir = cacheDir + "\\mods-deployed";
+            const std::string hostDir = cacheDir + "\\mods-deployed\\fabric";
+            sourceDir = FileUtil::exists(hostDir) ? hostDir
+                                                  : cacheDir + "\\mods-deployed";
         }
 
         // 游戏读取地（目标）：versions\{name}\{dir}

@@ -69,6 +69,24 @@ public:
      */
     void setInstanceName(const QString& instanceName);
 
+    /**
+     * 重新扫描 mods 目录
+     *
+     * 供外层在下载页返回、或别处新增文件后调用
+     */
+    void reloadFromDisk();
+
+signals:
+    /**
+     * 请求打开在线下载页
+     *
+     * 下载页在 InstanceSettingsPage 的页面栈里，本页不自己建窗口，
+     * 只把请求抛给外层，由外层切换页面
+     */
+    void browseRequested();
+
+public:
+
 protected:
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dragMoveEvent(QDragMoveEvent *event) override;

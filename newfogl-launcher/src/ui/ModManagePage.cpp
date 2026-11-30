@@ -30,7 +30,6 @@
 #include "NFButton.h"
 #include "NFDialog.h"
 #include "NFTheme.h"
-#include "ModBrowserDialog.h"
 #include "resource/ModJarReader.h"
 #include "core/PathResolver.h"
 #include "fs/FileUtil.h"
@@ -223,9 +222,8 @@ void ModManagePage::setupUi() {
             dlg.exec();
             return;
         }
-        ModBrowserDialog dlg(instanceName_, this);
-        connect(&dlg, &ModBrowserDialog::modDownloaded, this, &ModManagePage::reloadMods);
-        dlg.exec();
+        // 下载页是 InstanceSettingsPage 页面栈里的一个页面，这里只发请求
+        emit browseRequested();
     });
 
     btnRefresh_ = new NFButton("刷新", toolbar);
@@ -469,6 +467,10 @@ void ModManagePage::setupStyle() {
             font-weight: bold;
         }
     )"));
+}
+
+void ModManagePage::reloadFromDisk() {
+    reloadMods();
 }
 
 void ModManagePage::reloadMods() {

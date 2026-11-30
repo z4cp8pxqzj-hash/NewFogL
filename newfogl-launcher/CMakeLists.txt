@@ -144,8 +144,8 @@ set(SOURCES
     src/ui/MultiVersionDialog.cpp
     src/ui/ModManagePage.h
     src/ui/ModManagePage.cpp
-    src/ui/ModBrowserDialog.h
-    src/ui/ModBrowserDialog.cpp
+    src/ui/ModBrowserPage.h
+    src/ui/ModBrowserPage.cpp
     src/ui/ExportPage.h
     src/ui/ExportPage.cpp
     src/ui/SettingsPage.h

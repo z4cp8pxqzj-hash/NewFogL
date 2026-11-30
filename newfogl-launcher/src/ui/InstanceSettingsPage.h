@@ -12,6 +12,7 @@ class QLineEdit;
 class QTextEdit;
 class NFButton;
 class ModManagePage;
+class ModBrowserPage;
 class ExportPage;
 
 /**
@@ -108,6 +109,7 @@ private:
     QListWidget    *navList_;
     QStackedWidget *pageStack_;
     ModManagePage  *modPage_    = nullptr;
+    ModBrowserPage *browsePage_ = nullptr;
     ExportPage     *exportPage_ = nullptr;
 
     QString currentInstanceName_ = "未选择实例";
