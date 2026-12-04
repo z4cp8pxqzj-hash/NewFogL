@@ -1,0 +1,34 @@
+package com.newfogl.loader.version;
+
+/**
+ * LoaderVersion - 加载器自身的版本号（单一来源）
+ *
+ * 文档依据：02 号接口文档 2.1 节（启动器调用加载器）、
+ *           AGENTS 11.1（启动大改动必须加版本号）
+ *
+ * 职责：
+ *   · 给日志、版本 json、libraries 坐标提供同一个版本号
+ *
+ * 不负责：
+ *   · 模组版本解析（由 ModVersion 负责）
+ *   · 游戏版本或文档版本
+ *
+ * 升级规则：
+ *   · 启动接口、启动管线、外部接入方式的大改动 → 次版本号 +1
+ *   · 只修 bug、不改对外行为 → 修订号 +1
+ *   · 改完同步 docs/02 的变更记录与 AGENTS.md
+ *
+ * @author NewFogL
+ * @since 1.0.0
+ */
+public final class LoaderVersion {
+
+    /** 加载器名为版本 json 的 launcherVersion 提供取值 */
+    public static final String NAME = "NewFogL";
+
+    /** 加载器版本；1.1.0 起加入外部启动器接口 */
+    public static final String VERSION = "1.1.0";
+
+    private LoaderVersion() {
+    }
+}

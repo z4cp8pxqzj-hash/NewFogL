@@ -6,6 +6,7 @@ import com.newfogl.loader.launcher.LoaderPaths;
 import com.newfogl.loader.launcher.LoaderPipeline;
 import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.log.NewFogLogger;
+import com.newfogl.loader.version.LoaderVersion;
 
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
@@ -62,7 +63,8 @@ public final class Main {
         int exitCode = EXIT_INTERNAL_ERROR;
         try {
             logger = new NewFogLogger(paths.logFile);
-            logger.info(LogModule.Launcher, "New Fog Loader v1.0.0 (Java 21)");
+            logger.info(LogModule.Launcher,
+                    "New Fog Loader v" + LoaderVersion.VERSION + " (Java 21)");
             logger.info(LogModule.Launcher, "实例: " + arguments.instance);
             logger.info(LogModule.Launcher, "mods 目录: " + paths.modsDir);
             logger.info(LogModule.Launcher, "游戏目录: " + paths.gameDir);
