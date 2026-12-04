@@ -38,6 +38,14 @@ import java.util.concurrent.ConcurrentHashMap;
  *   · 启动 Mixin 引擎（由 MixinEngine 负责）
  *   · 注入点的试用与裁决（后续接入审批单）
  *
+ * 依赖：
+ *   · sponge-mixin 的 MixinServiceAbstract - 服务基类
+ *   · 环境类加载器 - 查类与读资源的入口
+ *
+ * 被依赖：
+ *   · MixinEngine - 初始化前调用 configure
+ *   · sponge-mixin - 通过 META-INF/services 发现本服务
+ *
  * 为什么必须自己实现：
  *   sponge-mixin 自带的服务都绑定 LaunchWrapper / ModLauncher / Knot，
  *   NewFog 的环境是普通 URLClassLoader 之上的兄弟加载器，没有这些宿主。
@@ -81,6 +89,8 @@ public final class NewFogMixinService extends MixinServiceAbstract {
      * 配置类与字节来源
      *
      * 必须在 MixinBootstrap.init() 之前调用。
+     *
+     * 文档依据：11 号文档 5.1 节交付 6（Mixin 试用）
      *
      * @param loader 本房间的环境类加载器
      * @param source 字节来源，可为空

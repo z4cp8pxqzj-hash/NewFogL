@@ -32,6 +32,13 @@ import java.util.stream.Stream;
  *   · 真实模组与 refmap（下一步接入）
  *   · 类加载器集成（由环境加载器在 defineClass 前调用）
  *
+ * 依赖：
+ *   · MixinEngine - 初始化、登记配置、转换
+ *   · ASM - 现场生成目标类与混入类
+ *
+ * 被依赖：
+ *   · 无（离线自检，由人工或 CI 调用 main）
+ *
  * 用法：
  *   java -cp "newfog-loader\build\classes;newfog-loader\lib\*" \
  *        com.newfogl.loader.mixin.MixinEngineSelfTest
@@ -59,16 +66,16 @@ public final class MixinEngineSelfTest {
         Path dir = Files.createTempDirectory("newfog-mixin-");
         try {
             Map<String, byte[]> classes = new LinkedHashMap<>();
-            classes.put(TARGET, targetClass(TARGET, 1));
-            classes.put(BAD_TARGET, targetClass(BAD_TARGET, 7));
-            classes.put("nf/mixin/WidgetMixin", mixinClass("nf/mixin/WidgetMixin", TARGET, "value"));
+            classes.put(TARGET, createTargetClass(TARGET, 1));
+            classes.put(BAD_TARGET, createTargetClass(BAD_TARGET, 7));
+            classes.put("nf/mixin/WidgetMixin", createMixinClass("nf/mixin/WidgetMixin", TARGET, "value"));
             classes.put("nf/mixin/Widget2Mixin",
-                    mixinClass("nf/mixin/Widget2Mixin", BAD_TARGET, "missing"));
+                    createMixinClass("nf/mixin/Widget2Mixin", BAD_TARGET, "missing"));
 
             writeClass(dir, "nf/mixin/WidgetMixin.class", classes.get("nf/mixin/WidgetMixin"));
             writeClass(dir, "nf/mixin/Widget2Mixin.class", classes.get("nf/mixin/Widget2Mixin"));
-            writeText(dir.resolve("nf.mixins.json"), config("WidgetMixin"));
-            writeText(dir.resolve("nf-bad.mixins.json"), config("Widget2Mixin"));
+            writeText(dir.resolve("nf.mixins.json"), createConfig("WidgetMixin"));
+            writeText(dir.resolve("nf-bad.mixins.json"), createConfig("Widget2Mixin"));
 
             TestLoader mixinLoader = new TestLoader(dir.toUri().toURL(), classes);
 
@@ -214,7 +221,7 @@ public final class MixinEngineSelfTest {
      * @param value        返回值
      * @return 类字节
      */
-    private static byte[] targetClass(String internalName, int value) {
+    private static byte[] createTargetClass(String internalName, int value) {
         ClassWriter writer = new ClassWriter(0);
         writer.visit(CLASS_VERSION, Opcodes.ACC_PUBLIC | Opcodes.ACC_SUPER,
                 internalName, null, "java/lang/Object", null);
@@ -249,7 +256,7 @@ public final class MixinEngineSelfTest {
      * @param methodName   要注入的方法名
      * @return 类字节
      */
-    private static byte[] mixinClass(String internalName, String target, String methodName) {
+    private static byte[] createMixinClass(String internalName, String target, String methodName) {
         ClassWriter writer = new ClassWriter(0);
         writer.visit(CLASS_VERSION, Opcodes.ACC_PUBLIC | Opcodes.ACC_SUPER,
                 internalName, null, "java/lang/Object", null);
@@ -300,7 +307,7 @@ public final class MixinEngineSelfTest {
      * @param mixinClassName 混入类简单名
      * @return 配置文本
      */
-    private static String config(String mixinClassName) {
+    private static String createConfig(String mixinClassName) {
         return "{\n"
                 + "  \"required\": true,\n"
                 + "  \"package\": \"nf.mixin\",\n"

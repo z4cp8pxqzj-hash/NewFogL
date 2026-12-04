@@ -17,6 +17,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * 不负责：
  *   · 任何业务配置（NewFog 自己的配置不走这里）
  *
+ * 依赖：
+ *   · sponge-mixin 的 IGlobalPropertyService - 服务接口
+ *
+ * 被依赖：
+ *   · sponge-mixin - MixinBootstrap.init() 通过 ServiceLoader 发现本服务
+ *
  * 为什么必须有：
  *   sponge-mixin 自带的实现只面向 LaunchWrapper 与 ModLauncher，
  *   在 NewFog 的环境加载器里都加载不了；缺了它 MixinBootstrap.init()
