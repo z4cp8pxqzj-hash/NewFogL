@@ -4,7 +4,7 @@ import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.log.NewFogLogger;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -16,7 +16,7 @@ import java.nio.file.Path;
  * 职责：
  *   · 渲染 .bat 启动脚本
  *   · 脚本调用加载器入口 Main，与启动器点“启动”走同一条路径
- *   · 路径写成相对脚本目录的相对路径，UTF-8 无 BOM，CRLF 换行
+ *   · 路径写成相对脚本目录的相对路径，ANSI（GBK）无 BOM，CRLF 换行
  *
  * 不负责：
  *   · 组装 JVM 参数（由 JvmArgsBuilder 负责）
@@ -70,7 +70,7 @@ public class ScriptGenerator {
         StringBuilder sb = new StringBuilder();
 
         sb.append("@echo off").append(nl);
-        sb.append("chcp 65001 >nul").append(nl);
+        sb.append("chcp 936 >nul").append(nl);
         sb.append("title New FogL - ").append(instanceName).append(nl);
         sb.append(nl);
 
@@ -100,7 +100,7 @@ public class ScriptGenerator {
         sb.append("    pause").append(nl);
         sb.append(")").append(nl);
 
-        Files.writeString(scriptPath, sb.toString(), StandardCharsets.UTF_8);
+        Files.writeString(scriptPath, sb.toString(), Charset.forName("GBK"));
 
         logger.info(LogModule.Launcher, "启动脚本已生成: " + scriptPath.getFileName());
         return scriptPath;

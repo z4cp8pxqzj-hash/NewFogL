@@ -149,7 +149,8 @@ public final class LaunchStage {
                     // 宿主接管主类之前，先把其余房间的计划准备好，
                     // 由代理在 premain 里挂载，不然后面根本没有机会建它们
                     List<SandboxPlanWriter.Room> rooms =
-                            buildRooms(context, install, sandbox, LoaderKind.FABRIC.getKey());
+                            buildRooms(context, install, sandbox,
+                                    LoaderKind.FABRIC.getKey(), false);
                     return launchWithExternalLoader(context, javaPath, memoryArgs,
                             fabric, scriptPath, rooms);
                 }
@@ -210,7 +211,8 @@ public final class LaunchStage {
     private static List<SandboxPlanWriter.Room> buildRooms(LoaderContext context,
                                                            InstallStage.Result install,
                                                            DeployStage.Sandbox sandbox,
-                                                           String hostOwnedLoader) {
+                                                           String hostOwnedLoader,
+                                                           boolean srgMode) {
         // 类加载器名沿用沙盒规划的结果，保证日志和规则文件里能对上
         Map<String, String> names = new HashMap<>();
         if (sandbox != null) {
@@ -242,8 +244,12 @@ public final class LaunchStage {
             }
             boolean hostOwned = hostOwnedLoader != null
                     && hostOwnedLoader.equalsIgnoreCase(kind.getKey());
+            // SRG 基座下所有房间的类已经是 SRG 名，不能再做一次到混淆名的映射，
+            // 否则同一份 jar 会被翻成两套命名空间（11 号文档 3.8 节）
+            String remap = srgMode
+                    ? "none" : status.profile.remap.name().toLowerCase(Locale.ROOT);
             rooms.add(new SandboxPlanWriter.Room(kind.getKey(), name, libs, mods,
-                    status.profile.remap.name().toLowerCase(Locale.ROOT), hostOwned));
+                    remap, hostOwned));
         }
 
         // 识别不出归属的模组住 newfog 房间，没有加载器私有库
@@ -470,19 +476,22 @@ public final class LaunchStage {
         //（11 号文档 2.2 节要求原版类由共享父唯一定义）
         List<Path> sharedBase = List.of();
         List<Path> cpBase = null;
+        boolean srgMode = false;
         if (SrgBase.enabled()) {
             SrgBase.Base base = SrgBase.find(
                     context.paths.cacheDir, context.paths.librariesDir);
             if (base != null) {
                 sharedBase = base.parentJars();
                 cpBase = base.classpathJars();
+                srgMode = true;
                 context.logger.info(LogModule.Game,
                         "基座: " + base.srgJar.getFileName() + " 由共享父定义原版类，"
                                 + base.extraJar.getFileName() + " 只上资源");
             }
         }
 
-        List<SandboxPlanWriter.Room> rooms = buildRooms(context, install, sandbox, null);
+        List<SandboxPlanWriter.Room> rooms = buildRooms(
+                context, install, sandbox, null, srgMode);
         Path planFile = SandboxPlanWriter.write(
                 context.paths.cacheDir,
                 GAME_VERSION,

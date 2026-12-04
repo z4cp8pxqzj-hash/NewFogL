@@ -58,9 +58,15 @@ public final class LoaderPaths {
         this.configPath = args.configPath.toAbsolutePath().normalize();
         this.logFile = args.logFile.toAbsolutePath().normalize();
 
-        Path parent = this.versionsDir.getParent();
-        Path root = (parent != null) ? parent.getParent() : null;
-        this.mcDir = (root != null) ? root : this.versionsDir.getParent();
+        if (args.mcDirOverride != null) {
+            // 外部启动器传入 gameDir 与 .minecraft 根不是"父目录的父目录"关系时，
+            // 由调用方显式给出；自身启动器仍走下面的推导
+            this.mcDir = args.mcDirOverride.toAbsolutePath().normalize();
+        } else {
+            Path parent = this.versionsDir.getParent();
+            Path root = (parent != null) ? parent.getParent() : null;
+            this.mcDir = (root != null) ? root : this.versionsDir.getParent();
+        }
 
         this.gameDir = this.versionsDir;
         this.assetsDir = this.mcDir.resolve("assets");

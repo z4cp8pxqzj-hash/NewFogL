@@ -37,8 +37,10 @@ import java.util.regex.Pattern;
  */
 public final class LaunchCommandBuilder {
 
-    private static final String DEFAULT_LAUNCHER_NAME = "NewFogL";
-    private static final String DEFAULT_LAUNCHER_VERSION = "1.0.0";
+    private static final String DEFAULT_LAUNCHER_NAME =
+            com.newfogl.loader.version.LoaderVersion.NAME;
+    private static final String DEFAULT_LAUNCHER_VERSION =
+            com.newfogl.loader.version.LoaderVersion.VERSION;
     private static final int DEFAULT_WIDTH = 854;
     private static final int DEFAULT_HEIGHT = 480;
     /** 残留占位符清理，避免把 ${xxx} 原样交给游戏 */

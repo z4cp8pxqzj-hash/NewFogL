@@ -86,6 +86,14 @@ public final class PreTransformStage {
         public final String room;
         /** 转换后的 jar 数量 */
         public final int jars;
+        /** 递归转换的内嵌 jar 数 */
+        public final int nestedJars;
+        /** 内嵌 jar 里转换的类数 */
+        public final int nestedClasses;
+        /** 内嵌 jar 读取失败数 */
+        public final int nestedFailed;
+        /** fabric.mod.json 的 jars 字段读不出来的模组数 */
+        public final int manifestUnread;
         /** 发生改名的类数量 */
         public final int remappedClasses;
         /** 改写的名字处数 */
@@ -105,11 +113,17 @@ public final class PreTransformStage {
         /** accesswidener 未能解析的行数 */
         public final int awUnresolved;
 
-        RoomResult(String room, int jars, int remappedClasses, int remappedNames,
+        RoomResult(String room, int jars, int nestedJars, int nestedClasses,
+                   int nestedFailed, int manifestUnread,
+                   int remappedClasses, int remappedNames,
                    int residues, int refmapRewritten, int refmapUnresolved,
                    int awRewritten, int awInherited, int awSignature, int awUnresolved) {
             this.room = room;
             this.jars = jars;
+            this.nestedJars = nestedJars;
+            this.nestedClasses = nestedClasses;
+            this.nestedFailed = nestedFailed;
+            this.manifestUnread = manifestUnread;
             this.remappedClasses = remappedClasses;
             this.remappedNames = remappedNames;
             this.residues = residues;
@@ -188,13 +202,20 @@ public final class PreTransformStage {
                         jar, outDir.resolve(jar.getFileName().toString()),
                         remapper, mapper);
                 stats.add(one);
-            } catch (IOException | RuntimeException e) {
+            } catch (IOException e) {
+                // 模组 jar 本身读不开：模组侧问题，计数并跳过这一个 jar
                 context.logger.warn(LogModule.Deploy,
                         "预转换失败: " + jar.getFileName() + "，" + e.getMessage());
+            } catch (RuntimeException e) {
+                // 转换代码自身抛异常：L4，不降级
+                throw new IllegalStateException(
+                        "预转换内部错误: " + jar.getFileName(), e);
             }
         }
 
         RoomResult result = new RoomResult(TRANSFORM_ROOM, jars.size(),
+                stats.nestedJars, stats.nestedClasses, stats.nestedFailed,
+                stats.manifestUnread,
                 remapper.remappedClasses(), remapper.remappedNames(),
                 stats.residues, stats.refmapRewritten, stats.refmapUnresolved,
                 stats.awRewritten, stats.awInherited, stats.awSignature,
@@ -209,6 +230,9 @@ public final class PreTransformStage {
 
         context.logger.info(LogModule.Deploy,
                 "预转换完成: 类 " + result.remappedClasses
+                        + " / 内嵌 " + result.nestedJars + " jar（" + result.nestedClasses
+                        + " 类，失败 " + result.nestedFailed
+                        + "，清单读不出 " + result.manifestUnread + "）"
                         + " / 名字 " + result.remappedNames
                         + " / 残留 " + result.residues
                         + " / refmap " + result.refmapRewritten
@@ -286,8 +310,8 @@ public final class PreTransformStage {
                         "基座未命中示例: " + base.missedSamples.get(0));
             }
         } catch (IOException | RuntimeException e) {
-            context.logger.error(LogModule.Deploy,
-                    "基座访问转换失败: " + e.getMessage());
+            // 基座转换是我们自己的步骤，失败会让后续审批单与基座不一致（L4）
+            throw new IllegalStateException("基座访问转换失败", e);
         }
     }
 
@@ -349,7 +373,8 @@ public final class PreTransformStage {
                         "审批拒绝示例: " + scan.stats.samples.get(0));
             }
         } catch (IOException | RuntimeException e) {
-            context.logger.error(LogModule.Deploy, "审批单生成失败: " + e.getMessage());
+            // 审批单写不出来，运行期就没有这道关卡，属于我们自己的缺口（L4）
+            throw new IllegalStateException("审批单生成失败", e);
         }
     }
 
@@ -472,6 +497,10 @@ public final class PreTransformStage {
             sb.append("    {\n");
             sb.append("      \"room\": \"").append(r.room).append("\",\n");
             sb.append("      \"jars\": ").append(r.jars).append(",\n");
+            sb.append("      \"nestedJars\": ").append(r.nestedJars).append(",\n");
+            sb.append("      \"nestedClasses\": ").append(r.nestedClasses).append(",\n");
+            sb.append("      \"nestedFailed\": ").append(r.nestedFailed).append(",\n");
+            sb.append("      \"manifestUnread\": ").append(r.manifestUnread).append(",\n");
             sb.append("      \"remappedClasses\": ").append(r.remappedClasses).append(",\n");
             sb.append("      \"remappedNames\": ").append(r.remappedNames).append(",\n");
             sb.append("      \"residues\": ").append(r.residues).append(",\n");

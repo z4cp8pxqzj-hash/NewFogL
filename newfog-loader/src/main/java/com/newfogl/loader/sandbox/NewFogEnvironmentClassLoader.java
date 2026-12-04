@@ -36,8 +36,14 @@ import java.util.Map;
  * 不负责：
  *   · 共享层定义（由 NewFogSharedClassLoader 负责）
  *   · 跨环境交互（第一阶段不做，后续走共享层类型）
- *   · 内嵌模组的入口初始化（ModDiscovery 只扫外层 jar，属已知缺口）
  *   · 模组扫描与入口调用（由 bootstrap\ModDiscovery 负责）
+ *   · Mixin 引擎的初始化与配置登记（由 mixin\MixinEngine 负责，这里只调用转换）
+ *
+ * 依赖：
+ *   · NewFogSharedClassLoader - 唯一的父加载器
+ *   · NestedJars - 读取内嵌 jar
+ *   · NewFogClassRemapper - 房间命名空间转换
+ *   · MixinEngine - defineClass 之前的注入
  *
  * 被依赖：
  *   · GameBootstrap - 为 Forge、NeoForge、Fabric、NewFog 各建一个实例
@@ -101,8 +107,6 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
     private int mixinApplied;
     /** 过 Mixin 失败的类数 */
     private int mixinFailures;
-    /** Mixin 依赖不可用时置位，避免每个类都重复报错 */
-    private boolean mixinUnavailable;
 
     /**
      * @param environmentName 日志名，例如 NewFogSandboxClassLoader-Forge-1
@@ -169,9 +173,14 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
                         nestedSamples.add(sample);
                     }
                 }
-            } catch (IOException | RuntimeException e) {
+            } catch (IOException e) {
+                // 模组 jar 本身读不开：属于模组侧问题，计数并跳过这个 jar
                 System.out.println("[NewFog] " + environmentName + " 内嵌 jar 读取失败 "
                         + jar.getFileName() + ": " + e.getMessage());
+            } catch (RuntimeException e) {
+                // 解析代码自身抛异常：L4 内部错误，不降级
+                throw new IllegalStateException(
+                        environmentName + " 内嵌 jar 解析失败: " + jar.getFileName(), e);
             }
         }
         if (nestedJarCount > 0) {
@@ -387,9 +396,10 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
             try {
                 bytes = remapper.remap(original);
             } catch (IOException e) {
-                // 改不动就用原始字节：宁可少翻几个名字，也不能让模组直接起不来
-                System.out.println("[NewFog] " + environmentName + " 重写失败 "
-                        + name + ": " + e.getMessage());
+                // 重映射器是我们自己的代码，翻不动说明实现有缺口（L4），
+                // 用原始字节继续只会把错误藏到运行期，这里直接失败
+                throw new IllegalStateException(
+                        environmentName + " 重映射失败: " + name, e);
             }
         }
 
@@ -399,23 +409,16 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
 
         // 只有审批单点名要改的类才过 Mixin；名单为空时这段不生效
         String internalName = name.replace('.', '/');
-        if (!mixinUnavailable) {
+        if (MixinEngine.shouldTransform(internalName)) {
             try {
-                if (MixinEngine.shouldTransform(internalName)) {
-                    bytes = MixinEngine.transform(internalName, bytes);
-                    mixinApplied++;
-                }
-            } catch (NoClassDefFoundError | ExceptionInInitializerError e) {
-                // Mixin 依赖没随 jar 分发：只关掉这段，不能拖垮整个类加载
-                mixinUnavailable = true;
-                System.out.println("[NewFog] " + environmentName
-                        + " Mixin 依赖不可用，本房间跳过注入: " + e);
+                bytes = MixinEngine.transform(internalName, bytes);
+                mixinApplied++;
             } catch (Throwable t) {
-                // 注入被拒绝时 Mixin 抛 MixinError，原始字节没有被改写；
-                // 这里计数并保留原字节，等价于"拒绝这条修改"，不拖垮启动
+                // 已通过审批的目标在运行期注入失败，说明试用/接线有缺口，
+                // 属于我们自己的问题（L4）：不定义半成品，直接失败
                 mixinFailures++;
-                System.out.println("[NewFog] " + environmentName + " Mixin 失败 "
-                        + name + ": " + t);
+                throw new IllegalStateException(
+                        environmentName + " Mixin 失败: " + name, t);
             }
         }
 
@@ -424,6 +427,8 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
 
     /**
      * Mixin 处理摘要
+     *
+     * 文档依据：11 号文档 3.6 节（运行期按审批单执行）
      *
      * @return 形如 "Mixin 应用 12 个 / 失败 1 个"；未启用时返回空串
      */

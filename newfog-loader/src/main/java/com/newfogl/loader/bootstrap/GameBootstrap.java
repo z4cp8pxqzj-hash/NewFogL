@@ -46,6 +46,16 @@ import java.util.stream.Stream;
  *   · 模组清单解析与入口调用（由 bootstrap\ModDiscovery 负责）
  *   · 日志文件（本进程的 stdout 会被启动器转发进日志）
  *
+ * 依赖：
+ *   · NewFogSharedClassLoader / NewFogEnvironmentClassLoader - 建类加载器树
+ *   · ModDiscovery / ShimMods - 发现并初始化模组
+ *   · RuntimeApprovalGate / ApprovalPlan - 运行期审批与 Mixin 目标
+ *   · MixinEngine - 房间初始化前接入注入
+ *
+ * 被依赖：
+ *   · GameProcessLauncher - 以本类为主类拉起游戏进程
+ *   · HostAgent - premain 里调用 attachExtraRooms
+ *
  * 说明：
  *   · 本类必须由系统类加载器加载，因此它自身不能出现在部署区
  *   · 原版与 libraries 仍由系统类加载器提供，模组通过父委派解析到它们
@@ -81,6 +91,9 @@ public final class GameBootstrap {
     private static final String PLAN_PREFIX = "--newfogl-plan=";
     private static final String PREFIX = "[NewFog] ";
     private static final String ENV_TAG = "[NEWFOG_ENV] ";
+
+    /** 日志里显示的审批单指纹前缀长度 */
+    private static final int FINGERPRINT_PREFIX = 8;
 
     /** 沙盒父链顺序：靠前的沙盒是后面沙盒的父 */
     private static final String[] SANDBOX_ORDER = {"forge", "neoforge", "fabric", "newfog"};
@@ -221,6 +234,17 @@ public final class GameBootstrap {
             plan = planFromDirs(modsDir);
         }
 
+        // 一条运行链只允许一个命名空间：共享层是 SRG 基座时，
+        // 房间不能再要求转成混淆名（11 号文档 3.8 节）
+        if (!plan.sharedLibs.isEmpty()) {
+            for (Room room : plan.rooms) {
+                if (!"none".equalsIgnoreCase(room.remap)) {
+                    throw new IllegalStateException("SRG 基座下房间 " + room.key
+                            + " 仍要求 " + room.remap + " 映射，命名空间不一致");
+                }
+            }
+        }
+
         // B 路线地基：先把 intermediaries 与 SRG 两张映射表读进来。
         // B2/B3 靠 intermediary 翻 Fabric 模组，B5 靠 SRG 翻 Forge / NeoForge 模组
         prepareMappings(plan.librariesDir);
@@ -336,8 +360,8 @@ public final class GameBootstrap {
      */
     public static boolean attachExtraRooms(Path planFile) {
         if (planFile == null || !Files.isRegularFile(planFile)) {
-            System.out.println(PREFIX + "计划文件不存在，宿主不挂载额外房间: " + planFile);
-            return false;
+            // 代理是带着计划路径挂上来的，读不到就是拉起侧有缺口（L4）
+            throw new IllegalStateException("宿主挂载的计划文件不存在: " + planFile);
         }
 
         Plan plan = readPlan(planFile.toString());
@@ -443,19 +467,19 @@ public final class GameBootstrap {
             return null;
         }
         if (!Files.isRegularFile(planFile)) {
-            System.out.println(PREFIX + "审批单不存在，运行期不启用审批: " + planFile);
-            return null;
+            // 计划里写了审批单路径却找不到，说明写计划的一方有缺口（L4）
+            throw new IllegalStateException("审批单不存在: " + planFile);
         }
         try {
             ApprovalPlan plan = ApprovalPlanReader.read(planFile);
-            String shortFingerprint = plan.fingerprint.length() > 8
-                    ? plan.fingerprint.substring(0, 8) : plan.fingerprint;
+            String shortFingerprint = plan.fingerprint.length() > FINGERPRINT_PREFIX
+                    ? plan.fingerprint.substring(0, FINGERPRINT_PREFIX) : plan.fingerprint;
             System.out.println(PREFIX + "审批单已载入: 类 " + plan.size()
                     + " 个，步骤 " + plan.stepCount() + " 条，指纹 " + shortFingerprint);
             return plan;
         } catch (IOException | RuntimeException e) {
-            System.out.println(PREFIX + "审批单读取失败，运行期不启用审批: " + e.getMessage());
-            return null;
+            // 审批单由我们自己写出，读不回来属于 L4，不降级为"不启用审批"
+            throw new IllegalStateException("审批单读取失败: " + planFile, e);
         }
     }
 
@@ -481,7 +505,7 @@ public final class GameBootstrap {
     private static void prepareMixin(Room room, ApprovalPlan approval,
                                      NewFogEnvironmentClassLoader environment) {
         Set<String> targets = approval == null
-                ? Set.of() : approval.mixinTargets(room.key);
+                ? Set.of() : approval.collectMixinTargets(room.key);
         if (targets.isEmpty()) {
             return;
         }
@@ -491,25 +515,22 @@ public final class GameBootstrap {
             return;
         }
 
-        List<String> configs = TransformScanner.configNames(room.mods);
+        List<String> configs = TransformScanner.collectConfigNames(room.mods);
         if (configs.isEmpty()) {
-            System.out.println(PREFIX + "Mixin 目标 " + targets.size()
-                    + " 个，但 " + room.name + " 没有配置，跳过");
-            return;
+            // 目标来自配置扫描，目标非空而配置为空，说明扫描与计划不一致（L4）
+            throw new IllegalStateException(
+                    room.name + " 有 " + targets.size() + " 个 Mixin 目标却没有配置");
         }
 
-        try {
-            MixinEngine.initialize(environment, null, targets);
-            for (String config : configs) {
-                MixinEngine.addConfiguration(config);
-            }
-            mixinReady = true;
-            System.out.println(PREFIX + "Mixin 已接入 " + room.name
-                    + "：目标 " + targets.size() + " 个，配置 " + configs.size() + " 份");
-        } catch (Throwable t) {
-            // 依赖缺失或引擎初始化失败只让 Mixin 不生效，不能让类加载路径崩掉
-            System.out.println(PREFIX + "Mixin 初始化失败 " + room.name + ": " + t);
+        // 依赖缺失、引擎初始化失败、配置登记失败都是我们自己的问题（L4）：
+        // 不降级为"跳过注入"，直接抛到顶层让进程失败
+        MixinEngine.initialize(environment, null, targets);
+        for (String config : configs) {
+            MixinEngine.addConfiguration(config);
         }
+        mixinReady = true;
+        System.out.println(PREFIX + "Mixin 已接入 " + room.name
+                + "：目标 " + targets.size() + " 个，配置 " + configs.size() + " 份");
     }
 
     /**
@@ -576,8 +597,8 @@ public final class GameBootstrap {
                     + " / 方法 " + mappings.methodCount()
                     + "，耗时 " + millis + " ms（" + jar.getFileName() + "）");
         } catch (IOException | RuntimeException e) {
-            System.out.println(PREFIX + "映射表解析失败: " + e.getMessage());
-            mappings = null;
+            // 映射表存在却解析失败，说明解析器或产物有缺口（L4）
+            throw new IllegalStateException("intermediary 映射表解析失败", e);
         }
     }
 
@@ -598,6 +619,12 @@ public final class GameBootstrap {
             return;
         }
 
+        if (!MojangSrgMappings.isAvailable(librariesDir)) {
+            // 没装 Forge / NeoForge 时本来就没有这些文件，属于正常缺席
+            System.out.println(PREFIX + "没有 SRG 映射数据，跳过（未装 Forge / NeoForge 时会这样）");
+            return;
+        }
+
         try {
             long startedAt = System.nanoTime();
             srgMappings = MojangSrgMappings.load(librariesDir);
@@ -607,8 +634,8 @@ public final class GameBootstrap {
                     + " / 方法 " + srgMappings.methodCount()
                     + "，耗时 " + millis + " ms");
         } catch (IOException | RuntimeException e) {
-            System.out.println(PREFIX + "SRG 映射表解析失败: " + e.getMessage());
-            srgMappings = null;
+            // 文件齐全却解析失败，说明解析器或产物有缺口（L4）
+            throw new IllegalStateException("SRG 映射表解析失败", e);
         }
     }
 
@@ -670,8 +697,8 @@ public final class GameBootstrap {
 
         Path file = Path.of(planFile);
         if (!Files.isRegularFile(file)) {
-            System.out.println(PREFIX + "沙盒计划不存在: " + planFile + "，退回按目录扫描");
-            return new Plan(null, List.of(), List.of());
+            // 拉起方明确传了计划路径却读不到，属于我们自己的缺口（L4）
+            throw new IllegalStateException("沙盒计划不存在: " + planFile);
         }
 
         try {
@@ -714,9 +741,8 @@ public final class GameBootstrap {
             return new Plan(librariesDir, sharedLibs, approvalPlan, rooms);
 
         } catch (IOException | RuntimeException e) {
-            // 计划坏了不能让游戏起不来，退回部署区目录扫描即可
-            System.out.println(PREFIX + "读取沙盒计划失败: " + e.getMessage() + "，退回按目录扫描");
-            return new Plan(null, List.of(), List.of());
+            // 计划由我们自己写出，解析失败说明读写两侧有缺口（L4）
+            throw new IllegalStateException("读取沙盒计划失败: " + planFile, e);
         }
     }
 

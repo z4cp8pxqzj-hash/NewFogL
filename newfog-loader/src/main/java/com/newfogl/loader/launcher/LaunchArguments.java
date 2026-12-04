@@ -37,6 +37,8 @@ public final class LaunchArguments {
     public final Path configPath;
     /** 日志文件路径 */
     public final Path logFile;
+    /** .minecraft 根覆盖值；为空表示按 versionsDir 推导 */
+    public final Path mcDirOverride;
     /** 正版玩家名，可为空 */
     public final String playerName;
     /** 玩家 UUID，可为空 */
@@ -54,6 +56,7 @@ public final class LaunchArguments {
                             Path versionsDir,
                             Path configPath,
                             Path logFile,
+                            Path mcDirOverride,
                             String playerName,
                             String playerUuid,
                             boolean disableMultiplayer,
@@ -65,6 +68,7 @@ public final class LaunchArguments {
         this.versionsDir = versionsDir;
         this.configPath = configPath;
         this.logFile = logFile;
+        this.mcDirOverride = mcDirOverride;
         this.playerName = playerName;
         this.playerUuid = playerUuid;
         this.disableMultiplayer = disableMultiplayer;
@@ -86,6 +90,7 @@ public final class LaunchArguments {
         String versionsDir = null;
         String configPath = null;
         String logFile = null;
+        String mcDir = null;
         String playerName = null;
         String playerUuid = null;
         boolean disableMultiplayer = false;
@@ -109,6 +114,8 @@ public final class LaunchArguments {
                     configPath = value; i++; break;
                 case "--log-file":
                     logFile = value; i++; break;
+                case "--mc-dir":
+                    mcDir = value; i++; break;
                 case "--player-name":
                     playerName = value; i++; break;
                 case "--uuid":
@@ -137,6 +144,7 @@ public final class LaunchArguments {
                 Path.of(versionsDir),
                 Path.of(configPath),
                 Path.of(logFile),
+                mcDir == null || mcDir.isEmpty() ? null : Path.of(mcDir),
                 playerName == null ? "" : playerName,
                 playerUuid == null ? "" : playerUuid,
                 disableMultiplayer,
