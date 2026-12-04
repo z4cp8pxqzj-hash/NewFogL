@@ -10,27 +10,18 @@ if not exist ".git" (
     goto END
 )
 
-REM 每个批次 = 一组路径 + 一条提交信息
-set "B1=newfog-loader/src/main/java/com/newfogl/loader/mixin newfog-loader/lib newfog-loader/src/main/resources build.bat"
-set "M1=feat(loader): Mixin 引擎落地、错误拒绝与依赖分发"
+REM 每个批次 = 一组路径 + 一条提交信息（当前未提交的改动）
+set "B1=newfog-loader/src/main/java/com/newfogl/loader/scanner/LoaderDetector.java newfog-loader/src/main/java/com/newfogl/loader/scanner/MetadataScanner.java newfog-loader/src/main/java/com/newfogl/loader/scanner/UniversalRoomChooser.java newfog-loader/src/main/java/com/newfogl/loader/scanner/UniversalJarSelfTest.java newfog-loader/src/main/java/com/newfogl/loader/preflight/DuplicateChecker.java"
+set "M1=feat(loader): 通用 jar 只进一个房间"
 
-set "B2=newfog-loader/src/main/java/com/newfogl/loader/approval"
-set "M2=feat(loader): 转换审批、Mixin 扫描与访问转换"
+set "B2=newfog-loader/src/main/java/com/newfogl/loader/scanner/ForbiddenCompatChecker.java newfog-loader/src/main/java/com/newfogl/loader/scanner/ForbiddenCompatSelfTest.java"
+set "M2=feat(loader): 写死拦截信雅互联并放行 META-INF 打包"
 
-set "B3=newfog-loader/src/main/java/com/newfogl/loader/jij newfog-loader/src/main/java/com/newfogl/loader/bootstrap/mapping"
-set "M3=feat(loader): jar-in-jar 可见性与命名空间映射"
+set "B3=newfog-loader/src/main/java/com/newfogl/loader/version/LoaderVersion.java newfog-loader/src/main/java/com/newfogl/loader/Main.java"
+set "M3=chore(loader): 加载器版本号单一来源（1.1.0）"
 
-set "B4=newfog-loader/src/main/java/com/newfogl/loader/sandbox newfog-loader/src/main/java/com/newfogl/loader/launcher newfog-loader/src/main/java/com/newfogl/loader/model newfog-loader/src/main/java/com/newfogl/loader/util newfog-loader/src/main/java/com/newfogl/loader/bootstrap/GameBootstrap.java newfog-loader/src/main/java/com/newfogl/loader/bootstrap/ModDiscovery.java newfog-loader/src/main/java/com/newfogl/loader/bootstrap/HostAgent.java newfog-loader/src/main/java/com/newfogl/loader/bootstrap/EntrypointSelfTest.java newfog-loader/src/main/java/com/newfogl/loader/bootstrap/LoadOrderRecorder.java newfog-loader/src/main/java/com/newfogl/loader/bootstrap/ModAnnotationScanner.java newfog-loader/src/main/java/com/newfogl/loader/bootstrap/NestedModDiscoverySelfTest.java"
-set "M4=feat(loader): 沙盒启动、预转换阶段与宿主挂载"
-
-set "B5=newfogl-launcher/src newfogl-launcher/resources newfogl-launcher/certs newfogl-launcher/CMakeLists.txt"
-set "M5=feat(launcher): 安装器就位、模组浏览与界面调整"
-
-set "B6=docs THIRD-PARTY-NOTICES.md .gitignore buildNewFogL.bat sign.bat tools"
-set "M6=docs: 同步三加载器、Mixin 与构建约定"
-
-set "B7=commit-batches.bat"
-set "M7=chore: 新增分批提交脚本"
+set "B4=commit-batches.bat"
+set "M4=chore: 分批提交脚本改为手动菜单"
 
 REM 直接运行 = 手动菜单；带参数时执行单次动作
 if "%~1"=="" goto MENU
@@ -41,9 +32,6 @@ if "%~1"=="1" goto ONE1
 if "%~1"=="2" goto ONE2
 if "%~1"=="3" goto ONE3
 if "%~1"=="4" goto ONE4
-if "%~1"=="5" goto ONE5
-if "%~1"=="6" goto ONE6
-if "%~1"=="7" goto ONE7
 goto USAGE
 
 :MENU
@@ -55,12 +43,9 @@ call :MENU_LINE B1 1 "%M1%"
 call :MENU_LINE B2 2 "%M2%"
 call :MENU_LINE B3 3 "%M3%"
 call :MENU_LINE B4 4 "%M4%"
-call :MENU_LINE B5 5 "%M5%"
-call :MENU_LINE B6 6 "%M6%"
-call :MENU_LINE B7 7 "%M7%"
 echo.
 echo   输入序号提交单批，例如 1
-echo   输入多个序号按顺序提交，例如 1 3 5
+echo   输入多个序号按顺序提交，例如 1 3
 echo   L 查看文件明细   S 工作区状态   A 全部提交   Q 退出
 set "CHOICE="
 set /p "CHOICE=请选择> "
@@ -102,18 +87,6 @@ goto END
 call :RUN_ONE 4
 goto END
 
-:ONE5
-call :RUN_ONE 5
-goto END
-
-:ONE6
-call :RUN_ONE 6
-goto END
-
-:ONE7
-call :RUN_ONE 7
-goto END
-
 :ALL
 call :ALL_BATCHES
 echo.
@@ -131,14 +104,14 @@ echo 当前工作区状态：
 echo.
 git status --short
 echo.
-echo [提示] 未出现在上面 7 个批次里的文件不会被本脚本提交。
+echo [提示] 未出现在上面 4 个批次里的文件不会被本脚本提交。
 goto END
 
 :USAGE
 echo 用法:
 echo   commit-batches.bat          手动菜单，逐批选择提交
 echo   commit-batches.bat list     预览分批计划（只读）
-echo   commit-batches.bat 1-7      只提交指定批次
+echo   commit-batches.bat 1-4      只提交指定批次
 echo   commit-batches.bat all      一次性依次提交全部批次
 echo   commit-batches.bat status   查看工作区状态
 echo.
@@ -162,9 +135,6 @@ call :SHOW B1 "%M1%"
 call :SHOW B2 "%M2%"
 call :SHOW B3 "%M3%"
 call :SHOW B4 "%M4%"
-call :SHOW B5 "%M5%"
-call :SHOW B6 "%M6%"
-call :SHOW B7 "%M7%"
 exit /b 0
 
 :ALL_BATCHES
@@ -175,12 +145,6 @@ if errorlevel 1 exit /b 1
 call :COMMIT_BATCH B3 "%M3%"
 if errorlevel 1 exit /b 1
 call :COMMIT_BATCH B4 "%M4%"
-if errorlevel 1 exit /b 1
-call :COMMIT_BATCH B5 "%M5%"
-if errorlevel 1 exit /b 1
-call :COMMIT_BATCH B6 "%M6%"
-if errorlevel 1 exit /b 1
-call :COMMIT_BATCH B7 "%M7%"
 if errorlevel 1 exit /b 1
 exit /b 0
 
@@ -193,12 +157,6 @@ if "%1"=="3" call :COMMIT_BATCH B3 "%M3%"
 if "%1"=="3" exit /b %errorlevel%
 if "%1"=="4" call :COMMIT_BATCH B4 "%M4%"
 if "%1"=="4" exit /b %errorlevel%
-if "%1"=="5" call :COMMIT_BATCH B5 "%M5%"
-if "%1"=="5" exit /b %errorlevel%
-if "%1"=="6" call :COMMIT_BATCH B6 "%M6%"
-if "%1"=="6" exit /b %errorlevel%
-if "%1"=="7" call :COMMIT_BATCH B7 "%M7%"
-if "%1"=="7" exit /b %errorlevel%
 echo [提示] 忽略无效序号: %1
 exit /b 1
 
