@@ -2,7 +2,7 @@
 New Fog 加载器 开发文档（完整版·无省略）
 ================================================================================
 
-文档版本：1.1.0
+文档版本：1.2.0
 模块名称：newfog-loader.jar
 运行环境：Java 21（强制）
 语言：Java 21
@@ -346,7 +346,7 @@ descriptor			ModDescriptor		关联的描述符
 6.2  LoaderDetector（加载器判定）
 --------------------------------------------------------------------------------
 
-判定优先级（严格顺序）：
+判定优先级（严格顺序；detect() 取第一个，detectAll() 返回全部，供通用包使用）：
 
 	1. 存在 META-INF/neoforge.mods.toml → NEOFORGE
 	2. 存在 fabric.mod.json → FABRIC
@@ -485,7 +485,15 @@ descriptor			ModDescriptor		关联的描述符
 
 	· Forge / NeoForge 的模组，依赖列表含 fabric-api / fabric / fabricloader → 拦截
 	· LoaderTag.FABRIC 的模组，依赖列表含 forge / neoforge → 拦截
-	· 依赖列表含 sinytra_connector / forgified-fabric-api → 拦截
+	· 信雅互联（Sinytra Connector）写死拦截，不提供开关：
+		- modId 为 sinytra_connector / connector / forgified-fabric-api
+		- 文件名含 sinytra / forgified-fabric-api
+		- jiJ 内置上述 modId
+		- jar 内含 org/sinytra/ 或 dev/sinytra/ 的类（只查根目录的类）
+		- 硬依赖或软依赖指向上述 modId
+	· 以下打包方式一律放行，不作为拦截依据：
+		META-INF/services、META-INF/MANIFEST.MF、META-INF/jars、
+		META-INF/jarjar、META-INF/mods.toml、META-INF/accesstransformer.cfg
 
 输出：
 
@@ -635,6 +643,7 @@ descriptor			ModDescriptor		关联的描述符
 	· loaderType == FORGE 且依赖列表含 fabric-api → 拦截
 	· loaderType == FABRIC 且依赖列表含 forge / neoforge → 拦截
 	· 依赖列表含 sinytra_connector / forgified-fabric-api → 拦截
+	· 信雅互联按"身份 + jiJ + jar 类 + 依赖"四路写死拦截（见 6.5）
 	· 按 modId 查本地模组列表：
 		- 依赖目标存在、且所属加载器与当前模组不同 → 拦截
 		- 同名 modId 只要有一个同加载器版本 → 放行（跨加载器重复由红线5处理）
@@ -1446,7 +1455,7 @@ SandboxPlan 结构：
 
 编码：
 
-	UTF-8 无 BOM
+	ANSI（GBK / CP936）无 BOM，CRLF；脚本内 chcp 936
 
 流程：
 
@@ -1551,7 +1560,7 @@ SandboxPlan 结构：
 --------------------------------------------------------------------------------
 
 	@echo off
-	chcp 65001 >nul
+	chcp 936 >nul
 	title New FogL - {实例名}
 
 	set "NF_ROOT=%~dp0.."
@@ -1803,6 +1812,13 @@ SandboxPlan 结构：
 ================================================================================
 第十六部分  变更记录
 ================================================================================
+
+	1.2.0
+		· 6.2：一份 jar 带多套清单时只选一个房间（通用包），
+		  顺序：Fabric 入口 > Fabric 依赖 > forge/neoforge 依赖 > 默认宿主；
+		  不再三家同时部署
+		· 6.5 / 7.3：信雅互联（Sinytra Connector）改为写死拦截，
+		  覆盖 modId、文件名、jiJ、jar 内类、硬/软依赖五路；不提供开关
 
 	1.1.0
 		· 文档版本 1.0.0 → 1.1.0，与 Java 代码（共 42 个 .java）对齐

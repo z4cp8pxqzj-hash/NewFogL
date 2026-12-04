@@ -526,6 +526,9 @@ NewFogL 代码注释原则
 	IntermediaryMappings		11 号文档 3.1 节（B1 阶段）
 	MojangSrgMappings			11 号文档 3.1 节（B5 阶段）
 	ModAnnotationScanner		03 号文档 11.2 节（B5 阶段）
+	MixinEngine / Mixin 服务		11 号文档 3.3 / 3.6 / 5.1 节
+	TransformScanner / 审批单		11 号文档 3.3 / 3.4 / 3.5 节
+	NestedJars				11 号文档 3.3 节（jar-in-jar）
 
 	Junction.h / .cpp			启动器开发文档 6.3
 	FileLock.h / .cpp			启动器开发文档 6.4
@@ -643,6 +646,10 @@ NewFogL 代码注释原则
 --------------------------------------------------------------------------------
 10.1  版本历史
 --------------------------------------------------------------------------------
+
+	1.2.0
+		· 7.1 节对照表补 MixinEngine / Mixin 服务、TransformScanner / 审批单、NestedJars 三行
+		· 其余章节与已有章节号保持不变
 
 	1.1.0
 		· 7.1 节对照表补齐 C++ 模块（core / fs / process / ipc / resource / instance / pack / app / ui）

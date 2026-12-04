@@ -2,7 +2,7 @@
 New Fog 加载器 ↔ NewFogL 启动器 通讯接口文档
 ================================================================================
 
-文档版本：1.1.0
+文档版本：1.2.0
 通讯双方：
 	加载器	New Fog Loader（newfog-loader.jar，Java）
 	启动器	NewFogL（NewFogL.exe，C++）
@@ -57,6 +57,8 @@ New Fog 加载器 ↔ NewFogL 启动器 通讯接口文档
 --versions-dir	是		路径	实例目录根
 --config		是		路径	instance.json 的完整路径
 --log-file		是		路径	日志输出文件路径
+--mc-dir		否		路径	.minecraft 根；缺省按 versions-dir 的父目录的父目录推导。
+						外部启动器传入的 gameDir 不符合该结构时用它覆盖
 --player-name	否		字符串	正版玩家名；缺省时按离线身份处理
 --uuid			否		字符串	玩家 UUID（32 位、无横线）；缺省由加载器按离线规则生成
 --game-java		否		路径	游戏本体所用的 java.exe；缺省依次回退 instance.json 的
@@ -122,6 +124,67 @@ New Fog 加载器 ↔ NewFogL 启动器 通讯接口文档
 	路径不存在或无法访问					6
 	instance.json 解析失败					6
 	路径包含非法字符						6
+
+
+--------------------------------------------------------------------------------
+2.5  外部启动器接入（HMCL / PCL / Prism 等）
+--------------------------------------------------------------------------------
+
+	目的：让不认 NewFog 具名参数的主流启动器，通过 Minecraft 标准版本
+	json 与标准参数调用同一个加载器。
+
+	2.5.1  入口类
+
+		com.newfogl.loader.launcher.ExternalLauncher
+
+		· 接收标准参数：--username、--uuid、--gameDir、--version 等
+		· 接收 NewFog 专属参数（统一 --newfog- 前缀）：
+			--newfog-instance <实例名>
+			--newfog-mc-dir <.minecraft 根>
+			--newfog-mods / --newfog-cache / --newfog-versions
+			--newfog-config / --newfog-log / --newfog-game-java
+			--newfog-disable-multiplayer
+		· 未给出的路径按以下规则推导：
+			实例名		= 显式 > 非纯数字 --version > gameDir 目录名 > NewFogL
+			.minecraft 根	= gameDir 形如 {根}\versions\{实例} 时取上两级，否则就是 gameDir
+			mods		= gameDir\mods
+			cache		= {.minecraft}\NewFogL\cache\{实例}
+			实例目录		= gameDir
+			instance.json	= 实例目录\instance.json（可不存在，缺省值生效）
+			日志		= {.minecraft}\NewFogL\logs\{实例}\runtime.log
+		· 游戏 Java：优先 --newfog-game-java；未给出时沿用运行加载器的这个 JVM
+		· 换算完成后直接调用 Main，走同一条十阶段管线，退出码与第三章一致
+		· 标准参数中由加载器重新生成的部分（令牌、UUID、目录等）不透传，
+		  窗口尺寸、全屏等其余参数原样交给游戏
+
+	2.5.2  版本 json 生成
+
+		java -cp newfog-loader.jar com.newfogl.loader.launcher.VersionJsonWriter ^
+			--mc-dir "D:\MC" --instance "NewFog-1.20.1" ^
+			[--base-version 1.20.1] [--loader-jar <newfog-loader.jar>] ^
+			[--loader-version 1.1.0]
+
+		产物：
+			{.minecraft}\versions\{实例}\{实例}.json
+			{.minecraft}\libraries\com\newfogl\newfog-loader\{版本}\newfog-loader-{版本}.jar
+
+		版本 json 关键字段：
+			id			实例名
+			inheritsFrom	原版版本（默认 1.20.1）
+			mainClass		com.newfogl.loader.launcher.ExternalLauncher
+			arguments.game	["--newfog-instance", "<实例>"]
+			libraries		一条 maven 坐标，指向复制进 libraries 的加载器 jar
+
+		在启动器里选中该版本即可。建议开启"版本隔离"：此时 gameDir
+		就是 versions\{实例}，与上面的路径推导完全一致。
+
+	2.5.3  限制
+
+		· 加载器 jar 内的 Mixin / ASM 已随包分发，不需要额外 libraries
+		· 启动器选择的 Java 必须 17 以上（加载器按 --release 17 编译）
+		· 实例级配置（内存、javaPath 等）仍从 instance.json 读；没有该文件
+		  时使用缺省值，不会阻止启动
+		· 离线自检：ExternalLauncherSelfTest（16 项，不启动游戏）
 
 
 ================================================================================
@@ -658,7 +721,12 @@ shortIdMap			对象		全局长 ID → 短编号映射
 十一、变更记录
 ================================================================================
 
-	1.1.0（本次修订）
+	1.2.0（本次修订）
+	· 新增 2.5 节：外部启动器接入（ExternalLauncher / VersionJsonWriter）
+	· 2.2 节：参数表补充可选的 --mc-dir（外部启动器覆盖 .minecraft 根）
+	· 加载器版本升到 1.1.0（LoaderVersion.VERSION，启动接口大改动）
+
+	1.1.0
 	· 5.2 / 5.3 节：newfog-rules.json 的 loader / loaderVersion 由 forge / 47.4.26
 	  修正为当前实际固定的 "mixed" / "mixed"。
 	· 4.1 节：日志级别清单补为五个（DEBUG / INFO / WARN / ERROR / FATAL）。

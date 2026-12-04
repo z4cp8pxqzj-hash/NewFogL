@@ -28,6 +28,12 @@ NewFogL 补充文档 2 —— 命名规范
 		com.newfogl.loader.sandbox		沙盒规划
 		com.newfogl.loader.launcher		启动脚本与游戏进程
 		com.newfogl.loader.log			日志
+		com.newfogl.loader.approval		转换审批、预检与预转换
+		com.newfogl.loader.mixin		Mixin 引擎与服务
+		com.newfogl.loader.jij			jar-in-jar
+		com.newfogl.loader.bootstrap		游戏进程引导、模组发现与映射
+		com.newfogl.loader.installer		官方安装器调用
+		com.newfogl.loader.util			公共工具
 
 
 --------------------------------------------------------------------------------
@@ -48,7 +54,15 @@ NewFogL 补充文档 2 —— 命名规范
 		CrashType
 
 	接口：
-		（本项目暂不使用接口，全部用具体类）
+		仅在确有多个实现或作为函数式回调时使用；单实现一律用具体类
+
+		示例：
+			NameMapper - 三套映射表（intermediary、intermediary→官方名、Mojang+SRG）
+			ByteSource - Mixin 服务的字节来源回调，测试用来注入内存字节
+
+		禁止：
+			· 为了"以后可能扩展"提前抽接口
+			· 只有一个实现却定义接口
 
 	抽象类：
 		（本项目暂不使用抽象类）
@@ -346,6 +360,12 @@ NewFogL 补充文档 2 —— 命名规范
 		src/main/java/com/newfogl/loader/sandbox/
 		src/main/java/com/newfogl/loader/launcher/
 		src/main/java/com/newfogl/loader/log/
+		src/main/java/com/newfogl/loader/approval/
+		src/main/java/com/newfogl/loader/mixin/
+		src/main/java/com/newfogl/loader/jij/
+		src/main/java/com/newfogl/loader/bootstrap/
+		src/main/java/com/newfogl/loader/installer/
+		src/main/java/com/newfogl/loader/util/
 
 
 --------------------------------------------------------------------------------
@@ -464,6 +484,12 @@ NewFogL 补充文档 2 —— 命名规范
 --------------------------------------------------------------------------------
 7.1  版本历史
 --------------------------------------------------------------------------------
+
+	1.2.0
+		· 1.2 节：接口规则从"暂不使用"改为"确有多个实现或函数式回调时才使用"，
+		  并补 NameMapper / ByteSource 两个既有示例
+		· 1.1、3.1 节：补 approval / mixin / jij / bootstrap / installer / util 包与目录
+		· 其余章节与禁止项不变
 
 	1.1.0
 		· 3.2 节 C++ 目录补全 src/app、src/ui，并按依赖层顺序重排
