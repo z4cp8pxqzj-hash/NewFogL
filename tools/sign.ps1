@@ -13,14 +13,9 @@ $certsDir  = Join-Path $root "newfogl-launcher\certs"
 $cerPath   = Join-Path $certsDir "NewFogL-codesign.cer"
 $pfxPath   = Join-Path $certsDir "codesign.pfx"
 
-# 时间戳服务器逐个尝试：国内网络下单一服务器经常连不上，
-# 全部失败时退回不带时间戳签名，不让构建流程因为网络问题中断
-$timestampServers = @(
-    "http://timestamp.digicert.com",
-    "http://timestamp.sectigo.com",
-    "http://time.certum.pl"
-)
-
+# 本地签名：不访问任何时间戳服务器，断网也能完成。
+# 自签名证书只在本机（当前用户的 Root / TrustedPublisher）被信任，
+# 换一台机器仍会提示未知发布者。
 <#
 .SYNOPSIS
     取当前用户个人证书库里最新的 NewFogL 代码签名证书。
@@ -133,27 +128,12 @@ if ($existing.Status -ne "NotSigned") {
     & $signtool remove /s $ExePath | Out-Null
 }
 
+# 只做本地签名：不带 /tr、不带 /td，不发起任何网络请求
 $baseArgs = @("sign", "/fd", "SHA256") + $certArgs + @("/v", $ExePath)
-$signed = $false
-
-foreach ($server in $timestampServers) {
-    Write-Host "[信息] 尝试时间戳服务器: $server"
-    & $signtool @($baseArgs + @("/td", "SHA256", "/tr", $server))
-    if ($LASTEXITCODE -eq 0) {
-        $signed = $true
-        break
-    }
-    Write-Host "[警告] 该服务器不可用"
-}
-
-if (-not $signed) {
-    Write-Host "[警告] 所有时间戳服务器都不可用，改为不带时间戳签名"
-    Write-Host "        签名在证书到期前有效，证书续期后旧签名会失效"
-    & $signtool @baseArgs
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "[失败] 签名失败，退出码 $LASTEXITCODE"
-        exit $LASTEXITCODE
-    }
+& $signtool @baseArgs
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[失败] 本地签名失败，退出码 $LASTEXITCODE"
+    exit $LASTEXITCODE
 }
 
 & $signtool verify /pa /v $ExePath
@@ -162,5 +142,7 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-Write-Host "[完成] 已签名并通过校验"
+Write-Host "[完成] 已用本地证书签名并通过校验"
+Write-Host "        该签名只在本机有效：自签名证书只装进了当前用户的"
+Write-Host "        Root / TrustedPublisher，换机器仍会提示未知发布者"
 exit 0
