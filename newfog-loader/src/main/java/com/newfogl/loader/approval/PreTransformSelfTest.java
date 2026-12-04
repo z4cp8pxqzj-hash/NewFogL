@@ -112,6 +112,11 @@ public final class PreTransformSelfTest {
                 jars, total.classes, remapper.remappedClasses(), remapper.remappedNames()));
 
         System.out.println(String.format(Locale.ROOT,
+                "[内嵌] jar %d 个，类 %d 个，读取失败 %d 个，清单读不出 %d 个",
+                total.nestedJars, total.nestedClasses, total.nestedFailed,
+                total.manifestUnread));
+
+        System.out.println(String.format(Locale.ROOT,
                 "[refmap] 改写 %d 条，未解析 %d 条",
                 total.refmapRewritten, total.refmapUnresolved));
 
@@ -123,6 +128,8 @@ public final class PreTransformSelfTest {
         printSamples("accesswidener 未解析", total.awSamples);
         printSamples("accesswidener 回退命中", total.awInheritedSamples);
         printSamples("类引用残留", total.residueSamples);
+        printSamples("内嵌 jar 失败", total.nestedSamples);
+        printSamples("内嵌清单读取失败", total.manifestSamples);
 
         System.out.println(String.format(Locale.ROOT,
                 "[残留] 类引用 %d 处（硬失败），字符串常量 %d 处（需映射服务替换）",
@@ -130,6 +137,16 @@ public final class PreTransformSelfTest {
 
         check("类引用残留 intermediary 名字 " + total.residues + " 处",
                 total.residues == 0);
+        check("内嵌 jar 读取失败 " + total.nestedFailed + " 个",
+                total.nestedFailed == 0);
+        check("内嵌清单读取失败 " + total.manifestUnread + " 个",
+                total.manifestUnread == 0);
+        if (total.nestedJars > 0) {
+            check("内嵌 jar 被递归转换（" + total.nestedJars + " 个 / "
+                    + total.nestedClasses + " 类）", total.nestedClasses > 0);
+        } else {
+            System.out.println("[提示] 输入里没有内嵌 jar，跳过递归转换断言");
+        }
 
         System.out.println(failed == 0
                 ? "[结论] 通过（" + passed + " 项）"

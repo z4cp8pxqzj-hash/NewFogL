@@ -1,6 +1,7 @@
 package com.newfogl.loader.approval;
 
 import com.newfogl.loader.bootstrap.mapping.NewFogClassRemapper;
+import com.newfogl.loader.util.Json;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -8,7 +9,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Enumeration;
+import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
@@ -51,6 +55,11 @@ public final class PreTransformer {
     private static final java.nio.charset.Charset ISO_8859_1 =
             StandardCharsets.ISO_8859_1;
 
+    /** Fabric / Forge / NeoForge 的内嵌 jar 目录 */
+    private static final String[] NESTED_DIRS = {
+            "META-INF/jars/", "META-INF/jarjar/"
+    };
+
     private PreTransformer() {
     }
 
@@ -58,8 +67,20 @@ public final class PreTransformer {
      * 一次转换的统计
      */
     public static final class Stats {
-        /** 输出 jar 里的 class 数 */
+        /** 输出 jar 里的 class 数（不含内嵌 jar） */
         public int classes;
+        /** 递归转换的内嵌 jar 数 */
+        public int nestedJars;
+        /** 内嵌 jar 里转换的 class 数 */
+        public int nestedClasses;
+        /** 内嵌 jar 读取失败数（模组侧问题，原样保留） */
+        public int nestedFailed;
+        /** 内嵌 jar 失败样例，最多 5 条 */
+        public final java.util.List<String> nestedSamples = new java.util.ArrayList<>();
+        /** fabric.mod.json 的 jars 字段读不出来的模组数 */
+        public int manifestUnread;
+        /** 清单读取失败样例，最多 5 条 */
+        public final java.util.List<String> manifestSamples = new java.util.ArrayList<>();
         /**
          * 类引用里残留的 intermediary 名字处数
          *
@@ -104,6 +125,10 @@ public final class PreTransformer {
          */
         public void add(Stats other) {
             classes += other.classes;
+            nestedJars += other.nestedJars;
+            nestedClasses += other.nestedClasses;
+            nestedFailed += other.nestedFailed;
+            manifestUnread += other.manifestUnread;
             residues += other.residues;
             stringResidues += other.stringResidues;
             refmapRewritten += other.refmapRewritten;
@@ -116,6 +141,8 @@ public final class PreTransformer {
             mergeSamples(awSamples, other.awSamples);
             mergeSamples(awInheritedSamples, other.awInheritedSamples);
             mergeSamples(residueSamples, other.residueSamples);
+            mergeSamples(nestedSamples, other.nestedSamples);
+            mergeSamples(manifestSamples, other.manifestSamples);
             awTexts.addAll(other.awTexts);
         }
 
@@ -154,6 +181,9 @@ public final class PreTransformer {
         try (ZipFile zip = new ZipFile(source.toFile());
              ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(target))) {
 
+            // fabric.mod.json 的 jars 字段可以指向任意路径（Essential 就放在根目录），
+            // 只认 META-INF/jars 会漏掉它们，SRG 链上就留下 intermediary 名
+            Set<String> declaredNested = declaredNestedJars(zip, stats);
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();
@@ -172,30 +202,19 @@ public final class PreTransformer {
                 String name = entry.getName();
                 byte[] written = data;
 
-                if (name.endsWith(".class")) {
+                if (isNestedJar(name) || declaredNested.contains(name)) {
+                    // fabric-api 这类聚合 jar 的模块全在 META-INF/jars 里，
+                    // 不递归转换就会留下 intermediary 名，SRG 链上等于假兼容
+                    written = transformNestedJar(data, remapper, mapper, stats, name);
+                } else if (name.endsWith(".class")) {
                     written = remapper.remap(data);
                     stats.classes++;
                     countResidue(written, stats, name);
-                } else if (isRefmap(name)) {
-                    int[] stat = new int[2];
-                    written = mapper.rewriteRefmap(
-                                    new String(data, StandardCharsets.UTF_8), stat,
-                                    stats.refmapSamples)
-                            .getBytes(StandardCharsets.UTF_8);
-                    stats.refmapRewritten += stat[0];
-                    stats.refmapUnresolved += stat[1];
-                } else if (name.endsWith(".accesswidener")) {
-                    int[] stat = new int[4];
-                    String rewritten = mapper.rewriteAccessWidener(
-                            new String(data, StandardCharsets.UTF_8), stat,
-                            stats.awSamples, stats.awInheritedSamples);
-                    written = rewritten.getBytes(StandardCharsets.UTF_8);
-                    stats.awRewritten += stat[0];
-                    stats.awInherited += stat[2];
-                    stats.awSignature += stat[3];
-                    stats.awUnresolved += stat[1];
-                    // 基座的访问转换要用同一份文本，避免两处各转一次出现偏差
-                    stats.awTexts.add(rewritten);
+                } else {
+                    byte[] rewritten = rewriteTextEntry(name, data, mapper, stats);
+                    if (rewritten != null) {
+                        written = rewritten;
+                    }
                 }
 
                 ZipEntry copy = new ZipEntry(name);
@@ -207,6 +226,176 @@ public final class PreTransformer {
         }
 
         return stats;
+    }
+
+    /**
+     * 读 fabric.mod.json 的 jars 字段，取内嵌 jar 的路径
+     *
+     * 文档依据：Fabric 的 jar-in-jar 规范（jars 字段可指向任意路径）
+     *
+     * 清单读不开或格式不对属于模组侧问题：计数并给样例，不中断转换；
+     * 这类模组的内嵌类会在后续残留统计里暴露。
+     *
+     * @param zip  外层 jar
+     * @param stats 输出统计
+     * @return 规范化后的条目名集合
+     */
+    private static Set<String> declaredNestedJars(ZipFile zip, Stats stats) {
+        Set<String> paths = new LinkedHashSet<>();
+        ZipEntry entry = zip.getEntry("fabric.mod.json");
+        if (entry == null) {
+            return paths;
+        }
+        try (InputStream in = zip.getInputStream(entry)) {
+            Map<String, Object> root = Json.asObject(
+                    Json.parse(new String(in.readAllBytes(), StandardCharsets.UTF_8)));
+            for (Object item : Json.array(root, "jars")) {
+                String path;
+                if (item instanceof String) {
+                    path = (String) item;
+                } else {
+                    path = Json.string(Json.asObject(item), "file", "");
+                }
+                if (path == null || path.isEmpty()) {
+                    continue;
+                }
+                while (path.startsWith("./")) {
+                    path = path.substring(2);
+                }
+                while (path.startsWith("/")) {
+                    path = path.substring(1);
+                }
+                paths.add(path);
+            }
+        } catch (IOException | RuntimeException e) {
+            stats.manifestUnread++;
+            if (stats.manifestSamples.size() < 5) {
+                stats.manifestSamples.add(zip.getName() + " → " + e.getMessage());
+            }
+        }
+        return paths;
+    }
+
+    /**
+     * 判断是不是内嵌 jar
+     *
+     * 只认 Fabric / Forge 规范里的两个目录，且必须是 .jar，
+     * 避免把普通资源误当内嵌包解压。
+     *
+     * @param name jar 内条目名
+     * @return 内嵌 jar 返回 true
+     */
+    static boolean isNestedJar(String name) {
+        if (!name.toLowerCase(Locale.ROOT).endsWith(".jar")) {
+            return false;
+        }
+        for (String dir : NESTED_DIRS) {
+            if (name.startsWith(dir)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 递归转换一个内嵌 jar
+     *
+     * 文档依据：11 号文档 3.5 节（预转换）、3.8 节（命名空间统一）
+     *
+     * fabric-api 这类聚合 jar 的模块全在 META-INF/jars 里，
+     * 不递归转换就会在 SRG 基座下留下 intermediary 名，等于假兼容。
+     * 规范禁止内嵌 jar 再带内嵌 jar，这里只处理一层。
+     *
+     * @param input     内嵌 jar 原始字节
+     * @param remapper  类改写器
+     * @param mapper    refmap / accesswidener 改写器
+     * @param stats     输出统计
+     * @param outerName 外层 jar 内条目名（日志定位用）
+     * @return 转换后的内嵌 jar 字节
+     */
+    private static byte[] transformNestedJar(byte[] input,
+                                             NewFogClassRemapper remapper,
+                                             NamespaceMapper mapper,
+                                             Stats stats, String outerName) {
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream(input.length);
+        try (java.util.zip.ZipInputStream in = new java.util.zip.ZipInputStream(
+                new java.io.ByteArrayInputStream(input));
+             ZipOutputStream out = new ZipOutputStream(buffer)) {
+            ZipEntry entry;
+            while ((entry = in.getNextEntry()) != null) {
+                ZipEntry copy = new ZipEntry(entry.getName());
+                if (entry.getTime() != -1) {
+                    copy.setTime(entry.getTime());
+                }
+                out.putNextEntry(copy);
+                if (!entry.isDirectory()) {
+                    byte[] data = in.readAllBytes();
+                    byte[] written = data;
+                    String name = entry.getName();
+                    if (name.endsWith(".class")) {
+                        written = remapper.remap(data);
+                        stats.nestedClasses++;
+                        countResidue(written, stats, outerName + "!/" + name);
+                    } else {
+                        byte[] rewritten = rewriteTextEntry(name, data, mapper, stats);
+                        if (rewritten != null) {
+                            written = rewritten;
+                        }
+                    }
+                    out.write(written);
+                }
+                out.closeEntry();
+            }
+        } catch (IOException e) {
+            // 内嵌 jar 本身读不开属于模组侧问题：计数、给样例、原样保留
+            stats.nestedFailed++;
+            if (stats.nestedSamples.size() < 5) {
+                stats.nestedSamples.add(outerName + " → " + e.getMessage());
+            }
+            return input;
+        } catch (RuntimeException e) {
+            // 转换代码自身抛异常：L4，不降级
+            throw new IllegalStateException("内嵌 jar 转换内部错误: " + outerName, e);
+        }
+        stats.nestedJars++;
+        return buffer.toByteArray();
+    }
+
+    /**
+     * 改写 refmap / accesswidener 文本
+     *
+     * @param name  jar 内条目名
+     * @param data  原始字节
+     * @param mapper 文本改写器
+     * @param stats 输出统计
+     * @return 改写后的字节；不是文本条目时返回 null
+     */
+    private static byte[] rewriteTextEntry(String name, byte[] data,
+                                           NamespaceMapper mapper, Stats stats) {
+        if (isRefmap(name)) {
+            int[] stat = new int[2];
+            byte[] written = mapper.rewriteRefmap(
+                            new String(data, StandardCharsets.UTF_8), stat,
+                            stats.refmapSamples)
+                    .getBytes(StandardCharsets.UTF_8);
+            stats.refmapRewritten += stat[0];
+            stats.refmapUnresolved += stat[1];
+            return written;
+        }
+        if (name.endsWith(".accesswidener")) {
+            int[] stat = new int[4];
+            String rewritten = mapper.rewriteAccessWidener(
+                    new String(data, StandardCharsets.UTF_8), stat,
+                    stats.awSamples, stats.awInheritedSamples);
+            stats.awRewritten += stat[0];
+            stats.awInherited += stat[2];
+            stats.awSignature += stat[3];
+            stats.awUnresolved += stat[1];
+            // 基座的访问转换要用同一份文本，避免两处各转一次出现偏差
+            stats.awTexts.add(rewritten);
+            return rewritten.getBytes(StandardCharsets.UTF_8);
+        }
+        return null;
     }
 
     /**

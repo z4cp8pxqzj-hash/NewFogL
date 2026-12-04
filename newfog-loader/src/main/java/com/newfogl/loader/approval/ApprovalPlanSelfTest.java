@@ -26,8 +26,15 @@ import java.util.stream.Stream;
  *   · 校验：外部目标单独列出、类内步骤按优先级排序且序号连续、指纹可复现
  *
  * 不负责：
- *   · 运行期按步骤应用（Mixin 执行器尚未实现）
+ *   · 运行期按步骤应用（由 MixinEngine 执行，不在自检范围）
  *   · 真实启动
+ *
+ * 依赖：
+ *   · TransformScanner - 生成转换请求
+ *   · ApprovalEngine / Writer / Reader - 生成、写盘、读回审批单
+ *
+ * 被依赖：
+ *   · 无（离线自检，由人工或 CI 调用 main）
  *
  * 用法：
  *   java -cp newfog-loader\build\classes \
@@ -162,15 +169,15 @@ public final class ApprovalPlanSelfTest {
                     expectedMixin.add(request.targetClass);
                 }
             }
-            Set<String> actualMixin = plan.mixinTargets("fabric");
+            Set<String> actualMixin = plan.collectMixinTargets("fabric");
             System.out.println("[Mixin] 目标类 " + actualMixin.size()
-                    + " 个（通配 " + plan.mixinTargets(null).size() + " 个）");
+                    + " 个（通配 " + plan.collectMixinTargets(null).size() + " 个）");
             check("Mixin 目标与通过的基线内请求一致",
                     actualMixin.equals(expectedMixin));
-            check("其他房间没有 Mixin 目标", plan.mixinTargets("forge").isEmpty());
+            check("其他房间没有 Mixin 目标", plan.collectMixinTargets("forge").isEmpty());
 
             // 运行期要把配置名登记给 Mixin 引擎：请求里出现的每个配置都必须列得出来
-            List<String> configs = TransformScanner.configNames(jars);
+            List<String> configs = TransformScanner.collectConfigNames(jars);
             Set<String> missingConfigs = new LinkedHashSet<>();
             for (TransformRequest request : scan.requests) {
                 if (!configs.contains(request.source)) {

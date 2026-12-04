@@ -21,6 +21,14 @@ import java.util.Set;
  *   · 读写文件（由 ApprovalPlanWriter / ApprovalPlanReader 负责）
  *   · 生成内容（由 ApprovalEngine 负责）
  *
+ * 依赖：
+ *   · ClassApproval / TransformStep - 审批内容
+ *
+ * 被依赖：
+ *   · RuntimeApprovalGate - 校验基线哈希
+ *   · GameBootstrap - 取 Mixin 目标、启用审批
+ *   · ApprovalPlanWriter / Reader - 读写审批单
+ *
  * 数据结构：
  *   · classes 以类内部名为键，值为 ClassApproval
  *   · mods 为按模组汇总的统计，顺序与扫描顺序一致
@@ -116,7 +124,7 @@ public final class ApprovalPlan {
      * @param loader 房间键；为空表示不限房间
      * @return 目标类内部名集合，按审批单顺序
      */
-    public Set<String> mixinTargets(String loader) {
+    public Set<String> collectMixinTargets(String loader) {
         Set<String> targets = new LinkedHashSet<>();
         for (Map.Entry<String, ClassApproval> entry : classes.entrySet()) {
             for (TransformStep step : entry.getValue().approvedSteps()) {

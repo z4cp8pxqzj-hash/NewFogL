@@ -42,6 +42,15 @@ import java.util.stream.Collectors;
  *   · coremod 与 Access Transformer 的扫描（文档 5.2 交付 1）
  *   · 冲突检测与排序执行（ConflictDetector，尚未实现）
  *
+ * 依赖：
+ *   · MixinConfig / MixinTargetReader - 读配置与 @Mixin 注解
+ *   · ClassHierarchy / NameMapper - 目标判定
+ *   · NestedJars - 内嵌 jar 里的类与配置
+ *
+ * 被依赖：
+ *   · PreTransformStage - 生成审批单
+ *   · GameBootstrap - 列出运行期要登记的配置名
+ *
  * 目标判定顺序（3.3 节"目标解析"）：
  *   1. 目标名已在基线层级表里 → 通过（Forge 目标本身就是 SRG/官方名）
  *   2. 经 NameMapper 翻成 SRG 且基线里有 → 通过（Fabric 的 intermediary 目标）
@@ -173,6 +182,8 @@ public final class TransformScanner {
     /**
      * 扫描一组模组 jar
      *
+     * 文档依据：11 号文档 3.3 节（转换请求与来源）
+     *
      * @param jars   模组 jar
      * @param loader 加载器键：fabric / forge / neoforge / newfog
      * @param mapper 本房间的名字翻译器，可为空（为空时只按原样判目标）
@@ -228,7 +239,7 @@ public final class TransformScanner {
      * @param jars 模组 jar
      * @return 配置名列表，已排序去重
      */
-    public static List<String> configNames(List<Path> jars) {
+    public static List<String> collectConfigNames(List<Path> jars) {
         Set<String> names = new LinkedHashSet<>();
         Stats ignored = new Stats();
         for (Path jar : jars) {
