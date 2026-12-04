@@ -84,6 +84,12 @@ public class DuplicateChecker {
                 String modId = entry.getKey();
                 List<ModDescriptor> affectedMods = modIdToMods.get(modId);
 
+                // 通用包：同一个 jar 声明了多套清单，会在多个加载器各建一份，
+                // 这是设计支持的打包方式，不是"装了两份"
+                if (sameJar(affectedMods)) {
+                    continue;
+                }
+
                 List<String> affected = new ArrayList<>();
                 for (ModDescriptor m : affectedMods) {
                     affected.add(m.getJarFileName());
@@ -95,5 +101,24 @@ public class DuplicateChecker {
                 throw new FatalArbitrationError("CrossDuplicate", message, affected);
             }
         }
+    }
+
+    /**
+     * 这些描述是否来自同一个 jar
+     *
+     * @param mods 同一 modId 的描述
+     * @return 全部指向同一个文件返回 true
+     */
+    private static boolean sameJar(List<ModDescriptor> mods) {
+        if (mods.isEmpty() || mods.get(0).getJarPath() == null) {
+            return false;
+        }
+        java.nio.file.Path first = mods.get(0).getJarPath();
+        for (ModDescriptor mod : mods) {
+            if (mod.getJarPath() == null || !first.equals(mod.getJarPath())) {
+                return false;
+            }
+        }
+        return true;
     }
 }

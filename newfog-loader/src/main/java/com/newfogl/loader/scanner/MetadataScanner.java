@@ -59,8 +59,8 @@ public class MetadataScanner {
 
         for (Path jar : jars) {
             try {
-                ModDescriptor mod = parseOne(jar);
-                if (mod != null) {
+                List<ModDescriptor> parsed = parseAll(jar);
+                for (ModDescriptor mod : parsed) {
                     mod.setJarPath(jar);
                     result.add(mod);
                     logger.debug(LogModule.Scanner,
@@ -96,21 +96,52 @@ public class MetadataScanner {
     }
 
     /**
-     * 解析单个 jar
+     * 解析单个 jar 声明的全部加载器
+     *
+     * 通用包会返回多份描述，每一份对应一套清单；普通包只返回一份。
+     *
+     * @param jar jar 文件
+     * @return 描述列表；没有清单时为空
+     * @throws IOException 解析失败
      */
-    private ModDescriptor parseOne(Path jar) throws IOException {
-        LoaderTag loader = LoaderDetector.detect(jar);
+    private List<ModDescriptor> parseAll(Path jar) throws IOException {
+        List<LoaderTag> tags = LoaderDetector.detectAll(jar);
+        if (tags.isEmpty()) {
+            logger.warn(LogModule.Scanner, "无法判定加载器: " + jar.getFileName());
+            return List.of();
+        }
 
-        switch (loader) {
+        LoaderTag chosen = tags.get(0);
+        if (tags.size() > 1) {
+            // 通用包只选一个房间：多份同时跑会各定义一份类、各跑一份静态状态，
+            // 还会争用 config / resourcepacks / 按键 / 命令等全局资源
+            UniversalRoomChooser.Decision decision = UniversalRoomChooser.choose(jar, tags);
+            chosen = decision.loader;
+            logger.info(LogModule.Scanner, "通用 jar: " + jar.getFileName()
+                    + " 声明 " + tags + "，选择 " + chosen + "（" + decision.reason + "）");
+        }
+
+        ModDescriptor mod = parseAs(jar, chosen);
+        return mod == null ? List.of() : List.of(mod);
+    }
+
+    /**
+     * 按指定加载器解析 jar
+     *
+     * @param jar  jar 文件
+     * @param load 加载器
+     * @return 描述；该加载器不支持时返回 null
+     * @throws IOException 解析失败
+     */
+    private ModDescriptor parseAs(Path jar, LoaderTag load) throws IOException {
+        switch (load) {
             case FABRIC:
                 return FabricParser.parse(jar);
             case FORGE:
                 return ForgeParser.parse(jar, LoaderTag.FORGE);
             case NEOFORGE:
                 return NeoForgeParser.parse(jar);
-            case UNKNOWN:
             default:
-                logger.warn(LogModule.Scanner, "无法判定加载器: " + jar.getFileName());
                 return null;
         }
     }
