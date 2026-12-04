@@ -35,7 +35,7 @@ import java.util.zip.ZipInputStream;
  *   · 按 modId 去重：同 id 保留版本较高者，并记录被丢弃的
  *
  * 不负责：
- *   · 内嵌模组的入口初始化（ModDiscovery 目前只扫外层 jar，属已知缺口）
+ *   · 内嵌模组的发现与入口初始化（由 bootstrap\ModDiscovery 负责）
  *   · 内嵌 jar 里的类重映射（由使用方按房间命名空间处理）
  *   · 递归嵌套（规范禁止内嵌 jar 再带内嵌 jar，这里也不递归）
  *

@@ -176,6 +176,25 @@ public final class MojangSrgMappings implements NameMapper {
     }
 
     /**
+     * 判断 SRG 映射数据是否齐备
+     *
+     * 文档依据：11 号文档 3.1 节（B5 阶段：Forge 兼容层映射）
+     *
+     * 只回答"该不该尝试载入"：没装 Forge / NeoForge 时返回 false，
+     * 调用方据此跳过；数据存在但格式坏了会走 load 的异常，属于 L4。
+     *
+     * @param librariesDir libraries 根目录
+     * @return 两个数据文件都存在返回 true
+     */
+    public static boolean isAvailable(Path librariesDir) {
+        if (librariesDir == null) {
+            return false;
+        }
+        return find(librariesDir.resolve(MCP_CONFIG_DIR), "mcp_config-", ".zip") != null
+                && find(librariesDir.resolve(CLIENT_DIR), "client-", "-mappings.txt") != null;
+    }
+
+    /**
      * 在目录下按前后缀找一个文件
      *
      * @param root  根目录
