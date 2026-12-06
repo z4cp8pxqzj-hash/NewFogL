@@ -112,10 +112,25 @@ public final class LoaderProfile {
      * @return 能跑返回 true
      */
     public boolean canRunInSandbox(RoomRequirements needs) {
+        return canRunInSandbox(needs, false);
+    }
+
+    /**
+     * 判断这个房间能不能在我们的沙盒里跑
+     *
+     * SRG 基座模式下原版类由共享父按 SRG 定义，Fabric 模组已经预转换，
+     * Mixin 由 NewFog 自己的引擎接入（进程级引擎只能绑定一个房间），
+     * 因此该路径下 mixin 能力视为具备；单房间限制由调用方另行校验。
+     *
+     * @param needs   房间提出的要求；null 视为无要求
+     * @param srgMode 是否处于 SRG 基座 + 预转换路径
+     * @return 能跑返回 true
+     */
+    public boolean canRunInSandbox(RoomRequirements needs, boolean srgMode) {
         if (needs == null) {
             return true;
         }
-        if (needs.mixin && !mixinReady) {
+        if (needs.mixin && !mixinReady && !srgMode) {
             return false;
         }
         if (needs.coremod) {

@@ -71,20 +71,24 @@ public final class RuntimeApprovalGate {
      * @return 判定结果
      */
     public Decision check(String className, byte[] bytes) {
+        // 调用方传的是 JVM 二进制名（net.minecraft.client.Main），
+        // 审批单按内部名（net/minecraft/client/Main）建键，这里统一
+        String internalName = className.replace('.', '/');
+
         if (plan == null || plan.fingerprint.isEmpty()) {
-            reject(className, "审批单无效");
+            reject(internalName, "审批单无效");
             return Decision.PLAN_INVALID;
         }
 
-        ClassApproval approval = plan.get(className);
+        ClassApproval approval = plan.get(internalName);
         if (approval == null) {
-            reject(className, "未在审批单登记");
+            reject(internalName, "未在审批单登记");
             return Decision.NOT_REGISTERED;
         }
 
         String actual = ApprovalEngine.sha1(bytes == null ? new byte[0] : bytes);
         if (!actual.equalsIgnoreCase(approval.baselineSha1)) {
-            reject(className, "字节与基线不一致");
+            reject(internalName, "字节与基线不一致");
             return Decision.HASH_MISMATCH;
         }
 

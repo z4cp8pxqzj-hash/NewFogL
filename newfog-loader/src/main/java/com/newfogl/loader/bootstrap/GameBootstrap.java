@@ -485,6 +485,8 @@ public final class GameBootstrap {
 
     /** Mixin 引擎是进程级单例，只能绑定一个房间的类加载器 */
     private static boolean mixinReady;
+    /** 已绑定 Mixin 的房间名，供重复绑定时报错 */
+    private static String mixinRoom;
 
     /**
      * 给一个房间接上 Mixin 引擎
@@ -510,9 +512,16 @@ public final class GameBootstrap {
             return;
         }
         if (mixinReady) {
-            System.out.println(PREFIX + "Mixin 引擎已绑定其他房间，跳过 " + room.name
-                    + " 的 " + targets.size() + " 个目标");
-            return;
+            // 进程级 Mixin 引擎无法同时服务两个类加载器；跳过会让第二个房间
+            // 的注入静默失效，按我们的错误口径必须直接失败
+            throw new IllegalStateException("Mixin 引擎已绑定 " + mixinRoom
+                    + "，不能再接 " + room.name + " 的 " + targets.size() + " 个目标");
+        }
+        if (!"none".equalsIgnoreCase(room.remap)) {
+            // 审批单里的目标是 SRG 名，房间却还要转成别的命名空间，
+            // 运行期 shouldTransform 永远不会命中，属于假生效
+            throw new IllegalStateException(room.name + " 的 Mixin 目标是 SRG 名，但房间仍要求 "
+                    + room.remap + " 映射；需要同时开启预转换与 SRG 基座");
         }
 
         List<String> configs = TransformScanner.collectConfigNames(room.mods);
@@ -529,6 +538,7 @@ public final class GameBootstrap {
             MixinEngine.addConfiguration(config);
         }
         mixinReady = true;
+        mixinRoom = room.name;
         System.out.println(PREFIX + "Mixin 已接入 " + room.name
                 + "：目标 " + targets.size() + " 个，配置 " + configs.size() + " 份");
     }

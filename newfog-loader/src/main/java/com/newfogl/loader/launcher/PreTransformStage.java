@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -71,6 +72,13 @@ public final class PreTransformStage {
 
     /** 需要转换的房间；其余房间原样不动 */
     private static final String TRANSFORM_ROOM = LoaderKind.FABRIC.getKey();
+
+    /** 参与审批扫描的房间：Fabric 要翻译目标，Forge / NeoForge 已经是 SRG */
+    private static final String[] APPROVAL_ROOMS = {
+            LoaderKind.FABRIC.getKey(),
+            LoaderKind.FORGE.getKey(),
+            LoaderKind.NEOFORGE.getKey()
+    };
 
     /** 项目只做 1.20.1（AGENTS 第二节），审批单里记版本用于防错配 */
     private static final String GAME_VERSION = "1.20.1";
@@ -153,74 +161,97 @@ public final class PreTransformStage {
 
         List<RoomResult> results = new ArrayList<>();
 
-        Path roomDir = context.paths.deployedModsDir.resolve(TRANSFORM_ROOM);
-        if (!Files.isDirectory(roomDir)) {
-            context.logger.info(LogModule.Deploy, "fabric 房间不存在，无需预转换");
-            return results;
-        }
-
-        Path intermediaryJar = findIntermediaryJar(context.paths.librariesDir);
-        if (intermediaryJar == null) {
-            context.logger.warn(LogModule.Deploy,
-                    "找不到 intermediary 映射表，预转换跳过（未装 Fabric 时会这样）");
-            return results;
-        }
-
-        IntermediaryToOfficialMappings chain;
-        try {
-            chain = IntermediaryToOfficialMappings.load(
-                    intermediaryJar, context.paths.librariesDir);
-        } catch (IOException | RuntimeException e) {
-            context.logger.error(LogModule.Deploy,
-                    "预转换映射链载入失败: " + e.getMessage());
-            return results;
-        }
+        // 每次预转换前清空 Fabric 产物目录：
+        // 模组被删掉或禁用后，上一次的产物如果留着，SrgBase.roomDir 仍会
+        // 把旧 jar 当成这个房间的模组，导致能力评估和实际模组集合对不上
+        clearTransformedRoom(context);
 
         Map<String, ClassHierarchy.Node> hierarchy = loadHierarchy(context);
-        NamespaceMapper mapper = new NamespaceMapper(chain, hierarchy);
-        NewFogClassRemapper remapper = new NewFogClassRemapper(chain);
-
-        Path outDir = context.paths.cacheDir.resolve(OUTPUT_DIR).resolve(TRANSFORM_ROOM);
-        List<Path> jars = listJars(roomDir);
-
-        try {
-            Files.createDirectories(outDir);
-        } catch (IOException e) {
-            context.logger.error(LogModule.Deploy,
-                    "预转换输出目录创建失败: " + e.getMessage());
-            return results;
-        }
-
-        context.logger.info(LogModule.Deploy,
-                "预转换开始: " + jars.size() + " 个 jar → " + outDir);
-
         PreTransformer.Stats stats = new PreTransformer.Stats();
+        IntermediaryToOfficialMappings chain = null;
 
-        for (Path jar : jars) {
-            try {
-                PreTransformer.Stats one = PreTransformer.transformJar(
-                        jar, outDir.resolve(jar.getFileName().toString()),
-                        remapper, mapper);
-                stats.add(one);
-            } catch (IOException e) {
-                // 模组 jar 本身读不开：模组侧问题，计数并跳过这一个 jar
-                context.logger.warn(LogModule.Deploy,
-                        "预转换失败: " + jar.getFileName() + "，" + e.getMessage());
-            } catch (RuntimeException e) {
-                // 转换代码自身抛异常：L4，不降级
+        // Fabric 房间需要预转换到 SRG；Forge / NeoForge 本来就是 SRG，
+        // 只参与审批单扫描，不碰字节码
+        Path roomDir = context.paths.deployedModsDir.resolve(TRANSFORM_ROOM);
+        if (!Files.isDirectory(roomDir)) {
+            context.logger.info(LogModule.Deploy,
+                    "fabric 房间不存在，跳过 Fabric 预转换（Forge / NeoForge 仍按 SRG 原生）");
+        } else {
+            Path intermediaryJar = findIntermediaryJar(context.paths.librariesDir);
+            if (intermediaryJar == null) {
+                // 有 Fabric 模组却没有映射表：预转换链根本建立不起来，
+                // 继续启动只会让模组一碰原版类就缺类（L4）
                 throw new IllegalStateException(
-                        "预转换内部错误: " + jar.getFileName(), e);
+                        "找不到 intermediary 映射表，无法预转换 Fabric 房间");
+            }
+
+            try {
+                chain = IntermediaryToOfficialMappings.load(
+                        intermediaryJar, context.paths.librariesDir);
+            } catch (IOException | RuntimeException e) {
+                throw new IllegalStateException("预转换映射链载入失败", e);
+            }
+
+            NamespaceMapper mapper = new NamespaceMapper(chain, hierarchy);
+            NewFogClassRemapper remapper = new NewFogClassRemapper(chain);
+
+            Path outDir = context.paths.cacheDir.resolve(OUTPUT_DIR).resolve(TRANSFORM_ROOM);
+            List<Path> jars = listJars(roomDir);
+
+            try {
+                Files.createDirectories(outDir);
+            } catch (IOException e) {
+                throw new IllegalStateException("预转换输出目录创建失败", e);
+            }
+
+            context.logger.info(LogModule.Deploy,
+                    "预转换开始: " + jars.size() + " 个 jar → " + outDir);
+
+            for (Path jar : jars) {
+                try {
+                    PreTransformer.Stats one = PreTransformer.transformJar(
+                            jar, outDir.resolve(jar.getFileName().toString()),
+                            remapper, mapper);
+                    stats.add(one);
+                } catch (IOException e) {
+                    // 模组 jar 本身读不开：模组侧问题，计数并跳过这一个 jar
+                    context.logger.warn(LogModule.Deploy,
+                            "预转换失败: " + jar.getFileName() + "，" + e.getMessage());
+                } catch (RuntimeException e) {
+                    // 转换代码自身抛异常：L4，不降级
+                    throw new IllegalStateException(
+                            "预转换内部错误: " + jar.getFileName(), e);
+                }
+            }
+
+            RoomResult result = new RoomResult(TRANSFORM_ROOM, jars.size(),
+                    stats.nestedJars, stats.nestedClasses, stats.nestedFailed,
+                    stats.manifestUnread,
+                    remapper.remappedClasses(), remapper.remappedNames(),
+                    stats.residues, stats.refmapRewritten, stats.refmapUnresolved,
+                    stats.awRewritten, stats.awInherited, stats.awSignature,
+                    stats.awUnresolved);
+            results.add(result);
+
+            context.logger.info(LogModule.Deploy,
+                    "预转换完成: 类 " + result.remappedClasses
+                            + " / 内嵌 " + result.nestedJars + " jar（" + result.nestedClasses
+                            + " 类，失败 " + result.nestedFailed
+                            + "，清单读不出 " + result.manifestUnread + "）"
+                            + " / 名字 " + result.remappedNames
+                            + " / 残留 " + result.residues
+                            + " / refmap " + result.refmapRewritten
+                            + "（未解析 " + result.refmapUnresolved + "）"
+                            + " / AW " + result.awRewritten
+                            + "（父链回退 " + result.awInherited
+                            + "，签名兜底 " + result.awSignature
+                            + "，未解析 " + result.awUnresolved + "）");
+
+            if (!stats.awInheritedSamples.isEmpty()) {
+                context.logger.info(LogModule.Deploy,
+                        "AW 回退命中示例: " + stats.awInheritedSamples.get(0));
             }
         }
-
-        RoomResult result = new RoomResult(TRANSFORM_ROOM, jars.size(),
-                stats.nestedJars, stats.nestedClasses, stats.nestedFailed,
-                stats.manifestUnread,
-                remapper.remappedClasses(), remapper.remappedNames(),
-                stats.residues, stats.refmapRewritten, stats.refmapUnresolved,
-                stats.awRewritten, stats.awInherited, stats.awSignature,
-                stats.awUnresolved);
-        results.add(result);
 
         transformBase(context, stats);
 
@@ -228,31 +259,37 @@ public final class PreTransformStage {
 
         writeReport(context, results);
 
-        context.logger.info(LogModule.Deploy,
-                "预转换完成: 类 " + result.remappedClasses
-                        + " / 内嵌 " + result.nestedJars + " jar（" + result.nestedClasses
-                        + " 类，失败 " + result.nestedFailed
-                        + "，清单读不出 " + result.manifestUnread + "）"
-                        + " / 名字 " + result.remappedNames
-                        + " / 残留 " + result.residues
-                        + " / refmap " + result.refmapRewritten
-                        + "（未解析 " + result.refmapUnresolved + "）"
-                        + " / AW " + result.awRewritten
-                        + "（父链回退 " + result.awInherited
-                        + "，签名兜底 " + result.awSignature
-                        + "，未解析 " + result.awUnresolved + "）");
-
-        if (!stats.awInheritedSamples.isEmpty()) {
-            context.logger.info(LogModule.Deploy,
-                    "AW 回退命中示例: " + stats.awInheritedSamples.get(0));
-        }
-
         return results;
     }
 
     // ------------------------------------------------------------------
     // 辅助
     // ------------------------------------------------------------------
+
+    /**
+     * 清空 Fabric 预转换产物目录
+     *
+     * 目录不存在时什么都不做；删除失败属于我们自己的缓存问题（L4），直接抛出。
+     *
+     * @param context 上下文
+     */
+    private static void clearTransformedRoom(LoaderContext context) {
+        Path roomDir = context.paths.cacheDir.resolve(OUTPUT_DIR).resolve(TRANSFORM_ROOM);
+        if (!Files.exists(roomDir)) {
+            return;
+        }
+        try (Stream<Path> stream = Files.walk(roomDir)) {
+            List<Path> paths = stream.sorted(Comparator.reverseOrder())
+                    .collect(Collectors.toList());
+            for (Path path : paths) {
+                Files.deleteIfExists(path);
+            }
+            context.logger.info(LogModule.Deploy,
+                    "已清理上次的预转换产物: " + roomDir);
+        } catch (IOException e) {
+            throw new IllegalStateException("清理预转换产物失败: " + roomDir, e);
+        }
+    }
 
     // ------------------------------------------------------------------
     // 基座访问转换
@@ -271,16 +308,26 @@ public final class PreTransformStage {
      * @param stats   房间转换统计，其中带着已统一到 SRG 的 AW 文本
      */
     private static void transformBase(LoaderContext context, PreTransformer.Stats stats) {
-        if (stats.awTexts.isEmpty()) {
-            context.logger.info(LogModule.Deploy,
-                    "没有 accesswidener，跳过基座访问转换");
-            return;
-        }
-
         Path srgJar = findSrgJar(context.paths.librariesDir);
         if (srgJar == null) {
             context.logger.warn(LogModule.Deploy,
-                    "找不到 client-*-srg.jar，跳过基座访问转换（未装 Forge 时会这样）");
+                    "找不到 client-*-srg.jar，跳过基座（未装 Forge 时会这样）");
+            return;
+        }
+
+        if (stats.awTexts.isEmpty()) {
+            // 没有 AW 也必须产出基座：SrgBase.find 只认 client-srg-at.jar，
+            // 不复制的话 srgbase 会静默退回混淆基座
+            Path outDir = context.paths.cacheDir.resolve(OUTPUT_DIR).resolve("base");
+            Path outJar = outDir.resolve("client-srg-at.jar");
+            try {
+                Files.createDirectories(outDir);
+                Files.copy(srgJar, outJar, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                context.logger.info(LogModule.Deploy,
+                        "没有 accesswidener，基座直接复制 srg jar → " + outJar.getFileName());
+            } catch (IOException e) {
+                throw new IllegalStateException("复制基座 srg jar 失败", e);
+            }
             return;
         }
 
@@ -343,14 +390,54 @@ public final class PreTransformStage {
             return;
         }
 
-        Path roomDir = context.paths.deployedModsDir.resolve(TRANSFORM_ROOM);
-        List<Path> jars = Files.isDirectory(roomDir) ? listJars(roomDir) : List.of();
-        TransformScanner.Result scan = TransformScanner.scan(
-                jars, TRANSFORM_ROOM, chain, hierarchy);
+        List<TransformRequest> requests = new ArrayList<>();
+        Map<String, Path> modJars = new java.util.LinkedHashMap<>();
+        int scannedRooms = 0;
+        int totalTargets = 0;
+        int approvedRequests = 0;
+        int rejectedRequests = 0;
+        int unverifiedRequests = 0;
+
+        for (String room : APPROVAL_ROOMS) {
+            Path dir = context.paths.deployedModsDir.resolve(room);
+            if (!Files.isDirectory(dir)) {
+                continue;
+            }
+            List<Path> roomJars = listJars(dir);
+            if (roomJars.isEmpty()) {
+                continue;
+            }
+
+            // Fabric 目标还是 intermediary，需要翻译；Forge / NeoForge 的
+            // 目标本来就是官方 + SRG，传 null 让扫描器按原样判定
+            TransformScanner.Result scan = TransformScanner.scan(
+                    roomJars, room,
+                    TRANSFORM_ROOM.equals(room) ? chain : null, hierarchy);
+
+            requests.addAll(scan.requests);
+            modJars.putAll(scan.modJars);
+            scannedRooms++;
+            totalTargets += scan.stats.targets;
+            approvedRequests += scan.stats.approved;
+            rejectedRequests += scan.stats.rejected;
+            unverifiedRequests += scan.stats.unverified;
+
+            context.logger.info(LogModule.Deploy,
+                    "审批扫描 " + room + ": 模组 " + roomJars.size()
+                            + " / 目标 " + scan.stats.targets
+                            + "（通过 " + scan.stats.approved
+                            + "，拒绝 " + scan.stats.rejected
+                            + "，无法验证 " + scan.stats.unverified + "）");
+        }
+
+        if (scannedRooms == 0) {
+            context.logger.info(LogModule.Deploy,
+                    "没有可扫描的房间，审批单只登记基线");
+        }
 
         try {
             ApprovalPlan plan = ApprovalEngine.build(
-                    baseJar, GAME_VERSION, scan.requests, scan.modJars);
+                    baseJar, GAME_VERSION, requests, modJars);
             Path file = ApprovalPlanWriter.write(context.paths.cacheDir, plan);
 
             int approved = 0;
@@ -368,9 +455,13 @@ public final class PreTransformStage {
                             + " / 指纹 " + plan.fingerprint.substring(0, 8)
                             + " → " + file.getFileName());
 
-            if (rejected > 0 && !scan.stats.samples.isEmpty()) {
-                context.logger.warn(LogModule.Deploy,
-                        "审批拒绝示例: " + scan.stats.samples.get(0));
+            if (scannedRooms > 0) {
+                context.logger.info(LogModule.Deploy,
+                        "审批请求合计: 房间 " + scannedRooms
+                                + " / 目标 " + totalTargets
+                                + "（通过 " + approvedRequests
+                                + "，拒绝 " + rejectedRequests
+                                + "，无法验证 " + unverifiedRequests + "）");
             }
         } catch (IOException | RuntimeException e) {
             // 审批单写不出来，运行期就没有这道关卡，属于我们自己的缺口（L4）

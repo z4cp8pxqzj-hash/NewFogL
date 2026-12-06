@@ -165,6 +165,34 @@ public final class NamespaceMapper {
                 out.append('"')
                         .append(rewriteRefmapValue(name, desc, stat, samples))
                         .append('"');
+            } else if (body.startsWith("L") && body.indexOf(';') > 0
+                    && body.indexOf('(') > 0) {
+                // mappings 段的常见形态：Lowner;method(desc)ret，没有冒号
+                out.append('"')
+                        .append(rewriteRefmapMember(body, stat, samples))
+                        .append('"');
+            } else if (isMemberDescriptor(body)) {
+                // 另一种常见形态：method_123(desc)ret，没有 owner 也没有冒号，
+                // 只能按 名字 + 描述符 的签名反查 SRG 名
+                out.append('"')
+                        .append(rewriteRefmapDescriptor(body, stat, samples))
+                        .append('"');
+            } else if (body.startsWith("(")) {
+                // 构造器专用条目的值只有描述符，例如 (Ljava/util/List;)V，
+                // 没有成员名也没有 owner，只需要把描述符里的类名翻掉
+                stat[0]++;
+                out.append('"').append(mapDescriptor(body)).append('"');
+            } else if (looksLikeClassName(body)) {
+                // 少数 refmap 直接映射类名，例如 EntityTracker 这种 targets 条目
+                String mapped = isOfficialClass(body) ? body : mapOwner(body);
+                if (mapped != null) {
+                    stat[0]++;
+                    out.append('"').append(mapped).append('"');
+                } else {
+                    stat[1]++;
+                    addSample(samples, body, "类名无映射");
+                    out.append('"').append(body).append('"');
+                }
             } else {
                 out.append('"').append(body).append('"');
             }
@@ -186,6 +214,175 @@ public final class NamespaceMapper {
             i++;
         }
         return i < json.length() && json.charAt(i) == ':';
+    }
+
+    /**
+     * 判断 refmap 值是不是不带 owner 的成员描述符
+     *
+     * 形态：method_123(...)ret 或 field_456 或 &lt;init&gt;(...)V
+     *
+     * @param body 值文本
+     * @return 是成员描述符返回 true
+     */
+    private static boolean isMemberDescriptor(String body) {
+        return body.startsWith(METHOD_PREFIX) || body.startsWith(FIELD_PREFIX)
+                || body.startsWith("<init>") || body.startsWith("<clinit>");
+    }
+
+    /**
+     * 判断 refmap 值是不是一个类名
+     *
+     * 少数 mappings 条目直接映射类（例如 Mixin targets 里的内部类），
+     * 形态是 net/minecraft/...，既没有描述符也没有冒号。
+     *
+     * @param body 值文本
+     * @return 像类名返回 true
+     */
+    private static boolean looksLikeClassName(String body) {
+        return (body.startsWith("net/minecraft/") || body.startsWith("com/mojang/"))
+                && body.indexOf('/') > 0
+                && body.indexOf(':') < 0
+                && body.indexOf('(') < 0
+                && body.indexOf(';') < 0;
+    }
+
+    /**
+     * 改写不带 owner 的成员描述符
+     *
+     * 文档依据：11 号文档 3.5 节（refmap 与 accesswidener 的文本改写）
+     *
+     * 说明：
+     *   · 构造器与静态初始化块没有 intermediary 名，只翻描述符
+     *   · 其余成员按 名字 + 描述符 反查；查不到保留原样并计数
+     *
+     * @param body    成员描述符
+     * @param stat    统计
+     * @param samples 未解析样例
+     * @return 改写后的描述符
+     */
+    private String rewriteRefmapDescriptor(String body, int[] stat, List<String> samples) {
+        int paren = body.indexOf('(');
+        if (paren < 0) {
+            stat[1]++;
+            addSample(samples, body, "成员描述符缺少参数表");
+            return body;
+        }
+
+        String name = body.substring(0, paren);
+        String desc = body.substring(paren);
+
+        if ("<init>".equals(name) || "<clinit>".equals(name)) {
+            stat[0]++;
+            return name + mapDescriptor(desc);
+        }
+
+        boolean isField = name.startsWith(FIELD_PREFIX);
+        String srg = memberBySignature(name, isField, desc);
+        if (srg == null) {
+            stat[1]++;
+            addSample(samples, body, "签名不唯一或无映射");
+            // 成员翻不动时至少把描述符里的类名翻掉
+            return name + mapDescriptor(desc);
+        }
+        stat[0]++;
+        return srg + mapDescriptor(desc);
+    }
+
+    /**
+     * 改写 refmap mappings 段里的完整成员引用
+     *
+     * 形态：Lowner;member(desc)ret（值里没有冒号）。
+     * mappings 段是 Mixin 运行期真正查询的部分，必须一起改写，
+     * 否则 SRG 链上会把选择器查回 intermediary 名。
+     *
+     * @param body    完整成员引用
+     * @param stat    统计
+     * @param samples 未解析样例
+     * @return 改写后的引用
+     */
+    private String rewriteRefmapMember(String body, int[] stat, List<String> samples) {
+        int semicolon = body.indexOf(';');
+        int paren = body.indexOf('(', semicolon + 1);
+        if (semicolon <= 1 || paren <= semicolon + 1) {
+            stat[1]++;
+            addSample(samples, body, "成员引用格式不认识");
+            return body;
+        }
+        String owner = body.substring(1, semicolon);
+        String member = body.substring(semicolon + 1, paren);
+        String desc = body.substring(paren);
+
+        // 有些 refmap 已经是官方名 + SRG 成员：保持成员不变，只补描述符
+        boolean officialOwner = isOfficialClass(owner);
+        boolean specialMember = "<init>".equals(member) || "<clinit>".equals(member);
+        // 不带 method_ / field_ 前缀的成员名在 refmap 里表示"未被混淆"，
+        // 保持原名即可；main、set 这类 JDK / 接口实现都属于这种
+        boolean finalMember = specialMember
+                || (!member.startsWith(METHOD_PREFIX) && !member.startsWith(FIELD_PREFIX));
+
+        String mappedOwner = officialOwner ? owner : mapOwner(owner);
+        String srg;
+        if (finalMember) {
+            srg = member;
+        } else {
+            srg = officialOwner
+                    ? chain.mapMethodOfOfficialOwner(owner, member, desc)
+                    : chain.mapMethod(owner, member, desc);
+            if (srg == null) {
+                // 成员可能声明在父类/接口上：按签名兜底，与 accesswidener 的处理一致
+                srg = memberBySignature(member, false, desc);
+            }
+        }
+        if (mappedOwner == null || srg == null) {
+            stat[1]++;
+            addSample(samples, body, "签名不唯一或无映射");
+            // 成员翻不动时至少把描述符里的类名翻掉，少留一点残留
+            return "L" + (mappedOwner == null ? owner : mappedOwner)
+                    + ';' + member + mapDescriptor(desc);
+        }
+        stat[0]++;
+        return "L" + mappedOwner + ';' + srg + mapDescriptor(desc);
+    }
+
+    /**
+     * 判断类名是否已经在官方命名空间
+     *
+     * intermediary 名同样以 net/minecraft/ 开头，只看前缀会把 class_XXXX
+     * 误判成官方名；官方类名里不含 class_ 段。
+     *
+     * @param internalName 内部名
+     * @return 已是官方名返回 true
+     */
+    private static boolean isOfficialClass(String internalName) {
+        if (!internalName.startsWith("net/minecraft/")
+                && !internalName.startsWith("com/mojang/")) {
+            return false;
+        }
+        return !internalName.contains("class_");
+    }
+
+    /**
+     * 类名映射，带内部类兜底
+     *
+     * tiny 表通常不给匿名类单独立项，只有外围类。这里先直接查，
+     * 查不到就去掉最后一个 $ 后缀递归映射外围类，再把后缀接回去。
+     *
+     * @param internalName intermediary 内部名
+     * @return 官方内部名；无法映射返回 null
+     */
+    private String mapOwner(String internalName) {
+        String mapped = mapClass(internalName);
+        if (mapped != null) {
+            return mapped;
+        }
+        int dollar = internalName.lastIndexOf('$');
+        if (dollar > 0) {
+            String outer = mapClass(internalName.substring(0, dollar));
+            if (outer != null) {
+                return outer + internalName.substring(dollar);
+            }
+        }
+        return null;
     }
 
     /**
@@ -214,20 +411,42 @@ public final class NamespaceMapper {
             }
         }
 
+        boolean specialMember = "<init>".equals(member) || "<clinit>".equals(member);
+        // 没有 method_ / field_ 前缀表示该成员未被混淆，保持原名
+        boolean finalMember = specialMember
+                || (!member.startsWith(METHOD_PREFIX) && !member.startsWith(FIELD_PREFIX));
         boolean isField = member.startsWith(FIELD_PREFIX) || !desc.startsWith("(");
         String srg = null;
         String mappedOwner = null;
 
         if (owner != null) {
-            // 带 owner 时直接按 owner 查，比签名兜底精确
-            srg = isField ? chain.mapField(owner, member, desc)
-                    : chain.mapMethod(owner, member, desc);
-            mappedOwner = mapClass(owner);
+            mappedOwner = isOfficialClass(owner) ? owner : mapOwner(owner);
+        }
+
+        if (finalMember) {
+            srg = member;
+        } else if (owner != null) {
+            // 带 owner 时直接按 owner 查，比签名兜底精确；
+            // owner 已经是官方名时先反查回 intermediary 再走映射链
+            boolean officialOwner = isOfficialClass(owner);
+            if (isField) {
+                srg = officialOwner
+                        ? chain.mapFieldOfOfficialOwner(owner, member, desc)
+                        : chain.mapField(owner, member, desc);
+            } else {
+                srg = officialOwner
+                        ? chain.mapMethodOfOfficialOwner(owner, member, desc)
+                        : chain.mapMethod(owner, member, desc);
+            }
+            if (srg == null) {
+                // 声明可能在父类/接口上
+                srg = memberBySignature(member, isField, desc);
+            }
         } else {
             srg = memberBySignature(member, isField, desc);
         }
 
-        if (srg == null) {
+        if (srg == null || (owner != null && mappedOwner == null)) {
             stat[1]++;
             addSample(samples, name + ':' + desc, "签名不唯一或无映射");
             return name + ':' + desc;

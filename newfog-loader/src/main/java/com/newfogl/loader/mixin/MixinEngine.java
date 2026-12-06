@@ -49,6 +49,9 @@ public final class MixinEngine {
     /** Mixin 转换器；初始化后非空 */
     private static IMixinTransformer transformer;
 
+    /** 已绑定的类加载器；换加载器必须失败，否则会在错误的房间里注入 */
+    private static ClassLoader initializedLoader;
+
     /** 需要过 Mixin 的类（内部名）；为空表示不按名单过滤 */
     private static volatile java.util.Set<String> targets = java.util.Set.of();
 
@@ -83,6 +86,10 @@ public final class MixinEngine {
                                                java.util.Set<String> targets) {
         MixinEngine.targets = targets == null ? java.util.Set.of() : java.util.Set.copyOf(targets);
         if (transformer != null) {
+            if (loader != null && initializedLoader != null && loader != initializedLoader) {
+                throw new IllegalStateException(
+                        "Mixin 引擎已绑定另一个类加载器，不能换房间重复初始化");
+            }
             return;
         }
 
@@ -112,6 +119,7 @@ public final class MixinEngine {
             environment.setActiveTransformer(transformer);
         }
 
+        initializedLoader = loader;
         System.out.println("[NewFog] Mixin 引擎已就绪: " + MixinEnvironment.getCompatibilityLevel()
                 + "，环境 " + environment.getPhase());
     }

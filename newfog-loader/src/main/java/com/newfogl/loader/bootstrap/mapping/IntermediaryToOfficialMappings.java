@@ -48,6 +48,9 @@ public final class IntermediaryToOfficialMappings implements NameMapper {
     private java.util.Map<String, String> fieldSignatureCache;
     private java.util.Map<String, String> methodSignatureCache;
 
+    /** 官方类名 → intermediary 类名；refmap 已用官方 owner 时反查用 */
+    private java.util.Map<String, String> intermediaryByOfficial;
+
     private IntermediaryToOfficialMappings(IntermediaryMappings intermediary,
                                            MojangSrgMappings srg) {
         this.intermediary = intermediary;
@@ -75,7 +78,13 @@ public final class IntermediaryToOfficialMappings implements NameMapper {
     @Override
     public String mapClass(String internalName) {
         String obf = intermediary.classToObf(internalName);
-        return obf == null ? null : srg.officialClassOfObf(obf);
+        if (obf == null) {
+            // tiny 不收录没有改名的类（例如 net/minecraft/server/MinecraftServer），
+            // 这类名字在两边是同一个，原样返回
+            return isOfficialLooking(internalName) ? internalName : null;
+        }
+        String official = srg.officialClassOfObf(obf);
+        return official != null ? official : obf;
     }
 
     /**
@@ -95,7 +104,10 @@ public final class IntermediaryToOfficialMappings implements NameMapper {
     public String mapField(String ownerInternal, String name, String desc) {
         String obfOwner = intermediary.classToObf(ownerInternal);
         if (obfOwner == null) {
-            return null;
+            if (!isOfficialLooking(ownerInternal)) {
+                return null;
+            }
+            obfOwner = ownerInternal;
         }
         String obfName = intermediary.fieldToObf(ownerInternal, name, desc);
         return obfName == null ? null : srg.srgFieldOfObf(obfOwner, obfName);
@@ -105,7 +117,10 @@ public final class IntermediaryToOfficialMappings implements NameMapper {
     public String mapMethod(String ownerInternal, String name, String desc) {
         String obfOwner = intermediary.classToObf(ownerInternal);
         if (obfOwner == null) {
-            return null;
+            if (!isOfficialLooking(ownerInternal)) {
+                return null;
+            }
+            obfOwner = ownerInternal;
         }
         String obfName = intermediary.methodToObf(ownerInternal, name, desc);
         if (obfName == null) {
@@ -116,6 +131,26 @@ public final class IntermediaryToOfficialMappings implements NameMapper {
     }
 
     /**
+     * 判断名字是否看起来就是官方名
+     *
+     * intermediary 名同样以 net/minecraft/ 开头，但一定含 class_ 段；
+     * 官方名与原版未改名类不含。
+     *
+     * @param internalName 内部名
+     * @return 像官方名返回 true
+     */
+    private static boolean isOfficialLooking(String internalName) {
+        if (internalName == null) {
+            return false;
+        }
+        if (!internalName.startsWith("net/minecraft/")
+                && !internalName.startsWith("com/mojang/")) {
+            return false;
+        }
+        return !internalName.contains("class_");
+    }
+
+    /**
      * 描述符：intermediary → 官方
      *
      * @param intDesc intermediary 描述符
@@ -123,6 +158,62 @@ public final class IntermediaryToOfficialMappings implements NameMapper {
      */
     public String officialDescOfIntermediary(String intDesc) {
         return srg.officialDescOfObf(intermediary.descToObf(intDesc));
+    }
+
+    /**
+     * 官方类名反查 intermediary 类名
+     *
+     * refmap 里有些条目已经是官方 owner（例如服务端类），成员名却仍是
+     * method_xxx；只有换回 intermediary owner 才能走正常的成员映射链。
+     *
+     * @param officialClass 官方内部名
+     * @return intermediary 内部名；查不到返回 null
+     */
+    public String intermediaryClassOfOfficial(String officialClass) {
+        if (intermediaryByOfficial == null) {
+            java.util.Map<String, String> reverse = new java.util.HashMap<>();
+            for (java.util.Map.Entry<String, String> entry
+                    : intermediary.classEntries().entrySet()) {
+                String official = mapClass(entry.getKey());
+                if (official != null) {
+                    // 同一个官方类只保留一个 intermediary 名
+                    reverse.putIfAbsent(official, entry.getKey());
+                }
+            }
+            intermediaryByOfficial = reverse;
+        }
+        String intName = intermediaryByOfficial.get(officialClass);
+        if (intName == null && isOfficialLooking(officialClass)) {
+            // 未改名类不在 tiny 表里，intermediary 名与官方名相同
+            intName = officialClass;
+        }
+        return intName;
+    }
+
+    /**
+     * 已经知道官方 owner 时映射方法名
+     *
+     * @param officialOwner 官方内部名
+     * @param name          intermediary 成员名
+     * @param desc          intermediary 描述符
+     * @return SRG 名；查不到返回 null
+     */
+    public String mapMethodOfOfficialOwner(String officialOwner, String name, String desc) {
+        String intOwner = intermediaryClassOfOfficial(officialOwner);
+        return intOwner == null ? null : mapMethod(intOwner, name, desc);
+    }
+
+    /**
+     * 已经知道官方 owner 时映射字段名
+     *
+     * @param officialOwner 官方内部名
+     * @param name          intermediary 成员名
+     * @param desc          intermediary 描述符
+     * @return SRG 名；查不到返回 null
+     */
+    public String mapFieldOfOfficialOwner(String officialOwner, String name, String desc) {
+        String intOwner = intermediaryClassOfOfficial(officialOwner);
+        return intOwner == null ? null : mapField(intOwner, name, desc);
     }
 
     /**

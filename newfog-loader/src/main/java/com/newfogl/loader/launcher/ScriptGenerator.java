@@ -4,7 +4,12 @@ import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.log.NewFogLogger;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
+import java.nio.charset.CharsetEncoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -100,7 +105,19 @@ public class ScriptGenerator {
         sb.append("    pause").append(nl);
         sb.append(")").append(nl);
 
-        Files.writeString(scriptPath, sb.toString(), Charset.forName("GBK"));
+        // ANSI（GBK）写盘：编码不出来的字符必须报错，不能静默替换成 '?'
+        CharsetEncoder encoder = Charset.forName("GBK").newEncoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+        try {
+            ByteBuffer encoded = encoder.encode(CharBuffer.wrap(sb.toString()));
+            byte[] bytes = new byte[encoded.remaining()];
+            encoded.get(bytes);
+            Files.write(scriptPath, bytes);
+        } catch (CharacterCodingException e) {
+            throw new IllegalStateException(
+                    "启动脚本包含 GBK 无法表示的字符（实例名或路径）: " + scriptPath, e);
+        }
 
         logger.info(LogModule.Launcher, "启动脚本已生成: " + scriptPath.getFileName());
         return scriptPath;

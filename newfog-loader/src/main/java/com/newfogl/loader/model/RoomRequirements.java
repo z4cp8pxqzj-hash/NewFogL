@@ -139,6 +139,32 @@ public final class RoomRequirements {
             mixin |= declaresMixinField(zip, "fabric.mod.json");
             mixin |= declaresMixinField(zip, "quilt.mod.json");
 
+            // 内嵌 jar 同样是这个房间的要求来源：fabric-api 的混入配置
+            // 全在 META-INF/jars 的子模块里，只看外层会误判成"不需要 mixin"
+            try {
+                com.newfogl.loader.jij.NestedJars.Result nested =
+                        com.newfogl.loader.jij.NestedJars.load(zip);
+                for (com.newfogl.loader.jij.NestedJars.NestedJar child : nested.jars) {
+                    for (String name : child.entries.keySet()) {
+                        if (name.endsWith(".mixins.json") || name.endsWith(".mixin.json")) {
+                            mixin = true;
+                        } else if ("META-INF/coremods.json".equals(name)) {
+                            coremod = true;
+                        } else if ("META-INF/mods.toml".equals(name)
+                                || "META-INF/neoforge.mods.toml".equals(name)) {
+                            annotationEntry = true;
+                        }
+                    }
+                    byte[] manifest = child.entries.get("fabric.mod.json");
+                    if (manifest != null && new String(manifest,
+                            java.nio.charset.StandardCharsets.UTF_8).contains("\"mixins\"")) {
+                        mixin = true;
+                    }
+                }
+            } catch (java.io.IOException e) {
+                // 内嵌 jar 读不开只影响内嵌部分，外层已经识别出的要求必须保留
+            }
+
         } catch (java.io.IOException e) {
             return NONE;
         }

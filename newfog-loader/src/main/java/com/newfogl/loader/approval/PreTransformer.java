@@ -55,9 +55,9 @@ public final class PreTransformer {
     private static final java.nio.charset.Charset ISO_8859_1 =
             StandardCharsets.ISO_8859_1;
 
-    /** Fabric / Forge / NeoForge 的内嵌 jar 目录 */
+    /** Fabric / Forge / NeoForge 的内嵌 jar 目录（统一小写比较） */
     private static final String[] NESTED_DIRS = {
-            "META-INF/jars/", "META-INF/jarjar/"
+            "meta-inf/jars/", "meta-inf/jarjar/"
     };
 
     private PreTransformer() {
@@ -259,6 +259,7 @@ public final class PreTransformer {
                 if (path == null || path.isEmpty()) {
                     continue;
                 }
+                path = path.replace('\\', '/');
                 while (path.startsWith("./")) {
                     path = path.substring(2);
                 }
@@ -286,11 +287,12 @@ public final class PreTransformer {
      * @return 内嵌 jar 返回 true
      */
     static boolean isNestedJar(String name) {
-        if (!name.toLowerCase(Locale.ROOT).endsWith(".jar")) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (!lower.endsWith(".jar")) {
             return false;
         }
         for (String dir : NESTED_DIRS) {
-            if (name.startsWith(dir)) {
+            if (lower.startsWith(dir)) {
                 return true;
             }
         }

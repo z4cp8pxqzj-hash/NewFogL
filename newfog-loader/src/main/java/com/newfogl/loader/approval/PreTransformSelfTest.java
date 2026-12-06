@@ -2,13 +2,23 @@ package com.newfogl.loader.approval;
 
 import com.newfogl.loader.bootstrap.mapping.IntermediaryToOfficialMappings;
 import com.newfogl.loader.bootstrap.mapping.NewFogClassRemapper;
+import com.newfogl.loader.util.Json;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
 
 /**
  * PreTransformSelfTest - 预转换的离线自检
@@ -148,6 +158,31 @@ public final class PreTransformSelfTest {
             System.out.println("[提示] 输入里没有内嵌 jar，跳过递归转换断言");
         }
 
+        // refmap 产物自检：配置引用的文件必须存在，值里不能再有 intermediary 名
+        RefmapStat refmap;
+        try {
+            refmap = inspectRefmaps(outDir);
+        } catch (IOException e) {
+            throw new IllegalStateException("refmap 产物检查失败", e);
+        }
+        System.out.println(String.format(Locale.ROOT,
+                "[refmap 产物] 配置 %d 份，引用 %d 条，缺失 %d 条，值残留 %d 处",
+                refmap.configs, refmap.refs, refmap.missing, refmap.residue));
+        for (String sample : refmap.missingSamples) {
+            System.out.println("        " + sample);
+        }
+        for (String sample : refmap.residueSamples) {
+            System.out.println("        " + sample);
+        }
+        if (refmap.missing > 0) {
+            System.out.println("[提示] 有 " + refmap.missing
+                    + " 个配置引用了模组自身没打包的 refmap，属于模组侧问题");
+        }
+        if (refmap.residue > 0) {
+            System.out.println("[待办] refmap 的 mappings 值仍有 " + refmap.residue
+                    + " 处 intermediary 残留，尚未完全 SRG 化");
+        }
+
         System.out.println(failed == 0
                 ? "[结论] 通过（" + passed + " 项）"
                 : "[结论] 失败（通过 " + passed + "，失败 " + failed + "）");
@@ -194,6 +229,222 @@ public final class PreTransformSelfTest {
             return table;
         } catch (IOException | RuntimeException e) {
             System.out.println("[警告] 类层级载入失败，AW 不做父链回退: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * refmap 产物统计
+     */
+    private static final class RefmapStat {
+        int configs;
+        int refs;
+        int missing;
+        int residue;
+        final List<String> missingSamples = new ArrayList<>();
+        final List<String> residueSamples = new ArrayList<>();
+    }
+
+    /**
+     * 检查产物里的 mixin 配置与 refmap
+     *
+     * 文档依据：11 号文档 3.8 节（命名空间统一）、5.1 节交付 6
+     *
+     * @param outDir 预转换产物目录
+     * @return 统计
+     * @throws IOException 读取失败
+     */
+    private static RefmapStat inspectRefmaps(Path outDir) throws IOException {
+        RefmapStat stat = new RefmapStat();
+        try (Stream<Path> stream = Files.list(outDir)) {
+            List<Path> jars = stream
+                    .filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT)
+                            .endsWith(".jar"))
+                    .sorted()
+                    .toList();
+            for (Path jar : jars) {
+                try (ZipFile zip = new ZipFile(jar.toFile())) {
+                    Map<String, byte[]> entries = new HashMap<>();
+                    Enumeration<? extends ZipEntry> en = zip.entries();
+                    while (en.hasMoreElements()) {
+                        ZipEntry entry = en.nextElement();
+                        if (entry.isDirectory()) {
+                            continue;
+                        }
+                        try (InputStream in = zip.getInputStream(entry)) {
+                            entries.put(entry.getName(), in.readAllBytes());
+                        }
+                    }
+                    Map<String, byte[]> all = new HashMap<>();
+                    collectAll(entries, 0, all);
+                    inspectEntries(entries, jar.getFileName().toString(), 0, stat, all);
+                }
+            }
+        }
+        return stat;
+    }
+
+    /**
+     * 递归检查条目表里的配置与内嵌 jar
+     *
+     * @param entries 条目名 → 字节
+     * @param label   定位用标签
+     * @param depth   嵌套深度，最多下钻一层
+     * @param stat    统计
+     */
+    private static void inspectEntries(Map<String, byte[]> entries, String label,
+                                        int depth, RefmapStat stat,
+                                        Map<String, byte[]> all) {
+        for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
+            String name = entry.getKey();
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (lower.endsWith(".mixins.json") || lower.endsWith(".mixin.json")) {
+                inspectConfig(label + "!/" + name, entry.getValue(), entries, all, stat);
+            } else if (depth < 1 && lower.endsWith(".jar")) {
+                Map<String, byte[]> inner = readZip(entry.getValue());
+                if (inner != null) {
+                    // 内嵌配置可能引用外层根目录或兄弟模块的 refmap，查全量条目表
+                    inspectEntries(inner, label + "!/" + name, depth + 1, stat, all);
+                }
+            }
+        }
+    }
+
+    /**
+     * 把外层与一层内嵌 jar 的条目合并成查找表
+     *
+     * @param entries 当前条目表
+     * @param depth   深度
+     * @param all     输出
+     */
+    private static void collectAll(Map<String, byte[]> entries, int depth,
+                                   Map<String, byte[]> all) {
+        for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
+            all.putIfAbsent(entry.getKey(), entry.getValue());
+            if (depth < 1 && entry.getKey().toLowerCase(Locale.ROOT).endsWith(".jar")) {
+                Map<String, byte[]> inner = readZip(entry.getValue());
+                if (inner != null) {
+                    collectAll(inner, depth + 1, all);
+                }
+            }
+        }
+    }
+
+    /**
+     * 检查一份配置引用的 refmap
+     *
+     * @param label   定位用标签
+     * @param data    配置字节
+     * @param entries 同一 jar 的条目表
+     * @param stat    统计
+     */
+    private static void inspectConfig(String label, byte[] data,
+                                      Map<String, byte[]> entries,
+                                      Map<String, byte[]> all, RefmapStat stat) {
+        Map<String, Object> root;
+        try {
+            root = Json.asObject(Json.parse(new String(data, StandardCharsets.UTF_8)));
+        } catch (RuntimeException e) {
+            return;
+        }
+        String refmap = Json.string(root, "refmap", "");
+        if (refmap.isEmpty()) {
+            return;
+        }
+        stat.configs++;
+        stat.refs++;
+        byte[] content = entries.get(refmap);
+        if (content == null && all != null) {
+            content = all.get(refmap);
+        }
+        if (content == null) {
+            stat.missing++;
+            if (stat.missingSamples.size() < 3) {
+                stat.missingSamples.add("引用不存在: " + label + " → " + refmap);
+            }
+            return;
+        }
+        try {
+            Map<String, Object> parsed = Json.asObject(
+                    Json.parse(new String(content, StandardCharsets.UTF_8)));
+            // 只看 Mixin 运行期真正查询的 mappings 段；data 段是 Yarn→intermediary
+            // 的元数据，保留原样不影响运行
+            int hits = countValueMarkers(Json.object(parsed, "mappings"));
+            if (hits > 0) {
+                stat.residue += hits;
+                if (stat.residueSamples.size() < 3) {
+                    stat.residueSamples.add("值残留: " + label + " → " + refmap
+                            + "（" + hits + " 处）");
+                }
+            }
+        } catch (RuntimeException e) {
+            if (stat.residueSamples.size() < 3) {
+                stat.residueSamples.add("refmap 解析失败: " + label + " → " + refmap);
+            }
+        }
+    }
+
+    /**
+     * 统计 JSON 字符串值里的 intermediary 残留
+     *
+     * 键是模组自己写的选择器，按设计不改；只查值。
+     *
+     * @param node JSON 节点
+     * @return 出现次数
+     */
+    private static int countValueMarkers(Object node) {
+        if (node instanceof String) {
+            String text = (String) node;
+            int hits = 0;
+            for (String marker : new String[]{"class_", "method_", "field_"}) {
+                int from = 0;
+                while (true) {
+                    int at = text.indexOf(marker, from);
+                    if (at < 0) {
+                        break;
+                    }
+                    hits++;
+                    from = at + marker.length();
+                }
+            }
+            return hits;
+        }
+        if (node instanceof Map) {
+            int hits = 0;
+            for (Object value : ((Map<?, ?>) node).values()) {
+                hits += countValueMarkers(value);
+            }
+            return hits;
+        }
+        if (node instanceof List) {
+            int hits = 0;
+            for (Object value : (List<?>) node) {
+                hits += countValueMarkers(value);
+            }
+            return hits;
+        }
+        return 0;
+    }
+
+    /**
+     * 读取内嵌 jar 的条目表
+     *
+     * @param data jar 字节
+     * @return 条目表；解析失败返回 null
+     */
+    private static Map<String, byte[]> readZip(byte[] data) {
+        Map<String, byte[]> entries = new HashMap<>();
+        try (ZipInputStream in = new ZipInputStream(
+                new java.io.ByteArrayInputStream(data))) {
+            ZipEntry entry;
+            while ((entry = in.getNextEntry()) != null) {
+                if (!entry.isDirectory()) {
+                    entries.put(entry.getName(), in.readAllBytes());
+                }
+            }
+            return entries;
+        } catch (IOException e) {
             return null;
         }
     }

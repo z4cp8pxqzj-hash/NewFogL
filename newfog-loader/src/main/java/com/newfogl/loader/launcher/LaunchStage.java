@@ -160,6 +160,39 @@ public final class LaunchStage {
     }
 
     /**
+     * 校验 SRG 基座下只有一个房间需要 Mixin
+     *
+     * 文档依据：11 号文档 3.1 节（房间隔离）、5.1 节（Mixin 引擎限制）
+     *
+     * @param context 上下文
+     * @throws LaunchException 多个房间同时需要 Mixin
+     */
+    private static void validateSingleMixinRoom(LoaderContext context)
+            throws LaunchException {
+        List<String> mixinRooms = new ArrayList<>();
+        for (LoaderKind kind : LoaderKind.values()) {
+            RoomStatus status = assessRoom(context, kind, true);
+            if (!status.mods.isEmpty() && status.needs.mixin) {
+                mixinRooms.add(kind.getKey());
+            }
+        }
+
+        if (mixinRooms.size() > 1) {
+            throw new LaunchException(
+                    "Mixin 引擎只能绑定一个房间，当前同时需要 Mixin 的房间: "
+                            + String.join(", ", mixinRooms)
+                            + "。请把模组拆到不同实例后分别启动");
+        }
+        if (mixinRooms.size() == 1) {
+            context.logger.info(LogModule.Game,
+                    "SRG 基座模式: Mixin 房间 " + mixinRooms.get(0));
+        } else {
+            context.logger.info(LogModule.Game,
+                    "SRG 基座模式: 没有房间需要 Mixin");
+        }
+    }
+
+    /**
      * 一个房间的评估结果
      */
     private static final class RoomStatus {
@@ -191,12 +224,26 @@ public final class LaunchStage {
      * @return 评估结果
      */
     private static RoomStatus assessRoom(LoaderContext context, LoaderKind kind) {
+        return assessRoom(context, kind, false);
+    }
+
+    /**
+     * 评估一个房间，并区分是否处于 SRG 基座 + 预转换路径
+     *
+     * @param context 上下文
+     * @param kind    加载器类型
+     * @param srgMode 是否启用 SRG 基座
+     * @return 评估结果
+     */
+    private static RoomStatus assessRoom(LoaderContext context, LoaderKind kind,
+                                         boolean srgMode) {
         Path roomDir = SrgBase.roomDir(context.paths.cacheDir,
                 context.paths.deployedModsDir, kind.getKey());
         List<Path> mods = listJars(roomDir);
         LoaderProfile profile = LoaderProfile.ofRoom(kind.getKey());
         RoomRequirements needs = RoomRequirements.scan(roomDir);
-        boolean runnable = mods.isEmpty() || profile.canRunInSandbox(needs);
+        boolean runnable = mods.isEmpty()
+                || profile.canRunInSandbox(needs, srgMode);
         return new RoomStatus(kind, profile, needs, mods, runnable);
     }
     /**
@@ -223,7 +270,7 @@ public final class LaunchStage {
 
         List<SandboxPlanWriter.Room> rooms = new ArrayList<>();
         for (LoaderKind kind : LoaderKind.values()) {
-            RoomStatus status = assessRoom(context, kind);
+            RoomStatus status = assessRoom(context, kind, srgMode);
             InstallStage.Installed installed =
                     install == null ? null : install.rooms.get(kind);
             List<Path> libs = installed == null ? List.of() : installed.libraries;
@@ -380,8 +427,8 @@ public final class LaunchStage {
                 nativesDir,
                 username,
                 uuid,
-                "0",
-                "legacy");
+                context.arguments.accessToken,
+                context.arguments.userType);
 
         LaunchCommandBuilder.Command command = LaunchCommandBuilder.build(
                 merged, env, clientJar);
@@ -490,6 +537,12 @@ public final class LaunchStage {
             }
         }
 
+        if (srgMode) {
+            // Mixin 是进程级引擎，只能绑定一个房间；先在这里把不可行的组合拦掉，
+            // 不要等游戏进程里第二个房间接入时才抛错
+            validateSingleMixinRoom(context);
+        }
+
         List<SandboxPlanWriter.Room> rooms = buildRooms(
                 context, install, sandbox, null, srgMode);
         Path planFile = SandboxPlanWriter.write(
@@ -512,6 +565,8 @@ public final class LaunchStage {
                     memoryArgs,
                     playerName,
                     context.arguments.playerUuid,
+                    context.arguments.accessToken,
+                    context.arguments.userType,
                     context.arguments.gameArgs,
                     context.arguments.disableMultiplayer,
                     fullscreen,
