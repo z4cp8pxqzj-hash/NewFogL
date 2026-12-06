@@ -74,15 +74,15 @@ if "%VS_MAJOR%"=="15" set "VS_GENERATOR=Visual Studio 15 2017"
 
 cd /d "!PROJECT_DIR!"
 
-REM ============ 清理旧 build ============
-if exist "build\CMakeCache.txt" (
-    if defined VS_GENERATOR (
-        findstr /c:"%VS_GENERATOR%" "build\CMakeCache.txt" >nul 2>nul
-        if errorlevel 1 (
-            echo [信息] 检测到旧 generator，清空 build 目录
-            rmdir /s /q build
-        )
-    )
+REM ============ 全量清理旧 build ============
+if exist "build" (
+    echo [信息] 全量清理编译缓存: build
+    rmdir /s /q build
+)
+if exist "build" (
+    echo [错误] 无法清空 build 目录，可能仍被占用
+    pause
+    exit /b 1
 )
 
 REM ============ 配置 ============

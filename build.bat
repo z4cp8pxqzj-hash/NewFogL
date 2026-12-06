@@ -30,17 +30,20 @@ set "OUT_DIR=newfog-loader\build\classes"
 set "LIB_DIR=newfog-loader\lib"
 set "RES_DIR=newfog-loader\src\main\resources"
 
-REM 全量编译：先清空输出目录，避免已删除源文件留下旧 class
-if exist "%OUT_DIR%" (
-    echo [信息] 清理旧输出目录: %OUT_DIR%
-    rmdir /s /q "%OUT_DIR%"
+REM 全量编译：每次都清空整个 build 目录（classes + 运行缓存），
+REM 避免旧 class、旧缓存与上次解包的依赖干扰本次结果
+set "BUILD_DIR=newfog-loader\build"
+if exist "%BUILD_DIR%" (
+    echo [信息] 全量清理编译缓存: %BUILD_DIR%
+    rmdir /s /q "%BUILD_DIR%"
 )
-if exist "%OUT_DIR%" (
-    echo [错误] 无法清空输出目录，可能仍被占用: %OUT_DIR%
+if exist "%BUILD_DIR%" (
+    echo [错误] 无法清空编译缓存，可能仍被占用: %BUILD_DIR%
     pause
     exit /b 1
 )
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
+del /f /q "%TEMP%\newfogl-sources.txt" 2>nul
 
 echo [信息] 编译目录: %SRC_DIR%
 echo [信息] 输出目录: %OUT_DIR%
