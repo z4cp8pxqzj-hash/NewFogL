@@ -24,6 +24,8 @@ class QDropEvent;
  *   · 列表行两行呈现：显示名 + "modid · 版本 · 加载器 · 体积"；
  *     禁用行主文字加删除线并挂图标角标
  *   · 搜索过滤 + 状态过滤标签（全部 / 启用 / 禁用 / 待下载，带计数）
+ *   · 加载器分类子页：所有 Mod / Forge Mod / Fabric Mod / NeoForge Mod，
+ *     与搜索、状态过滤叠加
  *   · 点选即切换选中（PCL 式），Ctrl / Shift 加选与范围选，
  *     按住左键跨行滑动批量选
  *   · 选中非空时列表底部浮出操作条：启用 / 禁用 / 删除 / 取消选择
@@ -105,7 +107,10 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-    // 状态过滤（与搜索可叠加）
+    // 加载器分类子页（与搜索、状态过滤叠加）
+    enum class Category { All, Forge, Fabric, NeoForge };
+
+    // 状态过滤（与搜索、分类可叠加）
     enum class Filter { All, Enabled, Disabled, Pending };
 
     /**
@@ -136,9 +141,24 @@ private:
     bool matchesSearch(const QListWidgetItem* item, const QString& key) const;
 
     /**
+     * 判断某项是否属于当前加载器分类
+     */
+    bool matchesCategory(const QListWidgetItem* item) const;
+
+    /**
      * 判断某项是否符合当前过滤标签
      */
     bool matchesFilter(const QListWidgetItem* item) const;
+
+    /**
+     * 切换加载器分类子页，并清空上一页的选择
+     */
+    void switchCategory(Category category);
+
+    /**
+     * 刷新四个分类标签的计数文字与选中样式
+     */
+    void updateCategoryChips();
 
     /**
      * 刷新四个过滤标签的计数文字与显隐，并处理空状态提示
@@ -250,6 +270,11 @@ private:
     NFButton     *btnRefresh_   = nullptr;
     NFButton     *btnSelectAll_ = nullptr;
 
+    NFButton     *catAll_      = nullptr;
+    NFButton     *catForge_    = nullptr;
+    NFButton     *catFabric_   = nullptr;
+    NFButton     *catNeoForge_ = nullptr;
+
     NFButton     *chipAll_      = nullptr;
     NFButton     *chipEnabled_  = nullptr;
     NFButton     *chipDisabled_ = nullptr;
@@ -279,5 +304,6 @@ private:
     int    lastClickRow_  = -1;   // 最近一次普通单击的行，Shift 范围选的起点
 
     Filter  activeFilter_ = Filter::All;
+    Category activeCategory_ = Category::All;
     QString instanceName_;
 };

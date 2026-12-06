@@ -57,9 +57,16 @@ public class MetadataScanner {
         List<Path> jars = listJarFiles(modsDir);
         logger.info(LogModule.Scanner, "发现 " + jars.size() + " 个 jar 文件");
 
+        // 先看整个包的加载器倾向：双清单 jar 跟着主加载器走，
+        // 避免 Forge 包里的通用包被拆进 Fabric 房间
+        LoaderTag preferred = detectPackPreference(jars);
+        if (preferred != null) {
+            logger.info(LogModule.Scanner, "模组包加载器倾向: " + preferred);
+        }
+
         for (Path jar : jars) {
             try {
-                List<ModDescriptor> parsed = parseAll(jar);
+                List<ModDescriptor> parsed = parseAll(jar, preferred);
                 for (ModDescriptor mod : parsed) {
                     mod.setJarPath(jar);
                     result.add(mod);
@@ -96,15 +103,57 @@ public class MetadataScanner {
     }
 
     /**
+     * 判断整个模组包以哪一家加载器为主
+     *
+     * 只统计单清单 jar，避免双清单包互相影响。主加载器明显占优时返回它，
+     * 否则返回 null，交给 UniversalRoomChooser 按单个 jar 的证据判断。
+     *
+     * @param jars 模组 jar
+     * @return 主加载器；无法判断返回 null
+     */
+    private static LoaderTag detectPackPreference(List<Path> jars) {
+        int forge = 0;
+        int neoForge = 0;
+        int fabric = 0;
+
+        for (Path jar : jars) {
+            try {
+                List<LoaderTag> tags = LoaderDetector.detectAll(jar);
+                if (tags.size() != 1) {
+                    continue;
+                }
+                switch (tags.get(0)) {
+                    case FORGE:    forge++; break;
+                    case NEOFORGE: neoForge++; break;
+                    case FABRIC:   fabric++; break;
+                    default:       break;
+                }
+            } catch (IOException e) {
+                // 单个 jar 读失败由 parseAll 记录，这里跳过
+            }
+        }
+
+        int forgeSide = forge + neoForge;
+        if (forgeSide >= 5 && forgeSide >= fabric * 2) {
+            return neoForge > forge ? LoaderTag.NEOFORGE : LoaderTag.FORGE;
+        }
+        if (fabric >= 5 && fabric >= forgeSide * 2) {
+            return LoaderTag.FABRIC;
+        }
+        return null;
+    }
+
+    /**
      * 解析单个 jar 声明的全部加载器
      *
      * 通用包会返回多份描述，每一份对应一套清单；普通包只返回一份。
      *
-     * @param jar jar 文件
+     * @param jar       jar 文件
+     * @param preferred 模组包的主要加载器，可为空
      * @return 描述列表；没有清单时为空
      * @throws IOException 解析失败
      */
-    private List<ModDescriptor> parseAll(Path jar) throws IOException {
+    private List<ModDescriptor> parseAll(Path jar, LoaderTag preferred) throws IOException {
         List<LoaderTag> tags = LoaderDetector.detectAll(jar);
         if (tags.isEmpty()) {
             logger.warn(LogModule.Scanner, "无法判定加载器: " + jar.getFileName());
@@ -115,14 +164,40 @@ public class MetadataScanner {
         if (tags.size() > 1) {
             // 通用包只选一个房间：多份同时跑会各定义一份类、各跑一份静态状态，
             // 还会争用 config / resourcepacks / 按键 / 命令等全局资源
-            UniversalRoomChooser.Decision decision = UniversalRoomChooser.choose(jar, tags);
+            UniversalRoomChooser.Decision decision =
+                    UniversalRoomChooser.choose(jar, tags, preferred);
             chosen = decision.loader;
             logger.info(LogModule.Scanner, "通用 jar: " + jar.getFileName()
                     + " 声明 " + tags + "，选择 " + chosen + "（" + decision.reason + "）");
         }
 
-        ModDescriptor mod = parseAs(jar, chosen);
-        return mod == null ? List.of() : List.of(mod);
+        // 首选清单解析失败时按声明顺序回退，避免一个坏清单把整包丢掉
+        List<LoaderTag> ordered = new ArrayList<>();
+        ordered.add(chosen);
+        for (LoaderTag tag : tags) {
+            if (tag != chosen) {
+                ordered.add(tag);
+            }
+        }
+        IOException failure = null;
+        for (LoaderTag tag : ordered) {
+            try {
+                ModDescriptor mod = parseAs(jar, tag);
+                if (mod != null) {
+                    if (tag != chosen) {
+                        logger.warn(LogModule.Scanner, "通用 jar: " + jar.getFileName()
+                                + " 的首选清单 " + chosen + " 解析失败，改用 " + tag);
+                    }
+                    return List.of(mod);
+                }
+            } catch (IOException e) {
+                failure = e;
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+        return List.of();
     }
 
     /**

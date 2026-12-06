@@ -5,6 +5,7 @@
 #include <QStringList>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QJsonValue>
 #include <QRegularExpression>
 
@@ -82,6 +83,63 @@ void fillFromJson(const QJsonObject& obj, ModJarReader::ModInfo& info) {
     info.iconEntry   = pickIconPath(obj.value("icon"));
 }
 
+/**
+ * 文件名里的加载器标注
+ *
+ * Forge 构建常用 -forge / _FORGE，Fabric 构建用 -fabric。
+ * 多套清单同时存在时，这是最直接的构建目标。
+ */
+enum class FilePreference { None, Fabric, Forge, NeoForge };
+
+FilePreference fileNamePreference(const QString& jarPath,
+                                  bool hasFabric, bool hasForge, bool hasNeo) {
+    const QString lower = QFileInfo(jarPath).fileName().toLower();
+
+    if (lower.contains("neoforge") && hasNeo) return FilePreference::NeoForge;
+    if (lower.contains("forge") && !lower.contains("fabric") && hasForge) {
+        return FilePreference::Forge;
+    }
+    if (lower.contains("fabric") && !lower.contains("forge") && hasFabric) {
+        return FilePreference::Fabric;
+    }
+    return FilePreference::None;
+}
+
+/**
+ * 判断 fabric.mod.json 的入口类是否真的在包里
+ *
+ * 有些 Forge 包也附带一份 fabric.mod.json，入口类却不在包里；
+ * 只看清单会把它们错误地归到 Fabric。
+ */
+bool hasUsableFabricEntrypoint(const QJsonObject& root, QZipReader& reader) {
+    const QJsonObject entrypoints = root.value("entrypoints").toObject();
+    bool found = false;
+    for (const char* group : {"main", "client", "preLaunch"}) {
+        const QJsonArray list = entrypoints.value(group).toArray();
+        for (const QJsonValue& item : list) {
+            QString className;
+            if (item.isString()) {
+                className = item.toString();
+            } else {
+                className = item.toObject().value("value").toString();
+            }
+            if (className.isEmpty()) continue;
+
+            const int methodSep = className.indexOf("::");
+            if (methodSep > 0) className = className.left(methodSep);
+
+            QString path = className;
+            path.replace('.', '/');
+            // 声明了入口却缺类，说明这套 Fabric 清单不是这个包的构建目标
+            if (reader.fileData(path + ".class").isEmpty()) {
+                return false;
+            }
+            found = true;
+        }
+    }
+    return found;
+}
+
 } // namespace
 
 ModJarReader::ModInfo ModJarReader::read(const QString& jarPath) {
@@ -98,15 +156,42 @@ ModJarReader::ModInfo ModJarReader::read(const QString& jarPath) {
         return info;
     }
 
-    // ===== 1. Fabric =====
+    // ===== 1. 先判定 Fabric 清单是否真的可用 =====
     const QByteArray fabricRaw = reader.fileData("fabric.mod.json");
-    if (!fabricRaw.isEmpty()) {
-        info.loaderName = "Fabric";
-        fillFromJson(QJsonDocument::fromJson(fabricRaw).object(), info);
+    const QByteArray neoToml  = reader.fileData("META-INF/neoforge.mods.toml");
+    const QByteArray forgeToml = reader.fileData("META-INF/mods.toml");
+    const bool hasFabric = !fabricRaw.isEmpty();
+    const bool hasNeo    = !neoToml.isEmpty();
+    const bool hasForge  = !forgeToml.isEmpty();
+    info.hasFabricManifest = hasFabric;
+    info.hasForgeManifest  = hasForge;
+    info.hasNeoManifest    = hasNeo;
+
+    bool useFabric = false;
+    if (hasFabric) {
+        const QJsonObject fabricRoot = QJsonDocument::fromJson(fabricRaw).object();
+        const FilePreference preference =
+            fileNamePreference(jarPath, hasFabric, hasForge, hasNeo);
+
+        if (preference == FilePreference::Forge
+                || preference == FilePreference::NeoForge) {
+            useFabric = false;
+        } else if (preference == FilePreference::Fabric) {
+            useFabric = hasUsableFabricEntrypoint(fabricRoot, reader);
+        } else if (hasForge || hasNeo) {
+            useFabric = hasUsableFabricEntrypoint(fabricRoot, reader);
+        } else {
+            useFabric = true;
+        }
+
+        if (useFabric) {
+            info.loaderName = "Fabric";
+            fillFromJson(fabricRoot, info);
+        }
     }
 
-    // ===== 2. Quilt =====
-    if (info.modId.isEmpty()) {
+    // ===== 2. Quilt（只在没有 Forge 清单时考虑） =====
+    if (info.modId.isEmpty() && !hasForge && !hasNeo) {
         const QByteArray quiltRaw = reader.fileData("quilt.mod.json");
         if (!quiltRaw.isEmpty()) {
             info.loaderName = "Quilt";
@@ -125,12 +210,12 @@ ModJarReader::ModInfo ModJarReader::read(const QString& jarPath) {
     }
 
     // ===== 3. NeoForge / Forge（同为 TOML，键名一致） =====
-    if (info.modId.isEmpty()) {
-        QByteArray tomlRaw = reader.fileData("META-INF/neoforge.mods.toml");
+    if (info.modId.isEmpty() && (hasNeo || hasForge)) {
+        QByteArray tomlRaw = neoToml;
         if (!tomlRaw.isEmpty()) {
             info.loaderName = "NeoForge";
         } else {
-            tomlRaw = reader.fileData("META-INF/mods.toml");
+            tomlRaw = forgeToml;
             if (!tomlRaw.isEmpty()) info.loaderName = "Forge";
         }
 

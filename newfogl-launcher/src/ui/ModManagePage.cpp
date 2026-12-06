@@ -245,7 +245,33 @@ void ModManagePage::setupUi() {
     toolLayout->addLayout(buttonRow);
     pageLayout_->addWidget(toolbar);
 
-    // ===== 2. 状态过滤标签行 =====
+    // ===== 2. 加载器分类子页 =====
+    // 四个分类常驻，用主色表示当前所在子页；计数不受搜索与状态过滤影响
+    auto *categoryRow = new QHBoxLayout();
+    categoryRow->setSpacing(8);
+
+    auto makeCategoryChip = [this](const QString& text) {
+        auto *chip = new NFButton(text, this);
+        chip->setStyleType(NFButton::StyleType::Outline);
+        chip->setFixedHeight(28);
+        chip->setFontSize(12);
+        chip->setFixedWidth(96); // 初值，updateCategoryChips() 会按文字收紧
+        return chip;
+    };
+
+    catAll_      = makeCategoryChip("所有 Mod");
+    catForge_    = makeCategoryChip("Forge Mod");
+    catFabric_   = makeCategoryChip("Fabric Mod");
+    catNeoForge_ = makeCategoryChip("NeoForge Mod");
+
+    categoryRow->addWidget(catAll_);
+    categoryRow->addWidget(catForge_);
+    categoryRow->addWidget(catFabric_);
+    categoryRow->addWidget(catNeoForge_);
+    categoryRow->addStretch();
+    pageLayout_->addLayout(categoryRow);
+
+    // ===== 3. 状态过滤标签行 =====
     auto *chipRow = new QHBoxLayout();
     chipRow->setSpacing(8);
 
@@ -271,7 +297,7 @@ void ModManagePage::setupUi() {
     chipRow->addStretch();
     pageLayout_->addLayout(chipRow);
 
-    // ===== 3. Mod 列表 =====
+    // ===== 4. Mod 列表 =====
     modList_ = new NFListWidget(this);
     modList_->setObjectName("modList");
     modList_->setIconSize(QSize(kListIconSize, kListIconSize));
@@ -289,7 +315,7 @@ void ModManagePage::setupUi() {
     emptyLabel_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
     emptyLabel_->hide();
 
-    // ===== 4. 底部浮动操作条（不进布局，手动定位） =====
+    // ===== 5. 底部浮动操作条（不进布局，手动定位） =====
     selectBar_ = new QWidget(this);
     selectBar_->setObjectName("selectBar");
     selectBar_->setFixedHeight(kBarHeight);
@@ -336,7 +362,7 @@ void ModManagePage::setupUi() {
     selectBar_->setGraphicsEffect(barShadow);
     selectBar_->hide();
 
-    // ===== 5. 拖拽提示层 =====
+    // ===== 6. 拖拽提示层 =====
     dragOverlay_ = new QLabel("松开鼠标即可导入到当前实例", this);
     dragOverlay_->setObjectName("dragOverlay");
     dragOverlay_->setAlignment(Qt::AlignCenter);
@@ -345,7 +371,7 @@ void ModManagePage::setupUi() {
     dragOverlay_->setGeometry(rect());
     dragOverlay_->hide();
 
-    // ===== 6. 信号与槽 =====
+    // ===== 7. 信号与槽 =====
     connect(searchEdit_, &QLineEdit::textChanged, this, [this](const QString&) {
         applyFilter();
     });
@@ -389,6 +415,19 @@ void ModManagePage::setupUi() {
 
     connect(btnRefresh_, &NFButton::clicked, this, [this]() { reloadMods(); });
     connect(btnSelectAll_, &NFButton::clicked, this, [this]() { toggleSelectAll(); });
+
+    connect(catAll_, &NFButton::clicked, this, [this]() {
+        switchCategory(Category::All);
+    });
+    connect(catForge_, &NFButton::clicked, this, [this]() {
+        switchCategory(Category::Forge);
+    });
+    connect(catFabric_, &NFButton::clicked, this, [this]() {
+        switchCategory(Category::Fabric);
+    });
+    connect(catNeoForge_, &NFButton::clicked, this, [this]() {
+        switchCategory(Category::NeoForge);
+    });
 
     connect(chipAll_, &NFButton::clicked, this, [this]() {
         activeFilter_ = Filter::All;
@@ -483,13 +522,54 @@ void ModManagePage::reloadMods() {
             QStringList() << "*.jar" << "*.jar.disabled",
             QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
 
-        for (const QFileInfo& fileInfo : entries) {
-            const QString fileName = fileInfo.fileName();
-            const bool disabled = fileName.endsWith(kDisabledSuffix, Qt::CaseInsensitive);
+        // 先读全部元数据，再按整个包的加载器倾向决定双清单包的展示归属
+        struct LoadedMod {
+            QFileInfo file;
+            NewFogL::ModJarReader::ModInfo meta;
+            bool disabled = false;
+        };
+        QList<LoadedMod> loaded;
+        int fabricOnly = 0;
+        int forgeOnly = 0;
+        int neoOnly = 0;
 
-            // 读元数据：拿到 modid、显示名与图标
-            const NewFogL::ModJarReader::ModInfo meta =
-                NewFogL::ModJarReader::read(fileInfo.absoluteFilePath());
+        for (const QFileInfo& fileInfo : entries) {
+            LoadedMod one;
+            one.file = fileInfo;
+            one.disabled = fileInfo.fileName().endsWith(
+                kDisabledSuffix, Qt::CaseInsensitive);
+            one.meta = NewFogL::ModJarReader::read(fileInfo.absoluteFilePath());
+            loaded.append(one);
+
+            const bool fabric = one.meta.hasFabricManifest;
+            const bool forge  = one.meta.hasForgeManifest;
+            const bool neo    = one.meta.hasNeoManifest;
+            if (fabric && !forge && !neo) ++fabricOnly;
+            else if (forge && !fabric && !neo) ++forgeOnly;
+            else if (neo && !fabric && !forge) ++neoOnly;
+        }
+
+        // 与加载器 MetadataScanner 的规则一致：包以 Forge / NeoForge 为主时，
+        // 同时带 Fabric 清单的通用 jar 也按主加载器展示
+        QString preferred;
+        const int forgeSide = forgeOnly + neoOnly;
+        if (forgeSide >= 5 && forgeSide >= fabricOnly * 2) {
+            preferred = neoOnly > forgeOnly ? "NeoForge" : "Forge";
+        }
+
+        for (const LoadedMod& one : loaded) {
+            const QFileInfo& fileInfo = one.file;
+            const QString fileName = fileInfo.fileName();
+            const NewFogL::ModJarReader::ModInfo& meta = one.meta;
+
+            QString loaderName = meta.loaderName;
+            if (preferred == "Forge" && meta.hasForgeManifest
+                    && loaderName.compare("Fabric", Qt::CaseInsensitive) == 0) {
+                loaderName = "Forge";
+            } else if (preferred == "NeoForge" && meta.hasNeoManifest
+                    && loaderName.compare("Fabric", Qt::CaseInsensitive) == 0) {
+                loaderName = "NeoForge";
+            }
 
             // 禁用态交给绘制代理表达（删除线 + 图标角标），名字不再拼后缀
             QString displayName = meta.ok ? meta.name : baseFileName(fileName);
@@ -497,17 +577,17 @@ void ModManagePage::reloadMods() {
 
             auto* item = new QListWidgetItem(displayName, modList_);
             item->setData(kRoleFilePath, fileInfo.absoluteFilePath());
-            item->setData(kRoleDisabled, disabled);
+            item->setData(kRoleDisabled, one.disabled);
             item->setData(kRoleModId, meta.modId);
             item->setData(kRoleVersion, meta.version);
-            item->setData(kRoleLoader, meta.loaderName);
+            item->setData(kRoleLoader, loaderName);
             item->setIcon(makeIcon(meta.iconData));
 
             // 第二行：modid · 版本 · 加载器 · 体积，缺哪个省哪个
             QStringList parts;
             if (!meta.modId.isEmpty()) parts << meta.modId;
             if (!meta.version.isEmpty()) parts << meta.version;
-            if (!meta.loaderName.isEmpty()) parts << meta.loaderName;
+            if (!loaderName.isEmpty()) parts << loaderName;
             parts << QString::number(fileInfo.size() / 1048576.0, 'f', 1) + " MB";
             item->setData(NFListWidget::kRoleSubText, parts.join(QStringLiteral(" · ")));
 
@@ -515,7 +595,7 @@ void ModManagePage::reloadMods() {
                                  .arg(fileName)
                                  .arg(meta.modId.isEmpty() ? "未知" : meta.modId)
                                  .arg(meta.version.isEmpty() ? "未知" : meta.version)
-                                 .arg(meta.loaderName.isEmpty() ? "未知" : meta.loaderName)
+                                 .arg(loaderName.isEmpty() ? "未知" : loaderName)
                                  .arg(fileInfo.size() / 1048576.0, 0, 'f', 1));
         }
 
@@ -573,13 +653,71 @@ void ModManagePage::reloadMods() {
 }
 
 void ModManagePage::applyFilter() {
+    updateCategoryChips();
+
     const QString key = searchEdit_->text().trimmed();
     for (int i = 0; i < modList_->count(); ++i) {
         QListWidgetItem* item = modList_->item(i);
-        const bool visible = matchesSearch(item, key) && matchesFilter(item);
+        const bool visible = matchesCategory(item)
+            && matchesSearch(item, key) && matchesFilter(item);
         item->setHidden(!visible);
     }
     updateFilterChips();
+}
+
+bool ModManagePage::matchesCategory(const QListWidgetItem* item) const {
+    if (activeCategory_ == Category::All) return true;
+
+    // 分类只看元数据给出的加载器归属；待下载占位项没有归属，只出现在"所有"
+    const QString loader = item->data(kRoleLoader).toString();
+    switch (activeCategory_) {
+    case Category::Forge:
+        return loader.compare("Forge", Qt::CaseInsensitive) == 0;
+    case Category::Fabric:
+        return loader.compare("Fabric", Qt::CaseInsensitive) == 0;
+    case Category::NeoForge:
+        return loader.compare("NeoForge", Qt::CaseInsensitive) == 0;
+    case Category::All:
+        return true;
+    }
+    return true;
+}
+
+void ModManagePage::switchCategory(Category category) {
+    if (activeCategory_ == category) return;
+
+    activeCategory_ = category;
+    // 切换子页时清空上一页的选择，避免在不可见项上执行批量操作
+    modList_->clearSelection();
+    modList_->setCurrentRow(-1);
+    lastClickRow_ = -1;
+    applyFilter();
+}
+
+void ModManagePage::updateCategoryChips() {
+    int total = 0, forge = 0, fabric = 0, neoForge = 0;
+    for (int i = 0; i < modList_->count(); ++i) {
+        const QString loader = modList_->item(i)->data(kRoleLoader).toString();
+        ++total;
+        if (loader.compare("Forge", Qt::CaseInsensitive) == 0) ++forge;
+        else if (loader.compare("Fabric", Qt::CaseInsensitive) == 0) ++fabric;
+        else if (loader.compare("NeoForge", Qt::CaseInsensitive) == 0) ++neoForge;
+    }
+
+    // 四个分类常驻，当前子页用主色标出
+    setChip(catAll_, QString("所有 Mod (%1)").arg(total));
+    setChip(catForge_, QString("Forge Mod (%1)").arg(forge));
+    setChip(catFabric_, QString("Fabric Mod (%1)").arg(fabric));
+    setChip(catNeoForge_, QString("NeoForge Mod (%1)").arg(neoForge));
+
+    catAll_->setStyleType(activeCategory_ == Category::All
+        ? NFButton::StyleType::Primary : NFButton::StyleType::Outline);
+    catForge_->setStyleType(activeCategory_ == Category::Forge
+        ? NFButton::StyleType::Primary : NFButton::StyleType::Outline);
+    catFabric_->setStyleType(activeCategory_ == Category::Fabric
+        ? NFButton::StyleType::Primary : NFButton::StyleType::Outline);
+    catNeoForge_->setStyleType(activeCategory_ == Category::NeoForge
+        ? NFButton::StyleType::Primary : NFButton::StyleType::Outline);
 }
 
 bool ModManagePage::matchesSearch(const QListWidgetItem* item, const QString& key) const {
@@ -605,6 +743,8 @@ void ModManagePage::updateFilterChips() {
     int total = 0, enabled = 0, disabled = 0, pending = 0;
     for (int i = 0; i < modList_->count(); ++i) {
         QListWidgetItem* item = modList_->item(i);
+        // 状态计数只统计当前分类子页里的项，与看到的列表保持一致
+        if (!matchesCategory(item)) continue;
         ++total;
         if (item->data(kRolePending).toBool()) {
             ++pending;
@@ -623,6 +763,16 @@ void ModManagePage::updateFilterChips() {
     chipDisabled_->setVisible(disabled > 0);
     setChip(chipPending_, QString("待下载 (%1)").arg(pending));
     chipPending_->setVisible(pending > 0);
+
+    // 当前状态用主色标出，和分类子页保持同一套选中表达
+    chipAll_->setStyleType(activeFilter_ == Filter::All
+        ? NFButton::StyleType::Primary : NFButton::StyleType::Outline);
+    chipEnabled_->setStyleType(activeFilter_ == Filter::Enabled
+        ? NFButton::StyleType::Primary : NFButton::StyleType::Outline);
+    chipDisabled_->setStyleType(activeFilter_ == Filter::Disabled
+        ? NFButton::StyleType::Primary : NFButton::StyleType::Outline);
+    chipPending_->setStyleType(activeFilter_ == Filter::Pending
+        ? NFButton::StyleType::Primary : NFButton::StyleType::Outline);
 
     // 当前激活的标签被收起时回落"全部"，并重新过一遍显隐
     bool fellBack = false;
@@ -643,9 +793,14 @@ void ModManagePage::updateFilterChips() {
         if (!modList_->item(i)->isHidden()) ++visibleCount;
     }
     if (visibleCount == 0) {
-        emptyLabel_->setText(modList_->count() == 0
-            ? "该实例还没有 Mod\n把 jar 拖进来，或点「从文件安装」"
-            : "没有匹配的 Mod");
+        if (modList_->count() == 0) {
+            emptyLabel_->setText("该实例还没有 Mod\n把 jar 拖进来，或点「从文件安装」");
+        } else if (total == 0) {
+            // 有 Mod，只是都不在当前分类里
+            emptyLabel_->setText("这个分类下还没有 Mod\n换一个分类，或把对应加载器的 jar 拖进来");
+        } else {
+            emptyLabel_->setText("没有匹配的 Mod");
+        }
         emptyLabel_->show();
         positionEmptyLabel();
     } else {

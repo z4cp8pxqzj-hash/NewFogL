@@ -67,6 +67,20 @@ public final class UniversalRoomChooser {
      * @throws IOException 读取 jar 失败
      */
     public static Decision choose(Path jar, List<LoaderTag> tags) throws IOException {
+        return choose(jar, tags, null);
+    }
+
+    /**
+     * 从多个已声明的加载器里选一个，并参考整个模组包的加载器倾向
+     *
+     * @param jar        jar 文件
+     * @param tags       该 jar 声明的全部加载器
+     * @param preferred  模组包的主要加载器，可为空
+     * @return 选择结果
+     * @throws IOException 读取 jar 失败
+     */
+    public static Decision choose(Path jar, List<LoaderTag> tags,
+                                  LoaderTag preferred) throws IOException {
         if (tags == null || tags.isEmpty()) {
             throw new IllegalArgumentException("没有可选的加载器");
         }
@@ -76,18 +90,52 @@ public final class UniversalRoomChooser {
 
         try (ZipFile zip = new ZipFile(jar.toFile())) {
             ZipEntry fabricEntry = zip.getEntry("fabric.mod.json");
-            if (fabricEntry != null && tags.contains(LoaderTag.FABRIC)) {
-                Map<String, Object> root = Json.asObject(
-                        Json.parse(read(zip, fabricEntry)));
-                if (!Json.object(root, "entrypoints").isEmpty()) {
-                    return new Decision(LoaderTag.FABRIC, "fabric.mod.json 声明了入口");
-                }
-                Map<String, Object> depends = Json.object(root, "depends");
-                if (depends.containsKey("fabric-api") || depends.containsKey("fabricloader")) {
-                    return new Decision(LoaderTag.FABRIC, "fabric.mod.json 依赖 Fabric API");
+            Map<String, Object> fabricRoot = null;
+            if (fabricEntry != null) {
+                try {
+                    fabricRoot = Json.asObject(Json.parse(read(zip, fabricEntry)));
+                } catch (RuntimeException e) {
+                    // 坏清单不能反过来把整包判给 Fabric，落到后面的 Forge 判定
+                    fabricRoot = null;
                 }
             }
 
+            // 0. 文件名标注：-forge / -neoforge / -fabric 是最直接的构建目标
+            String fileName = jar.getFileName().toString()
+                    .toLowerCase(java.util.Locale.ROOT);
+            if (fileName.contains("neoforge") && tags.contains(LoaderTag.NEOFORGE)) {
+                return new Decision(LoaderTag.NEOFORGE, "文件名标注 NeoForge");
+            }
+            if (fileName.contains("forge") && !fileName.contains("fabric")
+                    && tags.contains(LoaderTag.FORGE)) {
+                return new Decision(LoaderTag.FORGE, "文件名标注 Forge");
+            }
+            if (fileName.contains("fabric") && !fileName.contains("forge")
+                    && tags.contains(LoaderTag.FABRIC)) {
+                return new Decision(LoaderTag.FABRIC, "文件名标注 Fabric");
+            }
+
+            // 1. 整个模组包以某一家为主时，双清单包跟着主加载器走。
+            //    Forge / NeoForge 包里的通用 jar 不应该被塞进 Fabric 房间
+            if (preferred == LoaderTag.FABRIC
+                    && fabricRoot != null
+                    && hasUsableFabricEntrypoint(zip, fabricRoot)) {
+                return new Decision(LoaderTag.FABRIC, "模组包以 Fabric 为主");
+            }
+            if ((preferred == LoaderTag.FORGE || preferred == LoaderTag.NEOFORGE)
+                    && tags.contains(preferred)) {
+                return new Decision(preferred, "模组包以 " + preferred + " 为主");
+            }
+
+            // 2. Fabric 入口类必须真实存在于 jar 内：
+            //    有些 Forge 包也塞了一份 fabric.mod.json，入口类却不在包里，
+            //    按"有清单就算 Fabric"会把这些包错误地送进 Fabric 房间
+            if (fabricRoot != null && tags.contains(LoaderTag.FABRIC)
+                    && hasUsableFabricEntrypoint(zip, fabricRoot)) {
+                return new Decision(LoaderTag.FABRIC, "Fabric 入口类在 jar 内");
+            }
+
+            // 2. Forge / NeoForge 的依赖声明
             ZipEntry forgeEntry = zip.getEntry("META-INF/mods.toml");
             if (forgeEntry != null) {
                 String toml = read(zip, forgeEntry);
@@ -101,8 +149,12 @@ public final class UniversalRoomChooser {
 
             ZipEntry neoEntry = zip.getEntry("META-INF/neoforge.mods.toml");
             if (neoEntry != null && tags.contains(LoaderTag.NEOFORGE)) {
-                // NeoForge 清单存在但没有更强的信号，优先于 Forge 兜底
                 return new Decision(LoaderTag.NEOFORGE, "存在 neoforge.mods.toml");
+            }
+
+            // 3. 双重清单但 Fabric 入口不可用时，优先 Forge 原生房间
+            if (fabricRoot != null && tags.contains(LoaderTag.FORGE)) {
+                return new Decision(LoaderTag.FORGE, "Fabric 入口不可用，落到 Forge");
             }
         }
 
@@ -110,6 +162,43 @@ public final class UniversalRoomChooser {
             return new Decision(LoaderTag.FABRIC, "无更强信号，落到默认宿主");
         }
         return new Decision(tags.get(0), "无更强信号，取第一个");
+    }
+
+    /**
+     * 判断 fabric.mod.json 声明的入口类是否真的在 jar 里
+     *
+     * @param zip  jar
+     * @param root fabric.mod.json 根对象
+     * @return 至少一个入口类存在返回 true
+     */
+    private static boolean hasUsableFabricEntrypoint(ZipFile zip, Map<String, Object> root) {
+        Map<String, Object> entrypoints = Json.object(root, "entrypoints");
+        boolean found = false;
+        for (String group : new String[]{"main", "client", "preLaunch"}) {
+            for (Object item : Json.array(entrypoints, group)) {
+                String className = null;
+                if (item instanceof String) {
+                    className = (String) item;
+                } else {
+                    Map<String, Object> node = Json.asObject(item);
+                    className = Json.string(node, "value", "");
+                }
+                if (className == null || className.isEmpty()) {
+                    continue;
+                }
+                int methodSep = className.indexOf("::");
+                if (methodSep > 0) {
+                    className = className.substring(0, methodSep);
+                }
+                String path = className.replace('.', '/') + ".class";
+                // 声明了入口却缺类，说明这套 Fabric 清单不是这个包的构建目标
+                if (zip.getEntry(path) == null) {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        return found;
     }
 
     /**

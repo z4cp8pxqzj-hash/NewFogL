@@ -84,9 +84,9 @@ public class LoaderDetector {
      *
      * 文档依据：03 号文档 6.2 节、11 号文档 3.11 节（入口按最大兼容性）
      *
-     * 有些模组把三套清单打进同一个 jar（通用包）。只取一个 tag 会导致
-     * 整包只部署进一个房间，另外两家看不到；这里把所有声明都返回，
-     * 由扫描阶段按 tag 各建一份描述、部署阶段各复制一份。
+     * 有些模组把多套清单打进同一个 jar（通用包）。这里把所有声明都返回，
+     * 由 UniversalRoomChooser 结合单个 jar 的证据和整个包的加载器倾向选一个房间，
+     * 避免同一份模组在多个房间重复加载。
      *
      * @param jarPath jar 文件路径
      * @return 去重后的加载器列表；没有任何清单时为空
@@ -104,8 +104,21 @@ public class LoaderDetector {
             ZipEntry modsToml = zip.getEntry(FORGE_MODS_TOML);
             if (modsToml != null) {
                 String content = readEntry(zip, modsToml);
-                tags.add(content.contains("neoforge")
-                        ? LoaderTag.NEOFORGE : LoaderTag.FORGE);
+                // 去空白后再看依赖里到底声明了哪一家；
+                // 不能直接 contains("forge")，因为 "neoforge" 也含这个词
+                String flat = content.replaceAll("\\s+", "");
+                boolean declaresForge = flat.contains("modId=\"forge\"");
+                boolean declaresNeo = flat.contains("modId=\"neoforge\"");
+                if (declaresForge) {
+                    tags.add(LoaderTag.FORGE);
+                }
+                if (declaresNeo) {
+                    tags.add(LoaderTag.NEOFORGE);
+                }
+                if (!declaresForge && !declaresNeo) {
+                    tags.add(flat.contains("neoforge")
+                            ? LoaderTag.NEOFORGE : LoaderTag.FORGE);
+                }
             }
         }
         return new ArrayList<>(tags);

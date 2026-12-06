@@ -45,6 +45,9 @@ namespace NewFogL {
             QString      version;      // 版本号，可能为空
             QString      description;  // 简介，可能为空
             QString      loaderName;   // 加载器归属：Fabric / Quilt / Forge / NeoForge
+            bool         hasFabricManifest = false; // 是否存在 fabric.mod.json
+            bool         hasForgeManifest  = false; // 是否存在 META-INF/mods.toml
+            bool         hasNeoManifest    = false; // 是否存在 META-INF/neoforge.mods.toml
             QString      iconEntry;    // 图标在压缩包内的路径，可能为空
             QByteArray   iconData;     // 图标原始字节，可能为空
             QString      error;        // 失败原因，成功时为空
