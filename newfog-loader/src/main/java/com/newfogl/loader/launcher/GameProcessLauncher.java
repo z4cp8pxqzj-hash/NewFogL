@@ -75,6 +75,8 @@ public class GameProcessLauncher {
      * @param jvmArgs             JVM 参数
      * @param username            玩家名
      * @param userUuid            玩家 UUID，空则按离线规则推导
+     * @param accessToken         Minecraft 访问令牌；空则按离线占位值 0
+     * @param userType            用户类型 msa / legacy；空则按令牌推断
      * @param extraGameArgs       外部游戏参数
      * @param disableMultiplayer  是否标记关闭多人游戏
      * @param fullscreen          是否全屏
@@ -92,6 +94,8 @@ public class GameProcessLauncher {
                              List<String> jvmArgs,
                              String username,
                              String userUuid,
+                             String accessToken,
+                             String userType,
                              List<String> extraGameArgs,
                              boolean disableMultiplayer,
                              boolean fullscreen,
@@ -100,7 +104,8 @@ public class GameProcessLauncher {
                              Path sandboxPlanFile,
                              NewFogLogger logger) {
         return launch(javaPath, mcDir, gameDir, assetsDir, gameVersion, jvmArgs,
-                username, userUuid, extraGameArgs, disableMultiplayer, fullscreen,
+                username, userUuid, accessToken, userType,
+                extraGameArgs, disableMultiplayer, fullscreen,
                 language, deployedModsDir, sandboxPlanFile, null, logger);
     }
 
@@ -112,6 +117,8 @@ public class GameProcessLauncher {
      * 说明：原版类的定义权在共享父（由计划里的 sharedLibs 指定），
      * 这里的 jar 只承担系统类路径上的资源，通常是 extra jar。
      *
+     * @param accessToken Minecraft 访问令牌；空则按离线占位值 0
+     * @param userType    用户类型 msa / legacy；空则按令牌推断
      * @param cpBaseJars 替代原版 client jar 的类路径条目；为空表示沿用原版
      */
     public static int launch(Path javaPath,
@@ -122,6 +129,8 @@ public class GameProcessLauncher {
                              List<String> jvmArgs,
                              String username,
                              String userUuid,
+                             String accessToken,
+                             String userType,
                              List<String> extraGameArgs,
                              boolean disableMultiplayer,
                              boolean fullscreen,
@@ -252,14 +261,21 @@ public class GameProcessLauncher {
                 argLines.add(PLAN_ARG + toSlash(sandboxPlanFile));
             }
 
+            // 正版会话必须原样交给游戏：令牌、UUID 与 userType 缺一不可，
+            // 任何一项退化成离线值，客户端都不会去拉取账号皮肤
+            String sessionToken = (accessToken == null || accessToken.isEmpty())
+                    ? "0" : accessToken;
+            String sessionType = (userType == null || userType.isEmpty())
+                    ? ("0".equals(sessionToken) ? "legacy" : "msa") : userType;
+
             argLines.add("--username");    argLines.add(actualUsername);
             argLines.add("--version");     argLines.add(gameVersion);
             argLines.add("--gameDir");     argLines.add(toSlash(gameDir));
             argLines.add("--assetsDir");   argLines.add(toSlash(assetsDir));
             argLines.add("--assetIndex");  argLines.add(assetIndex);
             argLines.add("--uuid");        argLines.add(uuid);
-            argLines.add("--accessToken"); argLines.add("0");
-            argLines.add("--userType");    argLines.add("legacy");
+            argLines.add("--accessToken"); argLines.add(sessionToken);
+            argLines.add("--userType");    argLines.add(sessionType);
             argLines.add("--versionType"); argLines.add("NewFogL");
 
             int appended = appendExtraGameArgs(argLines, extraGameArgs, logger);

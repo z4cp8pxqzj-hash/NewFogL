@@ -8,6 +8,7 @@
 #include <winhttp.h>
 
 #include "core/Sha1.h"
+#include "net/WinHttpProxy.h"
 
 /**
  * FileDownloader.cpp - WinHTTP 流式下载实现
@@ -100,6 +101,9 @@ namespace NewFogL {
             error = "WinHttpOpen 失败";
             return false;
         }
+        // DEFAULT_PROXY 不会自动使用「Internet 选项」里的用户代理，
+        // 这里显式套用系统代理，否则资源站下载会直连超时
+        WinHttpProxy::applyFromSystem(session.h, wurl);
         WinHttpSetTimeouts(session.h, 10000, 10000, 30000, 60000);
 
         Handle conn;

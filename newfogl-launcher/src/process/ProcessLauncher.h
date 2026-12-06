@@ -89,6 +89,8 @@ namespace NewFogL {
          * @param onOutput           每行输出回调，可为空
          * @param playerName         玩家名；为空则不追加该参数
          * @param playerUuid         玩家 UUID；为空则不追加该参数
+         * @param accessToken        Minecraft 访问令牌；为空则按离线会话启动
+         * @param userType           用户类型：正版 msa，离线 legacy
          * @param disableMultiplayer 是否要求加载器禁用游戏内多人
          * @param allocMB            内存分配（MB）；小于等于 0 时不追加 -Xmx
          * @param jvmArgs            额外的 JVM 参数，位于 -jar 之前
@@ -113,6 +115,8 @@ namespace NewFogL {
             std::function<void(const std::string&)> onOutput,
             const std::string& playerName = "",
             const std::string& playerUuid = "",
+            const std::string& accessToken = "",
+            const std::string& userType = "legacy",
             bool disableMultiplayer = false,
             int allocMB = 0,
             const std::string& jvmArgs = "",

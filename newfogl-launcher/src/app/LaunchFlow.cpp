@@ -11,6 +11,7 @@
 #include "core/Logger.h"
 #include "core/PathResolver.h"
 #include "core/Config.h"
+#include "auth/TokenCrypto.h"
 #include "fs/FileUtil.h"
 #include "instance/InstanceManager.h"
 #include "instance/InstallerFetcher.h"
@@ -81,6 +82,85 @@ namespace NewFogL {
         }
 
         /**
+         * 宽字符转 UTF-8
+         *
+         * @param text 宽字符文本
+         * @return UTF-8 文本
+         */
+        std::string wideToUtf8(const std::wstring& text) {
+            if (text.empty()) return "";
+
+            const int size = WideCharToMultiByte(
+                CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
+                nullptr, 0, nullptr, nullptr);
+            if (size <= 0) return "";
+
+            std::string result(static_cast<size_t>(size), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, text.c_str(),
+                                static_cast<int>(text.size()),
+                                result.data(), size, nullptr, nullptr);
+            return result;
+        }
+
+        /**
+         * 读取 Windows 系统代理里的 HTTP 地址
+         *
+         * 只取 host:port；多协议写法（http=...;https=...）优先取 http 段。
+         * 读不到或未启用返回空串，由加载器决定是否退回直连。
+         *
+         * @return 形如 127.0.0.1:7890；没有代理返回空串
+         */
+        std::string readSystemHttpProxy() {
+            HKEY key = nullptr;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                              L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+                              0, KEY_READ, &key) != ERROR_SUCCESS) {
+                return "";
+            }
+
+            DWORD enabled = 0;
+            DWORD size = sizeof(enabled);
+            RegQueryValueExW(key, L"ProxyEnable", nullptr, nullptr,
+                             reinterpret_cast<LPBYTE>(&enabled), &size);
+
+            std::wstring value;
+            if (enabled != 0) {
+                wchar_t buffer[512] = {0};
+                DWORD bytes = sizeof(buffer);
+                DWORD type = 0;
+                if (RegQueryValueExW(key, L"ProxyServer", nullptr, &type,
+                                     reinterpret_cast<LPBYTE>(buffer), &bytes)
+                        == ERROR_SUCCESS && type == REG_SZ) {
+                    value.assign(buffer);
+                }
+            }
+            RegCloseKey(key);
+
+            if (value.empty()) {
+                return "";
+            }
+
+            // 多协议写法：http=host:port;https=host:port;socks=...
+            if (value.find(L'=') != std::wstring::npos) {
+                std::wstring http;
+                size_t pos = 0;
+                while (pos <= value.size()) {
+                    size_t end = value.find(L';', pos);
+                    if (end == std::wstring::npos) end = value.size();
+                    const std::wstring part = value.substr(pos, end - pos);
+                    if (part.rfind(L"http=", 0) == 0) {
+                        http = part.substr(5);
+                        break;
+                    }
+                    pos = end + 1;
+                }
+                value = http;
+            }
+
+            return wideToUtf8(value);
+        }
+
+        /**
          * 清理用户填写的启动参数
          *
          * 引号与换行会破坏命令行边界，统一替换为空格
@@ -146,13 +226,20 @@ namespace NewFogL {
                     return global.memory.allocMB > 0 ? global.memory.allocMB : 4096;
                 }
 
-                // 全局自动：取可用内存一半，限制 1~12 GB
+                // 全局自动：取可用内存的一半，最多 8 GB，并至少留出安全余量
                 if (!hasMemory) return 4096;
-                const long long freeMB =
-                    (status.ullTotalPhys - status.ullAvailPhys) / (1024 * 1024);
+                const long long totalMB = status.ullTotalPhys / (1024 * 1024);
+                const long long freeMB  = status.ullAvailPhys / (1024 * 1024);
                 long long result = (freeMB / 2 / 1024) * 1024;
                 if (result < 1024) result = 1024;
-                if (result > 12288) result = 12288;
+                if (result > 8192) result = 8192;
+
+                // 无论怎么算，都不能把可用内存吃光：至少留下 2 GB 或总量的 20%
+                long long reserve = totalMB / 5;
+                if (reserve < 2048) reserve = 2048;
+                if (reserve > 8192) reserve = 8192;
+                if (result > freeMB - reserve) result = freeMB - reserve;
+                if (result < 1024) result = 1024;
                 return static_cast<int>(result);
             }
 
@@ -162,14 +249,20 @@ namespace NewFogL {
 
             if (hasMemory) {
                 const long long totalMB = status.ullTotalPhys / (1024 * 1024);
-                const long long usedMB =
-                    (status.ullTotalPhys - status.ullAvailPhys) / (1024 * 1024);
-                const long long limitMB = totalMB - usedMB;
+                const long long freeMB  = status.ullAvailPhys / (1024 * 1024);
 
+                // 机器越大上限越高，但自动值最多 8 GB
                 long long maxMB = 3072;
-                if (totalMB >= 16384) maxMB = 12288;
+                if (totalMB >= 16384) maxMB = 8192;
                 else if (totalMB >= 8192) maxMB = 6144;
+
+                // 安全余量：至少留下 2 GB 或总量的 20%，不能分配全部可用内存
+                long long reserve = totalMB / 5;
+                if (reserve < 2048) reserve = 2048;
+                if (reserve > 8192) reserve = 8192;
+                const long long limitMB = freeMB - reserve;
                 if (maxMB > limitMB) maxMB = limitMB;
+                if (maxMB < 1024) maxMB = 1024;
                 if (autoMB > maxMB) autoMB = maxMB;
             }
 
@@ -388,6 +481,8 @@ namespace NewFogL {
 
         std::string playerName;
         std::string playerUuid;
+        std::string accessToken;
+        std::string userType = "legacy";
 
         const Account* account = nullptr;
         for (const auto& acc : global.accounts) {
@@ -398,6 +493,14 @@ namespace NewFogL {
         if (account) {
             playerName = account->username;
             playerUuid = account->uuid;
+            // 令牌在配置里是 DPAPI 密文，必须解密后再交给加载器；
+            // 传的是密文或占位值时游戏会按离线会话启动，皮肤不显示
+            accessToken = TokenCrypto::unprotect(account->accessToken);
+            if (!accessToken.empty()) {
+                userType = "msa";
+            } else {
+                report("[警告] 正版账号缺少可用的访问令牌，本次按离线会话启动，皮肤不会显示");
+            }
             report("使用正版账号: " + playerName);
         } else {
             // 离线身份：默认名 newfogl，UUID 首次生成后固定写回
@@ -516,6 +619,15 @@ namespace NewFogL {
         std::string gameArgs;
         resolveArgs(instanceName, jvmArgs, gameArgs);
 
+        // 系统代理：Qt 登录走 Windows 代理，游戏 Java 默认不继承。
+        // 把 host:port 传给加载器，由它翻译成显式的 http/https 代理参数，
+        // 避免 useSystemProxies 在部分网络下把 HTTP 代理当成 SOCKS
+        const std::string systemProxy = readSystemHttpProxy();
+        if (!systemProxy.empty()) {
+            jvmArgs += " -Dnewfogl.systemProxy=" + systemProxy;
+            report("系统代理: " + systemProxy);
+        }
+
         // 全局设置的 GC 模式放在用户参数之前，用户仍可用自己的参数覆盖
         const std::string gcArg = resolveGcArg(global);
         if (!gcArg.empty()) {
@@ -611,7 +723,7 @@ namespace NewFogL {
                     logFwd.forward(line);
                 }
             },
-            playerName, playerUuid, true /* 禁用多人游戏 */,
+            playerName, playerUuid, accessToken, userType, true /* 禁用多人游戏 */,
             allocMB, jvmArgs, gameArgs, gameJava.exePath);
 
         // 流式回调可能因管道分块漏掉半行，进程结束后按整段输出再扫一次

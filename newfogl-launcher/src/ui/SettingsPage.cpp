@@ -957,10 +957,10 @@ void SettingsPage::refreshMemoryBars() {
     if (rbCustom_ && rbCustom_->isChecked()) {
         allocMB = memSlider_->value();
     } else {
-        // 自动配置：取可分配内存的一半，限制在 1~12 GB
+        // 自动配置：取可用内存的一半，限制在 1~8 GB
         allocMB = (freeMB / 2 / 1024) * 1024;
         if (allocMB < 1024)  allocMB = 1024;
-        if (allocMB > 12288) allocMB = 12288;
+        if (allocMB > 8192)  allocMB = 8192;
 
         // 回写滑块，切到"自定义"时不会突然跳一个旧值
         if (!memSlider_->isSliderDown() && memSlider_->value() != static_cast<int>(allocMB)) {

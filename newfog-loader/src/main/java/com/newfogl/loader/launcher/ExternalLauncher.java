@@ -25,8 +25,10 @@ import java.util.regex.Pattern;
  *
  * 约定：
  *   · NewFog 专属参数统一用 --newfog- 前缀，避免和 Minecraft 标准参数冲突
- *   · 标准参数里由本加载器重新生成的部分（用户名、UUID、目录等）不再透传，
- *     其余参数（窗口尺寸、全屏等）原样交给游戏
+ *   · 标准参数里由本加载器重新生成的部分（窗口、资源目录等）不再透传，
+ *     用户名、UUID 与访问令牌换算成加载器自己的参数，其余参数原样交给游戏
+ *   · 访问令牌必须继续传给加载器：它是正版会话的唯一凭据，
+ *     丢掉之后游戏只能按离线身份启动，皮肤不会显示
  *   · 版本 json 里只需要声明 "--newfog-instance <实例>"，其余路径由这里推导
  *
  * @author NewFogL
@@ -84,6 +86,8 @@ public final class ExternalLauncher {
         String gameJava = null;
         String username = null;
         String uuid = null;
+        String accessToken = null;
+        String userType = null;
         String gameDir = null;
         String version = null;
         boolean disableMultiplayer = false;
@@ -125,6 +129,13 @@ public final class ExternalLauncher {
                 case "--uuid":
                     uuid = valueOf(args, i++, token);
                     break;
+                // 正版会话凭据：交给加载器重新生成游戏参数，不能丢
+                case "--accessToken":
+                    accessToken = valueOf(args, i++, token);
+                    break;
+                case "--userType":
+                    userType = valueOf(args, i++, token);
+                    break;
                 case "--version":
                     version = valueOf(args, i++, token);
                     break;
@@ -132,8 +143,6 @@ public final class ExternalLauncher {
                     gameDir = valueOf(args, i++, token);
                     break;
                 // 由加载器重新生成，不能透传给游戏
-                case "--accessToken":
-                case "--userType":
                 case "--versionType":
                 case "--assetsDir":
                 case "--assetIndex":
@@ -179,6 +188,12 @@ public final class ExternalLauncher {
         }
         if (uuid != null && !uuid.isEmpty()) {
             addPair(converted, "--uuid", uuid);
+        }
+        if (accessToken != null && !accessToken.isEmpty()) {
+            addPair(converted, "--access-token", accessToken);
+            if (userType != null && !userType.isEmpty()) {
+                addPair(converted, "--user-type", userType);
+            }
         }
         // 主流启动器不会把"游戏用哪个 Java"传给主类；默认沿用启动器选中、
         // 此刻正在运行加载器的这个 JVM，避免硬编码 runtime\jre-17 不存在

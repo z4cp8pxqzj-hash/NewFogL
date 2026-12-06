@@ -94,13 +94,31 @@ public final class ExternalLauncherSelfTest {
                 && parsed.mcDirOverride.equals(mc));
         check("用户名与 UUID 被提取", "Steve".equals(parsed.playerName)
                 && "0123456789abcdef".equals(parsed.playerUuid));
-        check("窗口参数保留，令牌类参数不透传",
+        check("窗口参数保留，令牌类参数不透传给游戏",
                 parsed.gameArgs.contains("--width") && parsed.gameArgs.contains("1280")
                         && parsed.gameArgs.contains("--height")
                         && !parsed.gameArgs.contains("--accessToken")
                         && !parsed.gameArgs.contains("--userType"));
+        check("离线占位令牌按 legacy 会话处理",
+                "0".equals(parsed.accessToken) && "legacy".equals(parsed.userType));
         check("未指定游戏 Java 时沿用当前 JVM", !parsed.gameJava.isEmpty()
                 && parsed.gameJava.contains("java"));
+
+        // 正版令牌必须进入加载器，否则游戏按离线身份启动、皮肤不显示
+        LaunchArguments online = LaunchArguments.parse(ExternalLauncher.convert(new String[]{
+                "--version", "1.20.1",
+                "--gameDir", game.toString(),
+                "--username", "Alex",
+                "--uuid", "fedcba9876543210",
+                "--accessToken", "real-token",
+                "--userType", "msa"
+        }));
+        check("正版令牌与 msa 类型被加载器接收",
+                "real-token".equals(online.accessToken)
+                        && "msa".equals(online.userType));
+        check("正版令牌不出现在游戏参数里",
+                !online.gameArgs.contains("--accessToken")
+                        && !online.gameArgs.contains("real-token"));
 
         LaunchArguments explicit = LaunchArguments.parse(ExternalLauncher.convert(new String[]{
                 "--newfog-instance", "Custom",

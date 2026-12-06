@@ -94,7 +94,7 @@ constexpr int kNavSlideMs = 180;
  * 读取全局设置里的内存分配值
  *
  * 全局为自动配置时，与全局设置页保持同一套算法：
- * 取可分配内存的一半，限制在 1~12 GB
+ * 取可分配内存的一半，限制在 1~8 GB
  *
  * @return 分配内存（MB）
  */
@@ -116,7 +116,7 @@ static long long globalAllocMB() {
 
     long long autoMB = (freeMB / 2 / 1024) * 1024;
     if (autoMB < 1024)  autoMB = 1024;
-    if (autoMB > 12288) autoMB = 12288;
+    if (autoMB > 8192)  autoMB = 8192;
     return autoMB;
 }
 
@@ -290,6 +290,13 @@ void InstanceSettingsPage::refreshBars() {
                         / (1024 * 1024);
 
     long long limitMB = totalMB - usedMB;
+    if (limitMB < 1024) limitMB = 1024;
+
+    // 可分配上限必须留安全余量：至少留下 2 GB 或总量的 20%
+    long long reserve = totalMB / 5;
+    if (reserve < 2048) reserve = 2048;
+    if (reserve > 8192) reserve = 8192;
+    limitMB -= reserve;
     if (limitMB < 1024) limitMB = 1024;
 
     sysBar_->setValues(usedMB, totalMB);
@@ -927,11 +934,17 @@ QWidget* InstanceSettingsPage::createSettingsPage() {
             long long limitMB = totalMB - usedMB;
 
             long long maxMB;
-            if      (totalMB >= 16384) maxMB = 12288;
+            if      (totalMB >= 16384) maxMB = 8192;
             else if (totalMB >= 8192)  maxMB = 6144;
             else                        maxMB = 3072;
 
-            if (maxMB > limitMB) maxMB = limitMB;
+            // 安全余量：至少留下 2 GB 或总量的 20%
+            long long reserve = totalMB / 5;
+            if (reserve < 2048) reserve = 2048;
+            if (reserve > 8192) reserve = 8192;
+            long long usableMB = limitMB - reserve;
+            if (usableMB < 1024) usableMB = 1024;
+            if (maxMB > usableMB) maxMB = usableMB;
             if (autoMB  > maxMB) autoMB  = maxMB;
         }
 

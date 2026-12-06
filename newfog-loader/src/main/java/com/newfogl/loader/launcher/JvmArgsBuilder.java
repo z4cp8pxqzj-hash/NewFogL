@@ -18,7 +18,7 @@ import java.util.List;
  *   2. GC：-XX:+UseG1GC
  *   3. 编码：-Dfile.encoding=UTF-8
  *   4. 配置重定向：-Dfabric.config.dir 等
- *   5. 皮肤参数：（待皮肤模块接入后补）
+ *   5. 系统代理：-Djava.net.useSystemProxies=true
  *   6. 用户自定义：jvmArgs
  *
  * 被依赖：
@@ -64,7 +64,24 @@ public class JvmArgsBuilder {
             args.add("-Dneoforge.config.dir=" + dir);
         }
 
-        // 5. 皮肤参数（待皮肤模块写完再加）
+        // 5. 系统代理：
+        //    启动器把 Windows 代理以 -Dnewfogl.systemProxy=host:port 传进来。
+        //    显式写 http/https 代理，避免 useSystemProxies 在部分网络下
+        //    把 HTTP 代理当成 SOCKS，认证和皮肤请求会报 bad version
+        String proxy = System.getProperty("newfogl.systemProxy", "").trim();
+        int colon = proxy.lastIndexOf(':');
+        if (colon > 0 && colon + 1 < proxy.length()) {
+            String host = proxy.substring(0, colon);
+            String port = proxy.substring(colon + 1);
+            args.add("-Dhttp.proxyHost=" + host);
+            args.add("-Dhttp.proxyPort=" + port);
+            args.add("-Dhttps.proxyHost=" + host);
+            args.add("-Dhttps.proxyPort=" + port);
+            args.add("-Dhttp.nonProxyHosts=localhost|127.*|::1");
+        } else {
+            // 没有显式代理时保持系统代理开关，直连环境下等价于不启用
+            args.add("-Djava.net.useSystemProxies=true");
+        }
 
         // 6. 用户自定义
         if (userArgs != null) {

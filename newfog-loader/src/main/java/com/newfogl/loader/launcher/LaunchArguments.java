@@ -43,6 +43,10 @@ public final class LaunchArguments {
     public final String playerName;
     /** 玩家 UUID，可为空 */
     public final String playerUuid;
+    /** Minecraft 访问令牌；离线会话为占位值 0 */
+    public final String accessToken;
+    /** 用户类型：正版为 msa，离线为 legacy */
+    public final String userType;
     /** 是否要求关闭多人游戏 */
     public final boolean disableMultiplayer;
     /** 游戏本体所用 java.exe，可为空 */
@@ -59,6 +63,8 @@ public final class LaunchArguments {
                             Path mcDirOverride,
                             String playerName,
                             String playerUuid,
+                            String accessToken,
+                            String userType,
                             boolean disableMultiplayer,
                             String gameJava,
                             List<String> gameArgs) {
@@ -71,6 +77,8 @@ public final class LaunchArguments {
         this.mcDirOverride = mcDirOverride;
         this.playerName = playerName;
         this.playerUuid = playerUuid;
+        this.accessToken = accessToken;
+        this.userType = userType;
         this.disableMultiplayer = disableMultiplayer;
         this.gameJava = gameJava;
         this.gameArgs = Collections.unmodifiableList(gameArgs);
@@ -93,6 +101,8 @@ public final class LaunchArguments {
         String mcDir = null;
         String playerName = null;
         String playerUuid = null;
+        String accessToken = null;
+        String userType = null;
         boolean disableMultiplayer = false;
         String gameJava = null;
         List<String> gameArgs = new ArrayList<>();
@@ -120,6 +130,10 @@ public final class LaunchArguments {
                     playerName = value; i++; break;
                 case "--uuid":
                     playerUuid = value; i++; break;
+                case "--access-token":
+                    accessToken = value; i++; break;
+                case "--user-type":
+                    userType = value; i++; break;
                 case "--game-java":
                     gameJava = value; i++; break;
                 case "--disable-multiplayer":
@@ -138,6 +152,17 @@ public final class LaunchArguments {
         requireValue("--config", configPath);
         requireValue("--log-file", logFile);
 
+        // 会话参数：没有真实令牌时明确按离线处理。
+        // 只有令牌还不能直接算正版：0 是主流启动器的离线占位值，
+        // 用它去请求会话服务器只会得到无效会话，皮肤同样不会显示
+        String token = accessToken == null ? "" : accessToken.trim();
+        boolean onlineSession = !token.isEmpty() && !"0".equals(token);
+        if (!onlineSession) {
+            token = "0";
+        }
+        String type = (userType == null || userType.isEmpty())
+                ? (onlineSession ? "msa" : "legacy") : userType;
+
         return new LaunchArguments(instance,
                 Path.of(modsDir),
                 Path.of(cacheDir),
@@ -147,6 +172,8 @@ public final class LaunchArguments {
                 mcDir == null || mcDir.isEmpty() ? null : Path.of(mcDir),
                 playerName == null ? "" : playerName,
                 playerUuid == null ? "" : playerUuid,
+                token,
+                type,
                 disableMultiplayer,
                 gameJava == null ? "" : gameJava,
                 gameArgs);

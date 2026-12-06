@@ -5,6 +5,8 @@
 
 #include <string>
 
+#include "net/WinHttpProxy.h"
+
 /**
  * HttpClient.cpp - WinHTTP 同步请求实现
  *
@@ -94,6 +96,8 @@ namespace NewFogL {
             resp.error = "WinHttpOpen 失败";
             return resp;
         }
+        // 登录与 API 请求同样要沿用系统代理
+        WinHttpProxy::applyFromSystem(session.h, wurl);
         WinHttpSetTimeouts(session.h, 5000, 5000, 10000, 15000);
 
         Handle conn;

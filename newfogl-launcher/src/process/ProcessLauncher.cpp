@@ -64,17 +64,33 @@ namespace NewFogL {
          * @return 隐藏敏感参数值后的文本
          *
          * 注意事项：
-         *   · 后续若接入 --accessToken 等参数，不能把值原样写进日志
+         *   · 加载器参数 --access-token 与游戏参数 --accessToken 都要遮住值，
+         *     只替换参数名会把令牌明文留在日志里
          */
         std::string sanitizeCmdLine(const std::string& cmd) {
             std::string out = cmd;
-            const std::string key = "--accessToken";
-            size_t pos = out.find(key);
-            while (pos != std::string::npos) {
-                size_t end = out.find(' ', pos + key.size());
-                if (end == std::string::npos) end = out.size();
-                out.replace(pos, end - pos, key + "=***");
-                pos = out.find(key, pos + key.size());
+            const char* keys[] = { "--accessToken", "--access-token" };
+            for (const char* rawKey : keys) {
+                const std::string key = rawKey;
+                size_t pos = 0;
+                while ((pos = out.find(key, pos)) != std::string::npos) {
+                    size_t end = pos + key.size();
+                    const size_t space = out.find(' ', end);
+                    if (space != std::string::npos) {
+                        size_t valueStart = out.find_first_not_of(' ', space);
+                        if (valueStart != std::string::npos) {
+                            if (out[valueStart] == '"') {
+                                const size_t close = out.find('"', valueStart + 1);
+                                end = (close == std::string::npos) ? out.size() : close + 1;
+                            } else {
+                                end = out.find(' ', valueStart);
+                                if (end == std::string::npos) end = out.size();
+                            }
+                        }
+                    }
+                    out.replace(pos, end - pos, key + "=***");
+                    pos += key.size() + 4;
+                }
             }
             return out;
         }
@@ -249,6 +265,8 @@ namespace NewFogL {
         std::function<void(const std::string&)> onOutput,
         const std::string& playerName,
         const std::string& playerUuid,
+        const std::string& accessToken,
+        const std::string& userType,
         bool disableMultiplayer,
         int allocMB,
         const std::string& jvmArgs,
@@ -260,7 +278,8 @@ namespace NewFogL {
         const std::string* values[] = {
             &newfogLoaderJavaPath, &loaderJarPath, &instanceName, &modsDir,
             &cacheDir, &versionsDir, &configPath, &logFilePath,
-            &playerName, &playerUuid, &jvmArgs, &gameArgs, &gameJavaPath
+            &playerName, &playerUuid, &accessToken, &userType,
+            &jvmArgs, &gameArgs, &gameJavaPath
         };
         for (const std::string* value : values) {
             if (hasUnsafeArgChar(*value)) {
@@ -296,6 +315,12 @@ namespace NewFogL {
         }
         if (!playerUuid.empty()) {
             cmd += " --uuid \"" + playerUuid + "\"";
+        }
+        // 正版会话凭据：加载器据此生成游戏的 --accessToken / --userType，
+        // 缺了就只能按离线身份启动
+        if (!accessToken.empty()) {
+            cmd += " --access-token \"" + accessToken + "\"";
+            cmd += " --user-type \"" + userType + "\"";
         }
 
         // 多人游戏在启动器层面直接关闭，具体拦截由加载器/Mod 实现
