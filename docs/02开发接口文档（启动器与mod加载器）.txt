@@ -2,7 +2,7 @@
 New Fog 加载器 ↔ NewFogL 启动器 通讯接口文档
 ================================================================================
 
-文档版本：1.2.0
+文档版本：1.2.1
 通讯双方：
 	加载器	New Fog Loader（newfog-loader.jar，Java）
 	启动器	NewFogL（NewFogL.exe，C++）
@@ -61,6 +61,10 @@ New Fog 加载器 ↔ NewFogL 启动器 通讯接口文档
 						外部启动器传入的 gameDir 不符合该结构时用它覆盖
 --player-name	否		字符串	正版玩家名；缺省时按离线身份处理
 --uuid			否		字符串	玩家 UUID（32 位、无横线）；缺省由加载器按离线规则生成
+--access-token	否		字符串	正版登录的 Minecraft 访问令牌（启动器先解密再传入）；
+							缺省或为 0 时按离线会话启动
+--user-type		否		字符串	msa / legacy；缺省时随令牌推断：
+							有真实令牌为 msa，否则 legacy
 --game-java		否		路径	游戏本体所用的 java.exe；缺省依次回退 instance.json 的
 							javaPath、路径规则里的默认 jre-17
 --disable-multiplayer	否	标志	启动器要求关闭多人游戏；加载器需据此拦截多人相关入口
@@ -154,15 +158,18 @@ New Fog 加载器 ↔ NewFogL 启动器 通讯接口文档
 			日志		= {.minecraft}\NewFogL\logs\{实例}\runtime.log
 		· 游戏 Java：优先 --newfog-game-java；未给出时沿用运行加载器的这个 JVM
 		· 换算完成后直接调用 Main，走同一条十阶段管线，退出码与第三章一致
-		· 标准参数中由加载器重新生成的部分（令牌、UUID、目录等）不透传，
-		  窗口尺寸、全屏等其余参数原样交给游戏
+		· --username / --uuid 换算成 --player-name / --uuid；
+		  --accessToken / --userType 换算成 --access-token / --user-type 交给加载器，
+		  由加载器重新生成游戏的会话参数（令牌丢失会导致游戏按离线身份启动、皮肤不显示）
+		· 其余由加载器重新生成的部分（资源目录、版本类型等）不透传，
+		  窗口尺寸、全屏等参数原样交给游戏
 
 	2.5.2  版本 json 生成
 
 		java -cp newfog-loader.jar com.newfogl.loader.launcher.VersionJsonWriter ^
 			--mc-dir "D:\MC" --instance "NewFog-1.20.1" ^
 			[--base-version 1.20.1] [--loader-jar <newfog-loader.jar>] ^
-			[--loader-version 1.1.0]
+			[--loader-version 1.2.0]
 
 		产物：
 			{.minecraft}\versions\{实例}\{实例}.json
@@ -721,7 +728,24 @@ shortIdMap			对象		全局长 ID → 短编号映射
 十一、变更记录
 ================================================================================
 
-	1.2.0（本次修订）
+	1.3.0（本次修订）
+	· 预转换链补齐 refmap 的三种真实形态：
+	  method_123(desc)ret、纯描述符、(官方 owner, method_123) 组合；
+	  Fabric API 实测改写 1240 条、未解析 0、mappings 值残留 0
+	· 审批扫描不再只扫 Fabric：Forge / NeoForge 的 Mixin 目标一起进入审批单
+	· SRG 基座模式下房间能力按路径评估，Mixin 由 NewFog 引擎接入；
+	  同一进程只允许一个房间需要 Mixin，冲突在拉起前直接报错
+	· 未改名类（如 net/minecraft/server/MinecraftServer）按身份名参与映射
+	· 加载器版本升到 1.3.0
+
+	1.2.1（本次修订）
+	· 2.2 节：新增可选的 --access-token / --user-type，用于传递正版会话凭据，
+	  修复登录后游戏内不显示皮肤的问题
+	· 2.5 节：外部启动器传入的令牌不再丢弃，换算后交给加载器
+	· 加载器版本升到 1.2.1（1.2.0 接入正版会话；1.2.1 为游戏进程补
+	  -Djava.net.useSystemProxies=true，避免认证与皮肤请求直连超时）
+
+	1.2.0
 	· 新增 2.5 节：外部启动器接入（ExternalLauncher / VersionJsonWriter）
 	· 2.2 节：参数表补充可选的 --mc-dir（外部启动器覆盖 .minecraft 根）
 	· 加载器版本升到 1.1.0（LoaderVersion.VERSION，启动接口大改动）

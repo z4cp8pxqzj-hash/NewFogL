@@ -26,8 +26,8 @@ public final class LoaderVersion {
     /** 加载器名为版本 json 的 launcherVersion 提供取值 */
     public static final String NAME = "NewFogL";
 
-    /** 加载器版本；1.1.0 起加入外部启动器接口 */
-    public static final String VERSION = "1.1.0";
+    /** 加载器版本；1.2.0 起支持正版会话参数，1.3.0 起支持 SRG 沙盒与 Mixin 房间 */
+    public static final String VERSION = "1.3.0";
 
     private LoaderVersion() {
     }

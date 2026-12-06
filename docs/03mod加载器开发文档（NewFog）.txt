@@ -1479,8 +1479,11 @@ SandboxPlan 结构：
 	2. GC 参数：-XX:+UseG1GC
 	3. 编码参数：-Dfile.encoding=UTF-8
 	4. 配置重定向：-Dfabric.config.dir 等
-	5. 用户自定义参数：instance.json 的 jvmArgs
-	6. 类路径：-cp
+	5. 系统代理：-Djava.net.useSystemProxies=true
+	   （启动器走 Windows 系统代理登录，游戏进程不会自动继承，
+	   不开这个开关时 Mojang 认证与皮肤请求会直连并超时）
+	6. 用户自定义参数：instance.json 的 jvmArgs
+	7. 类路径：-cp
 
 示例输出：
 
@@ -1489,6 +1492,7 @@ SandboxPlan 结构：
 	-XX:+UseG1GC
 	-Dfile.encoding=UTF-8
 	-Dfabric.config.dir="...configs"
+	-Djava.net.useSystemProxies=true
 	-cp "...mods-deployed\*;..."
 
 

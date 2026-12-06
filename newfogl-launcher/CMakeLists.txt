@@ -48,6 +48,7 @@ set(SOURCES
     src/net/HttpClient.cpp
     src/net/FileDownloader.h
     src/net/FileDownloader.cpp
+    src/net/WinHttpProxy.h
 
     src/mod/AddonTypes.h
     src/mod/ModrinthClient.h

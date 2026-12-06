@@ -3,7 +3,7 @@
 NewFogL 启动器 开发文档
 ================================================================================
 
-文档版本：1.2.0
+文档版本：1.2.1
 模块名称：NewFogL.exe
 语言：C++17
 运行环境：Windows 10 / 11（x64）
@@ -1525,12 +1525,15 @@ ProcessLauncher.cpp 关键实现：
 			newfogLoaderJava.exePath, newfogLoaderJar, instanceName,
 			modsDir, cacheDir, versionsDir, configPath, logFilePath,
 			[&](const std::string& line) { /* 逐行回调 */ },
-			playerName, playerUuid, true, allocMB, jvmArgs, gameArgs,
-			gameJava.exePath);
+			playerName, playerUuid, accessToken, userType, true,
+			allocMB, jvmArgs, gameArgs, gameJava.exePath);
 
+		· 访问令牌从账号配置读出后先经 TokenCrypto::unprotect 解密，
+		  再以 --access-token / --user-type 传给加载器；
+		  传密文、占位值 0 或直接丢弃都会让游戏按离线身份启动，皮肤不显示
 		· 命令行按 02 号接口文档 2.1 节拼接（--instance / --mods-dir
 		  / --cache-dir / --versions-dir / --config / --log-file
-		  / --game-java）
+		  / --game-java / --access-token / --user-type）
 		· 工作目录 = versionsDir；stdout 与 stderr 合并到同一条管道
 	5. 逐行处理回调输出：
 		· 只有行首是 [NEWFOG_ENV] 的行才触发 onEnvMissing（最多一次），
@@ -1993,7 +1996,17 @@ ProcessLauncher.cpp 关键实现：
 第二十部分  变更记录
 ================================================================================
 
-	版本 1.2.0（本版本）
+	版本 1.2.1（本版本）
+		· 正版会话参数接入：启动器解密账号令牌后以 --access-token / --user-type
+		  传给加载器，游戏按 msa 会话启动，修复登录后游戏内不显示皮肤
+		· 游戏进程补 -Djava.net.useSystemProxies=true：启动器登录走系统代理，
+		  游戏 Java 默认不继承，受限网络下认证与皮肤请求会直连超时
+		· Mod 管理页新增加载器分类子页：所有 Mod / Forge Mod / Fabric Mod /
+		  NeoForge Mod，带计数，当前子页用主色标出，与搜索和状态过滤叠加
+		· 越界说明：Quilt 与待下载占位项没有独立分类，只出现在「所有 Mod」
+		· 编译脚本统一 GBK + CRLF，修复 build.bat 行尾导致命令被注释吞掉的问题
+
+	版本 1.2.0
 		· 新增第十八部分“登录凭据使用限制”：明确 Azure 应用注册仅授权
 		  NewFogL 官方发行版使用，禁止第三方启动器与衍生项目复用该应用 ID
 		· 原第十八部分“待补充”顺延为第十九部分，变更记录顺延为第二十部分
