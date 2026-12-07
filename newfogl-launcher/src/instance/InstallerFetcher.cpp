@@ -34,63 +34,108 @@ namespace NewFogL {
 
         constexpr const char* kLogModule = "Launcher";
 
+        constexpr const char* kDefaultGame = "1.20.1";
+        constexpr const char* kDefaultForge = "47.4.28";
+        constexpr const char* kDefaultNeoForge = "47.1.106";
+
+        // 下列 SHA-1 只对应内置默认版本的安装器；自定义版本无法预知，留空跳过校验
+        constexpr const char* kForgeSha1 =
+            "585dd6071897becaed3b09bff4c3d9559e0cbc75";
+        constexpr const char* kNeoForgeSha1 =
+            "0c00955fbd7aa6cc5f4c2ba005038be79b298605";
+
+        // Fabric 安装器是独立工具，文件名与加载器版本无关
+        constexpr const char* kFabricInstallerFile =
+            "fabric-installer-1.1.2.jar";
+        constexpr const char* kFabricInstallerUrl =
+            "https://maven.fabricmc.net/net/fabricmc/fabric-installer/"
+            "1.1.2/fabric-installer-1.1.2.jar";
+        constexpr const char* kFabricSha1 =
+            "74685b5a0178c4dabd4be741a276d35c59b5ec96";
+
         /**
          * 一家加载器的安装器描述
          *
-         * 字段含义与加载器侧的 InstallerCatalog.Spec 对齐，改动时两边一起改
+         * 字段含义与加载器侧的 InstallerCatalog.Spec 对齐
          */
         struct Spec {
-            const char* key;        // instance.json 的 loader 字段值
-            const char* label;      // 显示名
-            const char* fileName;   // 落地文件名
-            const char* url;        // 官方地址
-            const char* mirrorUrl;  // 镜像地址；空串表示没有镜像
-            const char* sha1;       // 官方 SHA-1（小写十六进制）
+            std::string key;        // instance.json 的 loader 字段值
+            std::string label;      // 显示名
+            std::string fileName;   // 落地文件名
+            std::string url;        // 官方地址
+            std::string mirrorUrl;  // 镜像地址；空串表示没有镜像
+            std::string sha1;       // 官方 SHA-1；空串表示跳过校验
         };
 
-        const Spec SPEC_FORGE = {
-            "forge",
-            "Forge",
-            "forge-1.20.1-47.4.28-installer.jar",
-            "https://maven.minecraftforge.net/net/minecraftforge/forge/"
-            "1.20.1-47.4.28/forge-1.20.1-47.4.28-installer.jar",
-            "https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/"
-            "1.20.1-47.4.28/forge-1.20.1-47.4.28-installer.jar",
-            "585dd6071897becaed3b09bff4c3d9559e0cbc75"
-        };
+        Spec forgeSpec(const RuntimeCatalog& catalog) {
+            const bool builtin = catalog.gameVersion == kDefaultGame
+                    && catalog.forgeVersion == kDefaultForge;
+            const std::string artifact =
+                catalog.gameVersion + "-" + catalog.forgeVersion;
+            const std::string file = "forge-" + artifact + "-installer.jar";
 
-        const Spec SPEC_NEOFORGE = {
-            "neoforge",
-            "NeoForge",
-            "neoforge-1.20.1-47.1.106-installer.jar",
-            "https://maven.neoforged.net/releases/net/neoforged/forge/"
-            "1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar",
-            "https://bmclapi2.bangbang93.com/maven/net/neoforged/forge/"
-            "1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar",
-            "0c00955fbd7aa6cc5f4c2ba005038be79b298605"
-        };
+            return Spec{
+                "forge", "Forge", file,
+                "https://maven.minecraftforge.net/net/minecraftforge/forge/"
+                    + artifact + "/" + file,
+                "https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/"
+                    + artifact + "/" + file,
+                builtin ? kForgeSha1 : ""
+            };
+        }
 
-        const Spec SPEC_FABRIC = {
-            "fabric",
-            "Fabric",
-            "fabric-installer-1.1.2.jar",
-            "https://maven.fabricmc.net/net/fabricmc/fabric-installer/"
-            "1.1.2/fabric-installer-1.1.2.jar",
-            "",
-            "74685b5a0178c4dabd4be741a276d35c59b5ec96"
-        };
+        Spec neoForgeSpec(const RuntimeCatalog& catalog) {
+            const bool builtin = catalog.gameVersion == kDefaultGame
+                    && catalog.neoforgeVersion == kDefaultNeoForge;
+            const std::string artifact =
+                catalog.gameVersion + "-" + catalog.neoforgeVersion;
+            const std::string file = "neoforge-" + artifact + "-installer.jar";
+            // NeoForge 1.20.1 的下载文件仍以 forge- 命名，产物版本号也是 forge-
+            const std::string remote = "forge-" + artifact + "-installer.jar";
+
+            return Spec{
+                "neoforge", "NeoForge", file,
+                "https://maven.neoforged.net/releases/net/neoforged/forge/"
+                    + artifact + "/" + remote,
+                "https://bmclapi2.bangbang93.com/maven/net/neoforged/forge/"
+                    + artifact + "/" + remote,
+                builtin ? kNeoForgeSha1 : ""
+            };
+        }
+
+        Spec fabricSpec(const RuntimeCatalog& catalog) {
+            return Spec{
+                "fabric", "Fabric", kFabricInstallerFile,
+                kFabricInstallerUrl, "",
+                // 安装器文件与加载器版本无关，任何版本都适用同一份校验值
+                kFabricSha1
+            };
+        }
 
         /**
-         * 按加载器名取描述
+         * 按加载器名构建描述
          *
-         * @param loader 加载器名
-         * @return 描述；不归本类处理时返回 nullptr
+         * @param loader  加载器名
+         * @param catalog 运行时版本清单
+         * @param out     输出描述
+         * @return 归本类处理返回 true；newfog 与未知加载器返回 false
          */
-        const Spec* specOf(const std::string& loader) {
-            if (loader == SPEC_FORGE.key) return &SPEC_FORGE;
-            if (loader == SPEC_NEOFORGE.key) return &SPEC_NEOFORGE;
-            if (loader == SPEC_FABRIC.key) return &SPEC_FABRIC;
-            return nullptr;
+        bool buildSpec(const std::string& loader,
+                       const RuntimeCatalog& catalog,
+                       Spec& out) {
+            if (loader == "forge") {
+                out = forgeSpec(catalog);
+                return true;
+            }
+            if (loader == "neoforge") {
+                out = neoForgeSpec(catalog);
+                return true;
+            }
+            if (loader == "fabric") {
+                out = fabricSpec(catalog);
+                return true;
+            }
+            return false;
         }
 
         /**
@@ -166,27 +211,33 @@ namespace NewFogL {
 
     bool InstallerFetcher::ensure(const std::string& loader,
                                   const std::string& installerDir,
+                                  const RuntimeCatalog& catalog,
                                   std::string& error) {
-        const Spec* spec = specOf(loader);
-        if (spec == nullptr) {
+        Spec spec;
+        if (!buildSpec(loader, catalog, spec)) {
             // newfog 与未知加载器不归这里管，直接放行
             return true;
         }
 
-        const std::string target = installerDir + "\\" + spec->fileName;
+        const std::string target = installerDir + "\\" + spec.fileName;
+
+        // 校验值留空表示自定义版本，无法比对，只能确认文件存在
+        const auto matches = [&spec](const std::string& actual) {
+            return spec.sha1.empty() || sameSha1(actual, spec.sha1);
+        };
 
         // 1. 本地已有且校验通过 → 直接复用
         if (FileUtil::isFile(target)) {
             const std::string actual = Sha1::ofFile(target);
-            if (sameSha1(actual, spec->sha1)) {
+            if (matches(actual)) {
                 Logger::instance().info(kLogModule,
-                        std::string(spec->label) + " 安装器已就位: " + target);
+                        spec.label + " 安装器已就位: " + target);
                 return true;
             }
 
             // 损坏的半截文件必须删掉，否则安装器会一直报校验失败
             Logger::instance().warn(kLogModule,
-                    std::string(spec->label) + " 安装器校验不通过，重新下载: "
+                    spec.label + " 安装器校验不通过，重新下载: "
                             + target + "（实际 SHA-1: "
                             + (actual.empty() ? "读取失败" : actual) + "）");
             FileUtil::deleteFile(target);
@@ -199,34 +250,32 @@ namespace NewFogL {
         }
 
         // 2. 内嵌优先：exe 自带三家安装器，先释放，省得每次装都要联网
-        const EmbeddedResult embedded = deployEmbedded(*spec, target);
+        const EmbeddedResult embedded = deployEmbedded(spec, target);
         if (embedded == EmbeddedResult::Deployed) {
             const std::string actual = Sha1::ofFile(target);
-            if (sameSha1(actual, spec->sha1)) {
+            if (matches(actual)) {
                 Logger::instance().info(kLogModule,
-                        std::string(spec->label) + " 安装器已从内置资源释放: " + target);
+                        spec.label + " 安装器已从内置资源释放: " + target);
                 return true;
             }
 
             // 内嵌包与清单不符属于打包错误，记下来后改走在线下载
             Logger::instance().warn(kLogModule,
-                    std::string("内置 ") + spec->label + " 安装器校验不符，改用在线下载"
+                    "内置 " + spec.label + " 安装器校验不符，改用在线下载"
                             + "（实际 SHA-1: "
                             + (actual.empty() ? "读取失败" : actual) + "）");
             FileUtil::deleteFile(target);
         } else if (embedded == EmbeddedResult::Failed) {
             Logger::instance().warn(kLogModule,
-                    std::string("释放内置 ") + spec->label
-                            + " 安装器失败，改用在线下载");
+                    "释放内置 " + spec.label + " 安装器失败，改用在线下载");
         }
 
         // 3. 在线兜底：先官方源，失败再镜像；两次下载的结果都要过 SHA-1
-        const char* urls[2] = { spec->url, spec->mirrorUrl };
+        const std::string urls[2] = { spec.url, spec.mirrorUrl };
         std::string lastError;
 
-        for (int i = 0; i < 2; ++i) {
-            const char* url = urls[i];
-            if (url == nullptr || url[0] == '\0') {
+        for (const std::string& url : urls) {
+            if (url.empty()) {
                 continue;
             }
 
@@ -234,16 +283,16 @@ namespace NewFogL {
             task.url      = url;
             task.savePath = target;
             task.size     = 0;          // 大小未知，交给 SHA-1 判定
-            task.sha1     = spec->sha1;
+            task.sha1     = spec.sha1;  // 空值时下载器跳过校验
 
             Logger::instance().info(kLogModule,
-                    std::string("开始下载 ") + spec->label + " 安装器: " + url);
+                    "开始下载 " + spec.label + " 安装器: " + url);
 
             std::string downloadError;
             if (!FileDownloader::download(task, nullptr, downloadError)) {
                 lastError = downloadError.empty() ? "下载失败" : downloadError;
                 Logger::instance().warn(kLogModule,
-                        std::string("下载失败: ") + url + "，" + lastError);
+                        "下载失败: " + url + "，" + lastError);
                 FileUtil::deleteFile(target);
                 continue;
             }
@@ -251,9 +300,9 @@ namespace NewFogL {
             // 下载器已校验一次，这里再要一次最终文件，
             // 防止 .part 改名后被外部程序截断
             const std::string actual = Sha1::ofFile(target);
-            if (sameSha1(actual, spec->sha1)) {
+            if (matches(actual)) {
                 Logger::instance().info(kLogModule,
-                        std::string(spec->label) + " 安装器下载完成: " + target);
+                        spec.label + " 安装器下载完成: " + target);
                 return true;
             }
 
@@ -263,14 +312,16 @@ namespace NewFogL {
         }
 
         // 4. 全部失败：给一份能照着做的说明，不让用户去猜目录
-        error = std::string(spec->label) + " 安装器获取失败\n"
-                + "官方地址： " + spec->url + "\n";
-        if (spec->mirrorUrl[0] != '\0') {
-            error += std::string("镜像地址： ") + spec->mirrorUrl + "\n";
+        error = spec.label + " 安装器获取失败\n"
+                + "官方地址： " + spec.url + "\n";
+        if (!spec.mirrorUrl.empty()) {
+            error += "镜像地址： " + spec.mirrorUrl + "\n";
         }
         error += "最后错误： " + (lastError.empty() ? "官方与镜像都不可用" : lastError) + "\n"
-                + "可以手动下载后放到： " + target + "\n"
-                + "要求 SHA-1： " + spec->sha1;
+                + "可以手动下载后放到： " + target + "\n";
+        if (!spec.sha1.empty()) {
+            error += "要求 SHA-1： " + spec.sha1;
+        }
 
         Logger::instance().error(kLogModule, error);
         return false;

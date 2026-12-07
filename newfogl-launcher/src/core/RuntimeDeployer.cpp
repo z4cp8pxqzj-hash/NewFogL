@@ -360,6 +360,60 @@ bool RuntimeDeployer::ensureLoaderDeployed(std::string& error) {
     return true;
 }
 
+bool RuntimeDeployer::ensureConfigDeployed(std::string& error) {
+    const QString dir =
+        QString::fromStdString(PathResolver::getNewFogLDir());
+    // 命名刻意避开 "config"：Windows 大小写不敏感，防止与全局配置
+    // NewFogL-config.json 构成同目录碰撞
+    const QString target = dir + "/newfogl-runtime.json";
+
+    // 玩家可能已经改过版本号，已有文件一律不动
+    if (QFileInfo::exists(target)) {
+        return true;
+    }
+
+    if (!QDir().mkpath(dir)) {
+        error = "无法创建配置目录: " + dir.toStdString();
+        return false;
+    }
+
+    // 模板字段与 RuntimeCatalog（C++ / Java）的默认值保持一致
+    static const char* const kTemplate =
+        "{\n"
+        "  \"schemaVersion\": 1,\n"
+        "  \"gameVersion\": \"1.20.1\",\n"
+        "  \"loaderJava\": 21,\n"
+        "  \"gameJava\": 17,\n"
+        "  \"installerJava\": 21,\n"
+        "  \"forgeVersion\": \"47.4.28\",\n"
+        "  \"neoforgeVersion\": \"47.1.106\",\n"
+        "  \"fabricVersion\": \"0.20.1\"\n"
+        "}\n";
+
+    const QString tmp = target + ".tmp";
+    QFile::setPermissions(tmp, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    QFile::remove(tmp);
+
+    QFile file(tmp);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        error = "无法写出配置模板: " + tmp.toStdString();
+        return false;
+    }
+    file.write(kTemplate);
+    file.close();
+
+    QFile::remove(target);
+    if (!QFile::rename(tmp, target)) {
+        error = "无法写入配置模板: " + target.toStdString();
+        QFile::remove(tmp);
+        return false;
+    }
+
+    Logger::instance().info(kLogModule,
+        "已释放玩家可编辑配置: " + target.toStdString());
+    return true;
+}
+
 bool RuntimeDeployer::ensureBundledMods(const std::string& loader,
                                         const std::string& modsDir,
                                         std::string& error) {

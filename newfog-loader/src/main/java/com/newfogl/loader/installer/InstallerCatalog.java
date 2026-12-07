@@ -1,21 +1,39 @@
 package com.newfogl.loader.installer;
 
+import com.newfogl.loader.version.RuntimeCatalog;
+
 /**
- * InstallerCatalog - 三大加载器安装器清单（1.20.1）
+ * InstallerCatalog - 三大加载器安装器清单
  *
  * 职责：
- *   · 固定本项目支持的安装器版本、文件名、下载地址与 SHA-1
+ *   · 根据 RuntimeCatalog（newfogl-runtime.json）里的游戏与加载器版本，
+ *     推导安装器的文件名、下载地址与安装产物命名
  *   · 提供"安装器应放在哪个目录"的约定
  *
  * 说明：
- *   · 安装器本身可离线分发；执行安装时仍可能联网补全依赖库
+ *   · 版本字段不再硬编码，统一来自 RuntimeCatalog；未提供时回退到默认值
+ *   · URL / SHA-1 只对内置默认版本有效：玩家把版本改成非默认值时，
+ *     SHA-1 无法预知，留空表示跳过校验，由本地文件或官方源决定
  *   · NeoForge 官方 Maven 在部分网络下不可达，额外提供 BMCLAPI 镜像地址
  *   · SHA-1 用于校验本地安装器文件，避免下载被篡改或文件残缺
  */
 public final class InstallerCatalog {
 
-    /** 目标游戏版本 */
-    public static final String MC_VERSION = "1.20.1";
+    private static final String DEFAULT_GAME = "1.20.1";
+    private static final String DEFAULT_FORGE = "47.4.28";
+    private static final String DEFAULT_NEOFORGE = "47.1.106";
+
+    /** Fabric 安装器是独立工具，文件名不随加载器版本变化 */
+    private static final String FABRIC_INSTALLER_VERSION = "1.1.2";
+    private static final String FABRIC_INSTALLER_FILE =
+            "fabric-installer-" + FABRIC_INSTALLER_VERSION + ".jar";
+    private static final String FABRIC_INSTALLER_URL =
+            "https://maven.fabricmc.net/net/fabricmc/fabric-installer/"
+                    + FABRIC_INSTALLER_VERSION + "/" + FABRIC_INSTALLER_FILE;
+
+    private static final String FORGE_SHA1 = "585dd6071897becaed3b09bff4c3d9559e0cbc75";
+    private static final String NEOFORGE_SHA1 = "0c00955fbd7aa6cc5f4c2ba005038be79b298605";
+    private static final String FABRIC_SHA1 = "74685b5a0178c4dabd4be741a276d35c59b5ec96";
 
     /**
      * 单个安装器描述
@@ -52,62 +70,111 @@ public final class InstallerCatalog {
         }
     }
 
-    private static final Spec FORGE = new Spec(
-            LoaderKind.FORGE,
-            MC_VERSION,
-            "47.4.28",
-            "forge-1.20.1-47.4.28-installer.jar",
-            "https://maven.minecraftforge.net/net/minecraftforge/forge/"
-                    + "1.20.1-47.4.28/forge-1.20.1-47.4.28-installer.jar",
-            "https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/"
-                    + "1.20.1-47.4.28/forge-1.20.1-47.4.28-installer.jar",
-            "585dd6071897becaed3b09bff4c3d9559e0cbc75",
-            "1.20.1-forge-47.4.28",
-            "47.4.28");
-
-    private static final Spec NEOFORGE = new Spec(
-            LoaderKind.NEOFORGE,
-            MC_VERSION,
-            "47.1.106",
-            "neoforge-1.20.1-47.1.106-installer.jar",
-            "https://maven.neoforged.net/releases/net/neoforged/forge/"
-                    + "1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar",
-            "https://bmclapi2.bangbang93.com/maven/net/neoforged/forge/"
-                    + "1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar",
-            "0c00955fbd7aa6cc5f4c2ba005038be79b298605",
-            // NeoForge 1.20.1 安装器沿用 Forge 的版本命名，实际生成 1.20.1-forge-47.1.106
-            "1.20.1-forge-47.1.106",
-            "47.1.106");
-
-    private static final Spec FABRIC = new Spec(
-            LoaderKind.FABRIC,
-            MC_VERSION,
-            "0.20.1",
-            "fabric-installer-1.1.2.jar",
-            "https://maven.fabricmc.net/net/fabricmc/fabric-installer/"
-                    + "1.1.2/fabric-installer-1.1.2.jar",
-            "",
-            "74685b5a0178c4dabd4be741a276d35c59b5ec96",
-            "fabric-loader-0.20.1-1.20.1",
-            "fabric-loader");
-
     private InstallerCatalog() {
     }
 
     /**
-     * 取某个加载器的安装器描述
+     * 取某个加载器的安装器描述（使用内置默认版本）
      *
      * @param kind 加载器类型
      * @return 描述；不支持的加载器返回 null
      */
     public static Spec spec(LoaderKind kind) {
+        return spec(kind, RuntimeCatalog.defaults("未提供运行时清单"));
+    }
+
+    /**
+     * 取某个加载器的安装器描述
+     *
+     * @param kind    加载器类型
+     * @param runtime 运行时清单；为空时回退默认值
+     * @return 描述；不支持的加载器返回 null
+     */
+    public static Spec spec(LoaderKind kind, RuntimeCatalog runtime) {
         if (kind == null) return null;
+
+        final RuntimeCatalog catalog = runtime != null
+                ? runtime
+                : RuntimeCatalog.defaults("运行时清单为空");
+
         switch (kind) {
-            case FORGE:    return FORGE;
-            case NEOFORGE: return NEOFORGE;
-            case FABRIC:   return FABRIC;
+            case FORGE:    return forge(catalog);
+            case NEOFORGE: return neoforge(catalog);
+            case FABRIC:   return fabric(catalog);
             default:       return null;
         }
+    }
+
+    /**
+     * Forge：文件名与地址都由 游戏版本-加载器版本 拼出
+     */
+    private static Spec forge(RuntimeCatalog catalog) {
+        final String mc = catalog.gameVersion();
+        final String version = catalog.forgeVersion();
+        final String artifact = mc + "-" + version;
+        final String fileName = "forge-" + artifact + "-installer.jar";
+
+        final boolean builtin = DEFAULT_GAME.equals(mc) && DEFAULT_FORGE.equals(version);
+
+        return new Spec(
+                LoaderKind.FORGE,
+                mc,
+                version,
+                fileName,
+                "https://maven.minecraftforge.net/net/minecraftforge/forge/"
+                        + artifact + "/" + fileName,
+                "https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/"
+                        + artifact + "/" + fileName,
+                builtin ? FORGE_SHA1 : "",
+                artifact,
+                version);
+    }
+
+    /**
+     * NeoForge 1.20.1 的安装器产物沿用 Forge 命名，下载文件名却是 forge- 前缀
+     */
+    private static Spec neoforge(RuntimeCatalog catalog) {
+        final String mc = catalog.gameVersion();
+        final String version = catalog.neoforgeVersion();
+        final String artifact = mc + "-" + version;
+        final String fileName = "neoforge-" + artifact + "-installer.jar";
+        final String remoteName = "forge-" + artifact + "-installer.jar";
+
+        final boolean builtin = DEFAULT_GAME.equals(mc)
+                && DEFAULT_NEOFORGE.equals(version);
+
+        return new Spec(
+                LoaderKind.NEOFORGE,
+                mc,
+                version,
+                fileName,
+                "https://maven.neoforged.net/releases/net/neoforged/forge/"
+                        + artifact + "/" + remoteName,
+                "https://bmclapi2.bangbang93.com/maven/net/neoforged/forge/"
+                        + artifact + "/" + remoteName,
+                builtin ? NEOFORGE_SHA1 : "",
+                mc + "-forge-" + version,
+                version);
+    }
+
+    /**
+     * Fabric：加载器版本传给安装器参数，安装器文件本身与版本无关
+     */
+    private static Spec fabric(RuntimeCatalog catalog) {
+        final String mc = catalog.gameVersion();
+        final String version = catalog.fabricVersion();
+
+        return new Spec(
+                LoaderKind.FABRIC,
+                mc,
+                version,
+                FABRIC_INSTALLER_FILE,
+                FABRIC_INSTALLER_URL,
+                "",
+                // 安装器文件与加载器版本无关，任何版本都能用同一份 SHA-1
+                FABRIC_SHA1,
+                "fabric-loader-" + version + "-" + mc,
+                "fabric-loader");
     }
 
     /**

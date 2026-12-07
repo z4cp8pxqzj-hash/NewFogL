@@ -18,6 +18,7 @@
 #include "core/Logger.h"
 #include "core/PathResolver.h"
 #include "core/RuntimeDeployer.h"
+#include "core/RuntimeCatalog.h"
 #include "java/JavaResolver.h"
 #include "ui/DisclaimerDialog.h"
 #include "ui/MainWindow.h"
@@ -103,6 +104,16 @@ int main(int argc, char *argv[]) {
     QDir().mkpath(QString::fromStdString(NewFogL::PathResolver::getLogsDir()));
     NewFogL::Logger::instance().init(
         NewFogL::PathResolver::getLogsDir() + "\\launcher.log", true);
+
+    // 玩家可编辑的版本清单：只在缺失时释放模板，已有文件不覆盖。
+    // 失败不阻断启动，后面的 RuntimeCatalog 会回退到内置默认值
+    {
+        std::string configError;
+        if (!NewFogL::RuntimeDeployer::ensureConfigDeployed(configError)) {
+            NewFogL::Logger::instance().warn("Runtime",
+                "释放 newfogl-runtime.json 失败，使用内置默认版本: " + configError);
+        }
+    }
 
     // 背景图片目录：用户把图片放进来，设置页扫描
     QDir().mkpath(QString::fromStdString(NewFogL::PathResolver::getBackgroundsDir()));
@@ -241,6 +252,12 @@ int main(int argc, char *argv[]) {
             }
             repairThread->wait();
             delete repairThread;
+
+            // 版本清单：配置缺失或非法时回退默认值，只记录不阻断
+            const NewFogL::RuntimeCatalog catalog =
+                NewFogL::RuntimeCatalog::load(NewFogL::PathResolver::getMcDir());
+            NewFogL::Logger::instance().info("Launcher",
+                "版本清单: " + catalog.summary());
             splash.close();
 
             if (!repairOk) {
