@@ -65,6 +65,14 @@ public class GameProcessLauncher {
     private static final String ENV_PREFIX = "[NEWFOG_ENV]";
 
     /**
+     * 元空间采样标记
+     *
+     * 与 ENV 标记一样，必须原样重发到加载器 stdout，
+     * 外层启动器才能读到实时用量
+     */
+    private static final String METASPACE_PREFIX = "[NEWFOG_METASPACE]";
+
+    /**
      * 沙盒模式：拉起 GameBootstrap 并等待退出
      *
      * @param javaPath            游戏 Java
@@ -251,6 +259,10 @@ public class GameProcessLauncher {
             }
 
             argLines.add("-Djava.library.path=" + toSlash(nativesDir));
+            // 安全停机哨兵：启动器写这个文件表示要求游戏优雅退出；
+            // GameBootstrap 的守护线程轮询它，宽限期后才允许强杀
+            argLines.add("-Dnewfogl.stopFile="
+                    + toSlash(gameDir.resolve(".newfogl-stop")));
             argLines.add("-cp");
             argLines.add(cp.toString());
             argLines.add(BOOTSTRAP_CLASS);
@@ -355,7 +367,8 @@ public class GameProcessLauncher {
                         // NewFogLogger 会给每行加时间和模块前缀，
                         // 环境标记必须额外原样重发一次，否则外层看到的
                         // 行首是 "[时间]"，按行首匹配会漏掉
-                        if (line.startsWith(ENV_PREFIX)) {
+                        if (line.startsWith(ENV_PREFIX)
+                                || line.startsWith(METASPACE_PREFIX)) {
                             System.out.println(line);
                             System.out.flush();
                         }

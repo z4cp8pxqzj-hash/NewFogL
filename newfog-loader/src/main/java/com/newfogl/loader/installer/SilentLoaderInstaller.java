@@ -55,8 +55,6 @@ public final class SilentLoaderInstaller {
 
     /** 安装器最长执行时间：15 分钟 */
     private static final long TIMEOUT_MINUTES = 15;
-    /** 原版版本号，安装器需要它作为父版本 */
-    private static final String VANILLA_VERSION = "1.20.1";
 
     private final NewFogLogger logger;
 
@@ -70,19 +68,18 @@ public final class SilentLoaderInstaller {
     /**
      * 静默安装指定加载器
      *
-     * @param kind         加载器类型
+     * @param spec         安装器描述，不能为 null
      * @param javaPath     执行安装器的 Java 21，不能为 null
      * @param mcDir        .minecraft 根目录
      * @param installerDir 安装器所在目录
      * @return 安装结果
      */
-    public InstallResult install(LoaderKind kind,
+    public InstallResult install(InstallerCatalog.Spec spec,
                                  Path javaPath,
                                  Path mcDir,
                                  Path installerDir) {
-        InstallerCatalog.Spec spec = InstallerCatalog.spec(kind);
         if (spec == null) {
-            return InstallResult.failed("不支持的加载器类型: " + kind);
+            return InstallResult.failed("安装器清单为空");
         }
 
         Path marker = mcDir.resolve("NewFogL")
@@ -167,6 +164,44 @@ public final class SilentLoaderInstaller {
     // ------------------------------------------------------------------
 
     /**
+     * 把启动器传入的代理转成安装器 JVM 参数
+     *
+     * 说明：
+     *   · 优先用 newfogl.systemProxy（启动器从 Windows 注册表读到的 host:port）
+     *   · 没有时退回当前 JVM 的 http.proxyHost / http.proxyPort
+     *   · 显式关闭 useSystemProxies，避免把 HTTP 代理误当 SOCKS
+     *
+     * @param command 安装器命令
+     */
+    private void appendProxyArgs(List<String> command) {
+        String host;
+        String port;
+
+        final String proxy = System.getProperty("newfogl.systemProxy", "").trim();
+        if (!proxy.isEmpty()) {
+            int colon = proxy.lastIndexOf(':');
+            if (colon <= 0 || colon + 1 >= proxy.length()) {
+                return;
+            }
+            host = proxy.substring(0, colon);
+            port = proxy.substring(colon + 1);
+        } else {
+            host = System.getProperty("http.proxyHost", "").trim();
+            port = System.getProperty("http.proxyPort", "").trim();
+            if (host.isEmpty() || port.isEmpty()) {
+                return;
+            }
+        }
+
+        command.add("-Dhttp.proxyHost=" + host);
+        command.add("-Dhttp.proxyPort=" + port);
+        command.add("-Dhttps.proxyHost=" + host);
+        command.add("-Dhttps.proxyPort=" + port);
+        command.add("-Djava.net.useSystemProxies=false");
+        command.add("-Dhttp.nonProxyHosts=localhost|127.*|::1");
+    }
+
+    /**
      * 在临时目录里执行官方安装器
      *
      * @param spec         安装器描述
@@ -191,16 +226,19 @@ public final class SilentLoaderInstaller {
                     + "\n请把安装器放到该目录：\n" + spec.url;
         }
 
-        String sha1 = sha1(installer);
-        if (!spec.sha1.equalsIgnoreCase(sha1)) {
-            return "安装器校验失败: " + installer
-                    + "\n期望 SHA-1: " + spec.sha1
-                    + "\n实际 SHA-1: " + (sha1.isEmpty() ? "读取失败" : sha1);
+        // 非默认版本无法预知 SHA-1，清单会留空；空值表示跳过校验
+        if (!spec.sha1.isEmpty()) {
+            String sha1 = sha1(installer);
+            if (!spec.sha1.equalsIgnoreCase(sha1)) {
+                return "安装器校验失败: " + installer
+                        + "\n期望 SHA-1: " + spec.sha1
+                        + "\n实际 SHA-1: " + (sha1.isEmpty() ? "读取失败" : sha1);
+            }
         }
 
         try {
-            if (!prepareVanillaSkeleton(tempDir, mcDir)) {
-                return "找不到原版 " + VANILLA_VERSION + " 版本文件，无法执行安装器";
+            if (!prepareVanillaSkeleton(tempDir, mcDir, spec.mcVersion)) {
+                return "找不到原版 " + spec.mcVersion + " 版本文件，无法执行安装器";
             }
         } catch (IOException e) {
             return "准备安装器前置文件失败: " + e.getMessage();
@@ -214,6 +252,8 @@ public final class SilentLoaderInstaller {
         command.add("-Dstdout.encoding=UTF-8");
         command.add("-Dstderr.encoding=UTF-8");
         command.add("-Dfile.encoding=UTF-8");
+        // 安装器自己也要走代理：否则下载库或映射表时会直连超时
+        appendProxyArgs(command);
         command.add("-jar");
         command.add(installer.toString());
 
@@ -600,26 +640,28 @@ public final class SilentLoaderInstaller {
      * Forge 安装器要读 launcher_profiles.json，Fabric 安装器要读原版 version json，
      * 两者缺一个就会直接退出，所以临时目录里必须先摆好这两样。
      *
-     * @param tempDir 临时目录
-     * @param mcDir   真实 .minecraft 根
+     * @param tempDir    临时目录
+     * @param mcDir      真实 .minecraft 根
+     * @param mcVersion  目标原版版本号
      * @return 原版文件齐备返回 true
      * @throws IOException 复制失败
      */
-    private boolean prepareVanillaSkeleton(Path tempDir, Path mcDir) throws IOException {
-        Path sourceDir = findVanillaDir(mcDir);
+    private boolean prepareVanillaSkeleton(Path tempDir, Path mcDir,
+                                           String mcVersion) throws IOException {
+        Path sourceDir = findVanillaDir(mcDir, mcVersion);
         if (sourceDir == null) {
             return false;
         }
-        Path sourceJson = sourceDir.resolve(VANILLA_VERSION + ".json");
+        Path sourceJson = sourceDir.resolve(mcVersion + ".json");
 
-        Path targetDir = tempDir.resolve("versions").resolve(VANILLA_VERSION);
+        Path targetDir = tempDir.resolve("versions").resolve(mcVersion);
         Files.createDirectories(targetDir);
-        Files.copy(sourceJson, targetDir.resolve(VANILLA_VERSION + ".json"),
+        Files.copy(sourceJson, targetDir.resolve(mcVersion + ".json"),
                 StandardCopyOption.REPLACE_EXISTING);
 
-        Path sourceJar = sourceDir.resolve(VANILLA_VERSION + ".jar");
+        Path sourceJar = sourceDir.resolve(mcVersion + ".jar");
         if (Files.exists(sourceJar)) {
-            Files.copy(sourceJar, targetDir.resolve(VANILLA_VERSION + ".jar"),
+            Files.copy(sourceJar, targetDir.resolve(mcVersion + ".jar"),
                     StandardCopyOption.REPLACE_EXISTING);
         }
 
@@ -633,21 +675,22 @@ public final class SilentLoaderInstaller {
     /**
      * 找一份可用的原版版本目录
      *
-     * 标准布局是 versions/1.20.1，但导入的实例会把原版文件放在自己的版本目录里，
-     * 例如 versions/实例名/1.20.1.json。这里按运行时实际存在的文件判断，
+     * 标准布局是 versions/<版本号>，但导入的实例会把原版文件放在自己的版本目录里，
+     * 例如 versions/实例名/<版本号>.json。这里按运行时实际存在的文件判断，
      * 不写死目录名，避免导入的实例一律装不上。
      *
      * 优先级：
-     *   1. versions/1.20.1/1.20.1.json
-     *   2. versions 下任意含 1.20.1.json 的子目录
+     *   1. versions/<版本号>/<版本号>.json
+     *   2. versions 下任意含 <版本号>.json 的子目录
      *
-     * @param mcDir 真实 .minecraft 根
+     * @param mcDir     真实 .minecraft 根
+     * @param mcVersion 目标原版版本号
      * @return 原版版本目录；找不到返回 null
      * @throws IOException 列目录失败
      */
-    private Path findVanillaDir(Path mcDir) throws IOException {
-        Path standard = mcDir.resolve("versions").resolve(VANILLA_VERSION);
-        if (Files.exists(standard.resolve(VANILLA_VERSION + ".json"))) {
+    private Path findVanillaDir(Path mcDir, String mcVersion) throws IOException {
+        Path standard = mcDir.resolve("versions").resolve(mcVersion);
+        if (Files.exists(standard.resolve(mcVersion + ".json"))) {
             return standard;
         }
 
@@ -664,7 +707,7 @@ public final class SilentLoaderInstaller {
                 if (name.contains(".tmp-")) {
                     continue;
                 }
-                if (Files.exists(dir.resolve(VANILLA_VERSION + ".json"))) {
+                if (Files.exists(dir.resolve(mcVersion + ".json"))) {
                     return dir;
                 }
             }
