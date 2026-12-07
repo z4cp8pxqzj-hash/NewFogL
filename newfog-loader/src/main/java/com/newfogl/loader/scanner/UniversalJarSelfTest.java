@@ -1,8 +1,10 @@
 package com.newfogl.loader.scanner;
 
 import com.newfogl.loader.log.NewFogLogger;
+import com.newfogl.loader.model.Dependency;
 import com.newfogl.loader.model.LoaderTag;
 import com.newfogl.loader.model.ModDescriptor;
+import com.newfogl.loader.preflight.CrossLoaderChecker;
 import com.newfogl.loader.preflight.DuplicateChecker;
 import com.newfogl.loader.preflight.FatalArbitrationError;
 
@@ -58,9 +60,11 @@ public final class UniversalJarSelfTest {
             Files.createDirectories(mods);
 
             Path withEntry = mods.resolve("i18nupdatemod.jar");
+            // 入口类必须真的在 jar 里，否则选择器会判定 Fabric 清单不可用
             writeJar(withEntry,
                     "fabric.mod.json", "{\"id\":\"i18nupdatemod\",\"version\":\"1.0.0\","
                             + "\"entrypoints\":{\"main\":[\"a.b.Entry\"]}}",
+                    "a/b/Entry.class", "stub",
                     "META-INF/mods.toml", forgeManifest("i18nupdatemod", "forge"));
 
             check("多清单被识别", LoaderDetector.detectAll(withEntry).size() == 2);
@@ -75,8 +79,9 @@ public final class UniversalJarSelfTest {
                     "META-INF/mods.toml", forgeManifest("x", null));
             UniversalRoomChooser.Decision fallback =
                     UniversalRoomChooser.choose(noSignal, LoaderDetector.detectAll(noSignal));
-            check("没有信号时落到默认宿主 FABRIC",
-                    fallback.loader == LoaderTag.FABRIC);
+            // 双清单但 Fabric 入口不可用：优先 Forge 原生房间，避免塞进 Fabric
+            check("双清单无 Fabric 入口时落到 FORGE",
+                    fallback.loader == LoaderTag.FORGE);
 
             Path forgeDep = temp.resolve("forge-dep.jar");
             writeJar(forgeDep,
@@ -85,6 +90,48 @@ public final class UniversalJarSelfTest {
             UniversalRoomChooser.Decision forgeChoice =
                     UniversalRoomChooser.choose(forgeDep, LoaderDetector.detectAll(forgeDep));
             check("依赖 forge 时选 FORGE", forgeChoice.loader == LoaderTag.FORGE);
+
+            // NeoForge 专属清单：绝不能被降级成 Forge
+            Path neoMeta = temp.resolve("neo-meta.jar");
+            writeJar(neoMeta,
+                    "META-INF/neoforge.mods.toml",
+                    forgeManifest("neomod", "neoforge"));
+            check("neoforge.mods.toml 判为 NEOFORGE",
+                    LoaderDetector.detect(neoMeta) == LoaderTag.NEOFORGE);
+            check("NeoForge jar 不会被同时标成 FORGE",
+                    !LoaderDetector.detectAll(neoMeta).contains(LoaderTag.FORGE));
+
+            // 只有普通 mods.toml 时，靠 modId="neoforge" 这个特征识别
+            Path neoDep = temp.resolve("neo-dep.jar");
+            writeJar(neoDep,
+                    "META-INF/mods.toml",
+                    forgeManifest("neomod2", "neoforge"));
+            check("mods.toml 声明 neoforge 时判为 NEOFORGE",
+                    LoaderDetector.detect(neoDep) == LoaderTag.NEOFORGE);
+
+            // 纯 Forge 前置塞给 NeoForge 模组 → 红线拦截
+            ModDescriptor neoMod = new ModDescriptor();
+            neoMod.setJarFileName("neo-mod.jar");
+            neoMod.setModId("neomod");
+            neoMod.setLoaderType(LoaderTag.NEOFORGE);
+            neoMod.getHardDeps().add(
+                    new Dependency("forge", "[47,)", true, "BOTH"));
+
+            ModDescriptor forgeLib = new ModDescriptor();
+            forgeLib.setJarFileName("forge-lib.jar");
+            forgeLib.setModId("forge");
+            forgeLib.setLoaderType(LoaderTag.FORGE);
+
+            NewFogLogger crossLogger = new NewFogLogger(temp.resolve("cross.log"));
+            boolean crossBlocked = false;
+            try {
+                CrossLoaderChecker.check(List.of(neoMod, forgeLib), crossLogger);
+            } catch (FatalArbitrationError e) {
+                crossBlocked = true;
+            } finally {
+                crossLogger.close();
+            }
+            check("NeoForge 模组依赖 Forge 前置被红线拦截", crossBlocked);
 
             NewFogLogger logger = new NewFogLogger(temp.resolve("scan.log"));
             List<ModDescriptor> scanned = new MetadataScanner(logger).scan(mods);

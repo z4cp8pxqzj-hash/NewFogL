@@ -20,6 +20,8 @@ import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
+import net.fabricmc.loader.api.FabricLoader;
+
 /**
  * ModDiscovery - 模组发现与初始化
  *
@@ -334,6 +336,13 @@ public final class ModDiscovery {
                 target = entry.getDeclaredConstructor().newInstance();
             }
 
+            // 先回填实例再调用初始化：模组在自己的 onInitialize 里
+            // 调 getEntrypoints 时必须拿到同一个对象，而不是第二份副本
+            if (target != null) {
+                FabricLoader.getInstance().newfoglRegisterEntrypointInstance(
+                        entrypoint.type, entrypoint.className, target);
+            }
+
             method.setAccessible(true);
             method.invoke(target);
 
@@ -488,6 +497,7 @@ public final class ModDiscovery {
         }
 
         StringBuilder sb = new StringBuilder();
+        Throwable root = current;
         int depth = 0;
         while (current != null && depth < 4) {
             if (depth > 0) {
@@ -500,6 +510,27 @@ public final class ModDiscovery {
             }
             current = current.getCause();
             depth++;
+        }
+
+        // 只补最靠近现场的两帧：够定位根因，又不会在玩家日志里刷一屏堆栈。
+        // 反射与 JDK 内部帧没有诊断价值，直接跳过
+        if (root != null) {
+            int appended = 0;
+            for (StackTraceElement frame : root.getStackTrace()) {
+                if (appended >= 2) {
+                    break;
+                }
+                String cls = frame.getClassName();
+                if (cls.startsWith("java.base.")
+                        || cls.startsWith("jdk.internal.reflect.")
+                        || cls.startsWith("java.lang.reflect.")) {
+                    continue;
+                }
+                sb.append(appended == 0 ? " @ " : " <- ")
+                        .append(cls).append('.').append(frame.getMethodName())
+                        .append(':').append(frame.getLineNumber());
+                appended++;
+            }
         }
         return sb.toString();
     }

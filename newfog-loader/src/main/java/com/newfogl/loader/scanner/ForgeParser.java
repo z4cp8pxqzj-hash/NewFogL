@@ -65,26 +65,27 @@ public class ForgeParser {
             if (entry == null) {
                 entry = zip.getEntry(MODS_TOML);
             }
-            if (entry == null) {
-                return mod;
-            }
-
-            String toml;
-            try (InputStream in = zip.getInputStream(entry)) {
-                toml = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-            }
-
-            parseModsBlock(toml, mod);
-
-            if (mod.getVersion() != null && mod.getVersion().contains("${")) {
-                String manifestVersion = readManifestVersion(zip);
-                if (manifestVersion != null) {
-                    mod.setVersion(manifestVersion);
+            if (entry != null) {
+                String toml;
+                try (InputStream in = zip.getInputStream(entry)) {
+                    toml = new String(in.readAllBytes(), StandardCharsets.UTF_8);
                 }
+
+                parseModsBlock(toml, mod);
+
+                if (mod.getVersion() != null && mod.getVersion().contains("${")) {
+                    String manifestVersion = readManifestVersion(zip);
+                    if (manifestVersion != null) {
+                        mod.setVersion(manifestVersion);
+                    }
+                }
+
+                parseDependenciesBlocks(toml, mod);
             }
 
-            parseDependenciesBlocks(toml, mod);
-
+            // 清单缺失或为空时（Forge LIBRARY 包只有 MANIFEST 的 FMLModType），
+            // 真正的 mod 全在 META-INF/jarjar 里，必须照样扫一遍，
+            // 否则嵌套 modId 丢失，依赖检查会误报缺失
             mod.getBundledModIds().addAll(NestedJarScanner.scan(zip));
         }
 

@@ -44,39 +44,30 @@ public class LoaderDetector {
     private static final String FABRIC_MOD_JSON = "fabric.mod.json";
     private static final String FORGE_MODS_TOML = "META-INF/mods.toml";
 
+    /** Forge / NeoForge 的 jar-in-jar 元数据 */
+    private static final String FORGE_JARJAR_METADATA = "META-INF/jarjar/metadata.json";
+    /** FML 清单：LIBRARY 类型的 jar 没有 mods.toml，但仍是 Forge 生态 */
+    private static final String MANIFEST = "META-INF/MANIFEST.MF";
+
     /**
-     * 判定 jar 的加载器归属
+     * 判定 jar 的唯一加载器归属
+     *
+     * 说明：
+     *   · 统一走 detectAll 的证据链，不再单独看一段字符串，
+     *     避免同一份 jar 在两个入口得到不同结论
+     *   · NeoForge 优先：带 neoforge.mods.toml 或声明 neoforge 的 jar
+     *     绝不能被降级成 Forge
      *
      * @param jarPath jar 文件路径
      * @return 对应的 LoaderTag，无法判定返回 UNKNOWN
      * @throws IOException 读取 jar 时发生 IO 错误
      */
     public static LoaderTag detect(Path jarPath) throws IOException {
-        try (ZipFile zip = new ZipFile(jarPath.toFile())) {
-
-            // 1. NeoForge 专属文件
-            if (zip.getEntry(NEOFORGE_MODS_TOML) != null) {
-                return LoaderTag.NEOFORGE;
-            }
-
-            // 2. Fabric 元数据
-            if (zip.getEntry(FABRIC_MOD_JSON) != null) {
-                return LoaderTag.FABRIC;
-            }
-
-            // 3. Forge/NeoForge 的 mods.toml，需要二次判定
-            ZipEntry modsToml = zip.getEntry(FORGE_MODS_TOML);
-            if (modsToml != null) {
-                String content = readEntry(zip, modsToml);
-                if (content.contains("neoforge")) {
-                    return LoaderTag.NEOFORGE;
-                }
-                return LoaderTag.FORGE;
-            }
-
-            // 4. 无任何已知元数据
-            return LoaderTag.UNKNOWN;
-        }
+        List<LoaderTag> tags = detectAll(jarPath);
+        if (tags.isEmpty()) return LoaderTag.UNKNOWN;
+        if (tags.contains(LoaderTag.NEOFORGE)) return LoaderTag.NEOFORGE;
+        if (tags.contains(LoaderTag.FABRIC)) return LoaderTag.FABRIC;
+        return LoaderTag.FORGE;
     }
 
     /**
@@ -120,8 +111,57 @@ public class LoaderDetector {
                             ? LoaderTag.NEOFORGE : LoaderTag.FORGE);
                 }
             }
+
+            // Forge LIBRARY 包（如 KotlinForForge 的 all 包）没有 mods.toml，
+            // 真正的 mod 在 META-INF/jarjar 里；必须识别成对应加载器，
+            // 后续才能扫描嵌套 modId，避免依赖检查误报缺失。
+            // 只在完全没有其它证据时才回退，绝不覆盖已判定的 Forge/NeoForge/Fabric
+            if (tags.isEmpty()) {
+                LoaderTag lib = detectLibraryFamily(zip);
+                if (lib != null) {
+                    tags.add(lib);
+                }
+            }
         }
         return new ArrayList<>(tags);
+    }
+
+    /**
+     * 判定 library 包属于 Forge 还是 NeoForge
+     *
+     * 说明：
+     *   · FMLModType: LIBRARY 只证明"是 Forge 生态的库"，不区分 Forge / NeoForge，
+     *     因此不能盲目打 FORGE，否则纯 NeoForge 库包会进错房间
+     *   · 先看 jarjar/metadata.json（NeoForge 也带），再看 MANIFEST 里有无
+     *     neoforge 线索来分族；分不出来时按 Forge 处理（绝大多数库包是 Forge）
+     *
+     * @param zip 已打开的 jar
+     * @return 对应的加载器；不是 library 包返回 null
+     * @throws IOException 读取清单失败
+     */
+    private static LoaderTag detectLibraryFamily(ZipFile zip) throws IOException {
+        ZipEntry manifest = zip.getEntry(MANIFEST);
+        boolean jarjar = zip.getEntry(FORGE_JARJAR_METADATA) != null;
+        if (manifest == null && !jarjar) {
+            return null;
+        }
+
+        // 有 MANIFEST 就读它，看有没有 NeoForge 线索
+        if (manifest != null) {
+            String text = readEntry(zip, manifest)
+                    .replace(" ", "")
+                    .toLowerCase(java.util.Locale.ROOT);
+            boolean isLibrary = text.contains("fmlmodtype:library")
+                    || text.contains("fmlmodtype:gamelibrary");
+            if (!isLibrary) {
+                return null;
+            }
+            // MANIFEST 明确点名 neoforge → NeoForge，否则按 Forge
+            return text.contains("neoforge") ? LoaderTag.NEOFORGE : LoaderTag.FORGE;
+        }
+
+        // 没有 MANIFEST 但有 jarjar 元数据：无法分族，按 Forge 兜底
+        return jarjar ? LoaderTag.FORGE : null;
     }
 
     /**
