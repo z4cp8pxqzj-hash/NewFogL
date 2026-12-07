@@ -116,7 +116,8 @@ namespace NewFogL {
     ProcessResult ProcessLauncher::executeAndWait(
         const std::string& cmdLine,
         const std::string& workingDir,
-        std::function<void(const std::string&)> onOutput) {
+        std::function<void(const std::string&)> onOutput,
+        std::function<void(unsigned long pid)> onStarted) {
 
         ProcessResult result;
 
@@ -183,6 +184,12 @@ namespace NewFogL {
 
         // 父进程不再需要写端；子进程退出后管道才会 EOF
         CloseHandle(hWritePipe);
+
+        // 把 PID 交给守护模块：内存监控与精准关闭都靠它，
+        // 不通过映像名猜测，绝不误伤用户其它 java 进程
+        if (onStarted) {
+            onStarted(pi.dwProcessId);
+        }
 
         // ---- 4. 子线程读管道，按行拆分 ----
         std::thread reader([&]() {
@@ -271,7 +278,8 @@ namespace NewFogL {
         int allocMB,
         const std::string& jvmArgs,
         const std::string& gameArgs,
-        const std::string& gameJavaPath) {
+        const std::string& gameJavaPath,
+        std::function<void(unsigned long pid)> onStarted) {
 
         // 先校验所有进入命令行的值，防止引号截断造成参数注入
         ProcessResult guard;
@@ -342,7 +350,7 @@ namespace NewFogL {
             "拉起 NewFog 加载器: " + instanceName);
 
         // 工作目录用 versionsDir（加载器要以此推导相对路径）
-        return executeAndWait(cmd, versionsDir, onOutput);
+        return executeAndWait(cmd, versionsDir, onOutput, onStarted);
     }
 
 }

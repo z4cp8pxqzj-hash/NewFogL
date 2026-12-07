@@ -25,7 +25,9 @@
 #include <QDir>
 #include <QStringList>
 #include <QVector>
+#include <atomic>
 #include <cmath>
+#include <memory>
 #include "app/LaunchFlow.h"
 #include "resource/GameDownloader.h"
 #include "core/Config.h"
@@ -615,14 +617,15 @@ void MainWindow::handleLaunch(const QString& instanceName) {
         // 加载器写出的多版本报告路径；保存到线程结束再交给 UI 线程
         std::string multiVersionReport;
 
+        // 超时弹窗选择"强制关闭"时置 true，LaunchFlow 的守护线程负责终止进程树
+        auto abortFlag = std::make_shared<std::atomic<bool>>(false);
+
         try {
             NewFogL::LaunchFlow::run(instanceName.toStdString(), [self](const std::string& msg) {
                 if (!self) return;
                 const QString qmsg = QString::fromStdString(msg);
                 QMetaObject::invokeMethod(self, [self, qmsg]() {
                     if (!self) return;
-                    // 最新阶段同步到状态条，长文本截断避免撑宽
-                    self->logPanel_->setLaunchProgress(-1, qmsg.left(40));
                     self->logPanel_->appendLog(qmsg);
                 }, Qt::QueuedConnection);
             }, [self, instanceName](const std::string& reason) {
@@ -674,7 +677,33 @@ void MainWindow::handleLaunch(const QString& instanceName) {
             }, [&multiVersionReport](const std::string& path) {
                 // 报告解析与弹窗都放到 UI 线程，这里只记录路径
                 multiVersionReport = path;
-            });
+            }, [self](int percent, const std::string& stage) {
+                // 加载器阶段与 PROGRESS 行驱动进度条；回调来自读取线程，
+                // 必须切回 UI 线程再碰控件
+                if (!self) return;
+                const QString qstage = QString::fromStdString(stage);
+                QMetaObject::invokeMethod(self, [self, percent, qstage]() {
+                    if (!self) return;
+                    self->logPanel_->setLaunchProgress(percent, qstage);
+                }, Qt::QueuedConnection);
+            }, [self, abortFlag]() {
+                // 超时弹窗：继续等待不打断流程，强制关闭交给守护线程处理
+                if (!self) return;
+                QMetaObject::invokeMethod(self, [self, abortFlag]() {
+                    if (!self) return;
+                    NFDialog dialog(
+                        "启动时间异常",
+                        "当前启动时间异常过长，可能发生死锁。\n\n"
+                        "建议先检查日志，或直接强制关闭游戏。\n\n"
+                        "是否继续等待？",
+                        false, self, "强制关闭", "继续等待");
+                    if (dialog.exec() == QDialog::Accepted) {
+                        abortFlag->store(true);
+                        self->logPanel_->appendLog(
+                            "[警告] 已请求强制关闭，等待进程退出...");
+                    }
+                }, Qt::QueuedConnection);
+            }, abortFlag);
         } catch (...) {
             QMetaObject::invokeMethod(self, [self]() {
                 if (self) {

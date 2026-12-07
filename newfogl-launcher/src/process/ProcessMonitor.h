@@ -12,10 +12,11 @@
  * 职责：
  *   · 缓存进程句柄，提供"是否还在运行"的快速判断
  *   · 提供 PID 供 ProcessKiller 使用
+ *   · 对缓存的句柄执行 TerminateProcess，确保只作用于目标进程
  *
  * 不负责：
  *   · 拉起进程（由 ProcessLauncher 负责）
- *   · 强制终止（由 ProcessKiller 负责）
+ *   · 按映像名扫描或批量终止（由 ProcessKiller 负责）
  *   · 解析 stdout（由 ipc/StdoutReader 负责）
  *
  * 依赖：
@@ -87,6 +88,21 @@ namespace NewFogL {
          * @return PID；未开始监控时返回 0
          */
         DWORD getPid() const;
+
+        /**
+         * 终止当前监控的进程
+         *
+         * 文档依据：04 号文档 7.3 节（精准击杀）
+         *
+         * @param exitCode 终止码
+         * @return 成功返回 true；未监控或调用失败返回 false
+         *
+         * 注意事项：
+         *   · 只对 start() 打开的句柄调用 TerminateProcess，不按 PID 重新打开，
+         *     避免进程已退出后 PID 被复用造成误杀
+         *   · 调用方应先给足宽限期，本方法不负责优雅停机
+         */
+        bool terminate(unsigned long exitCode = 1);
 
     private:
         mutable std::mutex mutex_;

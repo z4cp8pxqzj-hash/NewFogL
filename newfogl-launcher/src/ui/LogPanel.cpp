@@ -210,9 +210,9 @@ void LogPanel::setLaunchProgress(int percent, const QString& stage) {
         launchStage_->setToolTip(stage);
     }
 
+    // 负值表示只刷新阶段文字（例如预计时间），进度条保持当前状态；
+    // 真正的百分比由加载器阶段与 PROGRESS 行驱动
     if (percent < 0) {
-        launchBar_->setRange(0, 0);
-        launchPercent_->clear();
         return;
     }
 

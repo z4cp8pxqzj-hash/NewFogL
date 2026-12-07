@@ -23,7 +23,30 @@
 #include "guardian/CrashDetector.h"
 #include "guardian/CrashAnalyzer.h"
 #include "java/JavaResolver.h"
+#include "core/RuntimeCatalog.h"
 #include "core/RuntimeDeployer.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <memory>
+#include <thread>
+#include <tlhelp32.h>
+#include <psapi.h>
+
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+
+#include "ui/MemoryGuard.h"
+#include "process/ProcessMonitor.h"
+#include "process/ProcessKiller.h"
 
 /**
  * LaunchFlow.cpp - 实例启动核心流程实现
@@ -179,6 +202,494 @@ namespace NewFogL {
                 }
             }
             return out;
+        }
+
+        /**
+         * UTF-8 路径转宽字符
+         *
+         * @param text UTF-8 文本
+         * @return 宽字符文本；失败返回空串
+         */
+        std::wstring utf8ToWide(const std::string& text) {
+            if (text.empty()) return L"";
+
+            const int size = MultiByteToWideChar(
+                CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0);
+            if (size <= 0) return L"";
+
+            std::wstring result(static_cast<size_t>(size), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, text.c_str(),
+                                static_cast<int>(text.size()),
+                                result.data(), size);
+            return result;
+        }
+
+        /**
+         * 写入安全停机哨兵
+         *
+         * 文档依据：04 号文档 7.3 节（优先优雅退场）
+         *
+         * @param path 哨兵路径
+         * @return 写入成功返回 true
+         */
+        bool writeStopFile(const std::string& path) {
+            // 先写临时文件再原子改名：Java 侧只会看到"完整出现"或"不存在"，
+            // 不会读到写了一半的内容
+            const std::wstring target = utf8ToWide(path);
+            const std::wstring temp = target + L".tmp";
+
+            HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0,
+                                      nullptr, CREATE_ALWAYS,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file == INVALID_HANDLE_VALUE) {
+                Logger::instance().error(kLogModule,
+                    "停止哨兵写入失败: " + path + " (代码 "
+                    + std::to_string(GetLastError()) + ")");
+                return false;
+            }
+
+            const char text[] = "stop\n";
+            DWORD written = 0;
+            const BOOL ok = WriteFile(file, text, sizeof(text) - 1, &written, nullptr);
+            FlushFileBuffers(file);
+            CloseHandle(file);
+
+            if (!ok) {
+                DeleteFileW(temp.c_str());
+                return false;
+            }
+
+            if (!MoveFileExW(temp.c_str(), target.c_str(),
+                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                Logger::instance().error(kLogModule,
+                    "停止哨兵改名失败: " + path + " (代码 "
+                    + std::to_string(GetLastError()) + ")");
+                DeleteFileW(temp.c_str());
+                return false;
+            }
+            return true;
+        }
+
+        /**
+         * 删除上一次残留的哨兵
+         *
+         * @param path 哨兵路径
+         *
+         * 说明：只在文件确实存在时删除，避免把"文件不存在"写成错误
+         */
+        void deleteStopFile(const std::string& path) {
+            DeleteFileW(utf8ToWide(path).c_str());
+        }
+
+        /**
+         * 统计进程树的工作集总量（MB）
+         *
+         * 文档依据：04 号文档 7.2 节
+         *
+         * @param rootPid 根进程 PID（加载器）
+         * @return 所有子孙进程 WorkingSet 之和（MB）；查询不到返回 0
+         *
+         * 说明：
+         *   · 加载器会再拉起游戏 JVM，只盯根进程会漏掉真正吃内存的那个
+         *   · 用 CreateToolhelp32Snapshot 建父子关系，不依赖命令行匹配
+         */
+        long long processTreeWorkingSetMB(unsigned long rootPid) {
+            HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snapshot == INVALID_HANDLE_VALUE) {
+                return 0;
+            }
+
+            struct Entry {
+                unsigned long pid;
+                unsigned long parent;
+            };
+            std::vector<Entry> entries;
+
+            PROCESSENTRY32W entry = {};
+            entry.dwSize = sizeof(entry);
+            if (Process32FirstW(snapshot, &entry)) {
+                do {
+                    entries.push_back({entry.th32ProcessID, entry.th32ParentProcessID});
+                } while (Process32NextW(snapshot, &entry));
+            }
+            CloseHandle(snapshot);
+
+            std::vector<unsigned long> tree;
+            tree.push_back(rootPid);
+            for (size_t i = 0; i < tree.size(); ++i) {
+                for (const Entry& item : entries) {
+                    if (item.parent != tree[i]) continue;
+                    if (std::find(tree.begin(), tree.end(), item.pid) != tree.end()) continue;
+                    tree.push_back(item.pid);
+                }
+            }
+
+            long long totalKB = 0;
+            for (unsigned long pid : tree) {
+                HANDLE process = OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+                if (process == nullptr) continue;
+
+                PROCESS_MEMORY_COUNTERS_EX counters = {};
+                counters.cb = sizeof(counters);
+                if (GetProcessMemoryInfo(process,
+                        reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                        sizeof(counters))) {
+                    totalKB += static_cast<long long>(counters.WorkingSetSize / 1024);
+                }
+                CloseHandle(process);
+            }
+            return totalKB / 1024;
+        }
+
+        /**
+         * PROGRESS 行的拆解结果
+         */
+        struct ProgressCounter {
+            std::string stage;    // SCAN / PRETRANSFORM / ...
+            std::string counter;  // 45/200
+            int current = 0;
+            int total = 0;
+        };
+
+        /**
+         * 拆解形如 SCAN 45/200 的进度参数
+         *
+         * @param param PROGRESS 行的剩余内容
+         * @return 拆解结果；没有计数时 current/total 为 0
+         */
+        ProgressCounter parseProgressCounter(const std::string& param) {
+            ProgressCounter result;
+            const size_t space = param.find(' ');
+            result.stage = space == std::string::npos
+                    ? param : param.substr(0, space);
+            result.counter = space == std::string::npos
+                    ? "" : param.substr(space + 1);
+
+            const size_t slash = result.counter.find('/');
+            if (slash != std::string::npos) {
+                result.current = std::atoi(result.counter.substr(0, slash).c_str());
+                result.total = std::atoi(result.counter.substr(slash + 1).c_str());
+            }
+            return result;
+        }
+
+        /**
+         * 阶段对应的进度区间与玩家文案
+         */
+        struct ProgressRange {
+            int startPct;
+            int endPct;
+            const char* text;
+        };
+
+        /**
+         * 按阶段名查进度区间
+         *
+         * @param rawStage 阶段名，大小写不敏感
+         * @param out      输出区间
+         * @return 认识的阶段返回 true
+         */
+        bool progressRange(const std::string& rawStage, ProgressRange& out) {
+            std::string stage = rawStage;
+            std::transform(stage.begin(), stage.end(), stage.begin(),
+                    [](unsigned char c) {
+                        return static_cast<char>(std::toupper(c));
+                    });
+
+            if (stage.find("SCAN") != std::string::npos) {
+                out = {5, 14, "正在盘查你的整合包..."};
+                return true;
+            }
+            if (stage.find("PREFLIGHT") != std::string::npos) {
+                out = {15, 30, "正在做启动前红线检查..."};
+                return true;
+            }
+            if (stage.find("RESOLVE") != std::string::npos) {
+                out = {31, 38, "正在梳理模组依赖关系..."};
+                return true;
+            }
+            if (stage.find("SANDBOX") != std::string::npos) {
+                out = {39, 45, "正在隔离各加载器沙盒..."};
+                return true;
+            }
+            if (stage.find("DEPLOY") != std::string::npos) {
+                out = {46, 60, "正在部署模组到各自房间..."};
+                return true;
+            }
+            if (stage.find("PRETRANSFORM") != std::string::npos) {
+                out = {61, 72, "正在解决多加载器冲突，请耐心等待"
+                                "（首次启动较慢，之后会很快）..."};
+                return true;
+            }
+            if (stage.find("INSTALL") != std::string::npos) {
+                out = {73, 85, "正在准备各加载器的运行库..."};
+                return true;
+            }
+            return false;
+        }
+
+        /**
+         * 把 current/total 映射到进度区间
+         *
+         * @param current 当前值
+         * @param total   总数；小于等于 0 时取区间起点
+         * @param startPct 区间起点
+         * @param endPct   区间终点
+         * @return 0~100 的百分比
+         */
+        int percentInRange(int current, int total, int startPct, int endPct) {
+            if (total <= 0 || current < 0) return startPct;
+            const double ratio = std::min(1.0,
+                    std::max(0.0, current / static_cast<double>(total)));
+            return startPct + static_cast<int>(
+                    std::lround((endPct - startPct) * ratio));
+        }
+
+        /**
+         * 阶段开始/结束时对应的百分比
+         *
+         * @param state 状态
+         * @return 百分比；不参与进度映射时返回 -1
+         */
+        int statePercent(LoaderState state) {
+            switch (state) {
+                case LoaderState::SCAN_START:          return 5;
+                case LoaderState::SCAN_DONE:           return 14;
+                case LoaderState::PREFLIGHT_START:     return 15;
+                case LoaderState::PREFLIGHT_DONE:      return 30;
+                case LoaderState::RESOLVE_START:       return 31;
+                case LoaderState::RESOLVE_DONE:        return 38;
+                case LoaderState::SANDBOX_START:       return 39;
+                case LoaderState::SANDBOX_DONE:        return 45;
+                case LoaderState::DEPLOY_START:        return 46;
+                case LoaderState::DEPLOY_DONE:         return 60;
+                case LoaderState::PRETRANSFORM_START:  return 61;
+                case LoaderState::PRETRANSFORM_DONE:   return 72;
+                case LoaderState::INSTALL_START:       return 73;
+                case LoaderState::INSTALL_DONE:        return 85;
+                case LoaderState::PLAN_READY:          return 92;
+                default:                               return -1;
+            }
+        }
+
+        /**
+         * 阶段对应的玩家文案
+         *
+         * @param state 状态
+         * @param param 附加参数（模组数量、安装摘要等）
+         * @return 玩家文案；空串表示沿用现有阶段文字
+         */
+        std::string stateStageText(LoaderState state, const std::string& param) {
+            switch (state) {
+                case LoaderState::SCAN_START:
+                    return "正在盘查你的整合包...";
+                case LoaderState::SCAN_DONE:
+                    return param.empty() ? "整合包盘查完成"
+                                         : "整合包盘查完成（共 " + param + " 个模组）";
+                case LoaderState::PREFLIGHT_START:
+                    return "正在做启动前红线检查...";
+                case LoaderState::PREFLIGHT_DONE:
+                    return "红线检查通过，正在梳理依赖...";
+                case LoaderState::RESOLVE_START:
+                    return "正在梳理模组依赖关系...";
+                case LoaderState::RESOLVE_DONE:
+                    return "依赖关系梳理完成";
+                case LoaderState::SANDBOX_START:
+                    return "正在隔离各加载器沙盒...";
+                case LoaderState::SANDBOX_DONE:
+                    return "沙盒隔离完成";
+                case LoaderState::DEPLOY_START:
+                    return "正在部署模组到各自房间...";
+                case LoaderState::DEPLOY_DONE:
+                    return "模组部署完成";
+                case LoaderState::PRETRANSFORM_START:
+                    return "正在解决多加载器冲突，请耐心等待"
+                           "（首次启动较慢，之后会很快）...";
+                case LoaderState::PRETRANSFORM_DONE:
+                    return "冲突处理完成，正在准备运行库...";
+                case LoaderState::INSTALL_START:
+                    return "正在准备各加载器的运行库...";
+                case LoaderState::INSTALL_DONE:
+                    return "运行库准备完成，正在生成启动计划...";
+                case LoaderState::PLAN_READY:
+                    return "正在拉起游戏窗口...";
+                case LoaderState::CACHE_MATCH:
+                    return "已发现上次的验证记录，正在极速拉起游戏...";
+                case LoaderState::CACHE_MISS:
+                    return "模组有变动，正在重新准备（本次会慢一些）...";
+                default:
+                    return "";
+            }
+        }
+
+        /**
+         * 把加载器进度翻译成玩家文案
+         *
+         * 文档依据：12 号文档“玩家可见提示必须可行动”
+         *
+         * @param param 形如 SCAN 45/200
+         * @return 玩家文案；空串表示本次不刷屏
+         */
+        std::string playerProgressText(const std::string& param) {
+            const ProgressCounter progress = parseProgressCounter(param);
+
+            // 每 10 条报一次，避免刷屏；首尾必须报
+            if (progress.total > 0 && progress.current > 1
+                    && progress.current < progress.total
+                    && progress.current % 10 != 0) {
+                return "";
+            }
+
+            if (progress.stage == "SCAN") {
+                return "正在盘查你的整合包... (" + progress.counter + ")";
+            }
+            if (progress.stage == "PRETRANSFORM") {
+                return "正在解决多加载器冲突，请耐心等待"
+                       "（首次启动较慢，之后会很快）... (" + progress.counter + ")";
+            }
+            if (progress.stage == "INSTALL") {
+                return "正在准备加载器... (" + progress.counter + ")";
+            }
+            return "正在处理 " + progress.stage + "... (" + progress.counter + ")";
+        }
+
+        /**
+         * 解析预计剩余秒数
+         *
+         * @param param 秒数字符串
+         * @return 秒数；非法时返回 0
+         */
+        int parseSeconds(const std::string& param) {
+            return std::max(0, std::atoi(param.c_str()));
+        }
+
+        /**
+         * 把秒数翻译成玩家文案
+         *
+         * @param seconds 秒数
+         * @return 形如 预计剩余时间：约 2 分钟（泡杯咖啡吧！）
+         */
+        std::string formatEstimate(int seconds) {
+            const int safe = std::max(seconds, 1);
+            if (safe < 60) {
+                return "预计剩余时间：约 " + std::to_string(safe) + " 秒";
+            }
+            const int minutes = (safe + 59) / 60;
+            return "预计剩余时间：约 " + std::to_string(minutes)
+                    + " 分钟（泡杯咖啡吧！）";
+        }
+
+        /**
+         * 启动时间预估
+         *
+         * 文档依据：12 号文档“不得凭空猜测，必须基于实际文件状态”
+         */
+        struct LaunchEstimate {
+            int seconds = 30;
+            bool cached = false;
+            int mods = 0;
+            int large = 0;
+        };
+
+        /**
+         * 检查指纹文件是否是合法的 SHA-256 十六进制串
+         *
+         * 说明：
+         *   · 只判断格式，不在这里重算整份指纹
+         *   · 内容级一致性由加载器在 DEPLOY 阶段用真实哈希确认
+         *
+         * @param cacheDir 实例缓存目录
+         * @return 文件存在且内容为 64 位十六进制时返回 true
+         */
+        bool fingerprintWellFormed(const QString& cacheDir) {
+            QFile file(cacheDir + "\\newfog-fingerprint.sha256");
+            if (!file.open(QIODevice::ReadOnly)) return false;
+
+            const QString text = QString::fromUtf8(file.readAll()).trimmed();
+            file.close();
+            if (text.size() != 64) return false;
+
+            for (const QChar c : text) {
+                const QChar lower = c.toLower();
+                const bool hex = (lower >= '0' && lower <= '9')
+                        || (lower >= 'a' && lower <= 'f');
+                if (!hex) return false;
+            }
+            return true;
+        }
+
+        /**
+         * 校验部署清单与当前 mods 目录是否仍然对应
+         *
+         * 说明：
+         *   · 核对数量与每个来源文件是否仍然存在
+         *   · 新增、删除或替换 jar 都会让这里立即判定缓存不可信
+         *   · 文件内容是否真的变化由加载器算完整哈希确认，不再依赖 mtime
+         *
+         * @param cacheDir 实例缓存目录
+         * @param modCount 当前 mods 目录的 jar 数量
+         * @return 清单可信返回 true
+         */
+        bool deployManifestMatches(const QString& cacheDir, int modCount) {
+            QFile file(cacheDir + "\\deploy-manifest.json");
+            if (!file.open(QIODevice::ReadOnly)) return false;
+
+            const QByteArray bytes = file.readAll();
+            file.close();
+
+            QJsonParseError error{};
+            const QJsonDocument doc = QJsonDocument::fromJson(bytes, &error);
+            if (error.error != QJsonParseError::NoError || !doc.isObject()) {
+                return false;
+            }
+
+            const QJsonArray mappings =
+                    doc.object().value("mappings").toArray();
+            if (mappings.isEmpty() || mappings.size() != modCount) {
+                return false;
+            }
+
+            for (const QJsonValue& item : mappings) {
+                const QString source =
+                        item.toObject().value("source").toString();
+                if (source.isEmpty() || !QFileInfo::exists(source)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /**
+         * 根据 jar 数量、体积与缓存指纹估算启动秒数
+         *
+         * @param modsDir  实例 mods 目录
+         * @param cacheDir 实例缓存目录
+         * @return 预估结果
+         */
+        LaunchEstimate estimateLaunch(const std::string& modsDir,
+                                      const std::string& cacheDir) {
+            LaunchEstimate estimate;
+            QDir dir(QString::fromStdString(modsDir));
+            for (const QFileInfo& info : dir.entryInfoList(
+                    QStringList() << "*.jar", QDir::Files)) {
+                estimate.mods++;
+                if (info.size() > 20LL * 1024 * 1024) {
+                    estimate.large++;
+                }
+            }
+
+            // 只有指纹格式正确且部署清单仍与当前 mods 对得上，
+            // 才敢按"热启动"预估；否则一律按冷启动算
+            const QString cacheRoot = QString::fromStdString(cacheDir);
+            estimate.cached = fingerprintWellFormed(cacheRoot)
+                    && deployManifestMatches(cacheRoot, estimate.mods);
+            if (estimate.cached) {
+                estimate.seconds = 30 + estimate.mods / 10;
+            } else {
+                estimate.seconds = 30 + estimate.mods * 2 + estimate.large * 20;
+            }
+            return estimate;
         }
 
         /**
@@ -447,13 +958,19 @@ namespace NewFogL {
     int LaunchFlow::run(const std::string& instanceName,
                         std::function<void(const std::string&)> onOutput,
                         std::function<void(const std::string&)> onEnvMissing,
-                        std::function<void(const std::string&)> onMultiVersionReport) {
+                        std::function<void(const std::string&)> onMultiVersionReport,
+                        ProgressCallback onProgress,
+                        TimeoutCallback onTimeout,
+                        std::shared_ptr<std::atomic<bool>> abortRequest) {
 
         // 统一的内部状态上报函数，同时写日志和回调给 UI
         auto report = [&](const std::string& msg) {
             Logger::instance().info(kLogModule, msg);
             if (onOutput) onOutput("[Launcher] " + msg);
         };
+
+        // 进度条从确定的小百分比起步，避免长时间停在"不确定"状态
+        if (onProgress) onProgress(1, "正在检查实例与环境...");
 
         // 多版本报告只回调一次，避免流式与整段补扫重复触发
         bool multiVersionReported = false;
@@ -593,6 +1110,8 @@ namespace NewFogL {
             }
         }
 
+        if (onProgress) onProgress(2, "正在准备各加载器的安装器...");
+
         // 三家加载器的官方安装器：内嵌优先，缺了才联网补。
         // 真正的安装由加载器侧的 InstallStage 执行，而且只装"房间里有模组"的那几家，
         // 所以这里只要把安装器文件摆好。取不到不中断启动：
@@ -600,16 +1119,20 @@ namespace NewFogL {
         {
             const std::string installerDir =
                 InstallerFetcher::installerDir(PathResolver::getMcDir());
+            const RuntimeCatalog catalog =
+                RuntimeCatalog::load(PathResolver::getMcDir());
             static const char* const kLoaders[] = { "forge", "neoforge", "fabric" };
 
             for (const char* loader : kLoaders) {
                 std::string fetchError;
-                if (!InstallerFetcher::ensure(loader, installerDir, fetchError)) {
+                if (!InstallerFetcher::ensure(loader, installerDir, catalog, fetchError)) {
                     report(std::string("[警告] ") + loader + " 安装器未就位: "
                            + fetchError);
                 }
             }
         }
+
+        if (onProgress) onProgress(4, "正在读取启动配置...");
 
         // 读取界面配置：内存、JVM 参数、游戏参数
         const int modCount = countModJars(modsDir);
@@ -663,11 +1186,39 @@ namespace NewFogL {
             if (onOutput) onOutput("[Log] " + line);
         });
 
+        // 启动时间预估：基于实际 jar 数量、体积、指纹与部署清单
+        const LaunchEstimate estimate = estimateLaunch(modsDir, cacheDir);
+        const std::string estimateText = estimate.cached
+                ? "已发现上次的验证记录，正在极速拉起游戏..."
+                : "预计启动时间：约 " + std::to_string((estimate.seconds + 59) / 60)
+                  + " 分钟（首次启动较慢，之后会很快）";
+        report(estimateText);
+        if (onProgress) onProgress(-1, estimateText);
+
         // 6. 拉起 NewFog 加载器
         report("正在拉起 NewFog 加载器: " + newfogLoaderJar);
 
+        // 安全停机哨兵与内存守护
+        // 文档依据：04 号文档 7.2 / 7.3 节、铁律一 / 三 / 五
+        const std::string stopFile = versionsDir + "\\.newfogl-stop";
+        // 上一次异常退出可能留下哨兵，先清掉，避免这次一启动就被要求退出
+        deleteStopFile(stopFile);
+
+        const auto launchStart = std::chrono::steady_clock::now();
+        bool timeoutWarned = false;
+        // 准备阶段结束（PLAN_READY）后不再按启动超时告警：
+        // 加载器进程会一直活到游戏退出，继续计时会把正常游玩误判成死锁
+        std::atomic<bool> prepFinished{false};
+        auto monitor = std::make_shared<ProcessMonitor>();
+        std::atomic<bool> guardianStop{false};
+        std::thread guardian;
+
         // 运行环境缺失只提示一次，避免每行异常都弹窗
         bool envMissingReported = false;
+        // 元空间接近上限只提醒一次，避免每 5 秒刷屏
+        bool metaspaceWarned = false;
+        // 多加载器共存时加载器会强制开启深度预转换，只提示一次
+        bool forcePretransformReported = false;
 
         ProcessResult result = ProcessLauncher::launchLoader(
             newfogLoaderJava.exePath, newfogLoaderJar, instanceName,
@@ -700,18 +1251,91 @@ namespace NewFogL {
                     }
                 }
 
+                // 多加载器共存：加载器会强制开启深度预转换与 SRG 基座。
+                // 用玩家能看懂的话说明，技术细节留在日志文件
+                if (!forcePretransformReported
+                        && line.find("[NEWFOG_FORCE_PRETRANSFORM]") == 0) {
+                    forcePretransformReported = true;
+                    report("[提示] 检测到多个加载器的模组，已自动开启深度预转换模式。"
+                           "首次启动会比平时慢一些，之后会复用缓存。");
+                    return;
+                }
+
+                // 6.0.2 元空间采样：游戏进程每 5 秒上报一次，
+                // 采样行只进日志文件，接近上限时给玩家一次明确提醒
+                if (line.rfind("[NEWFOG_METASPACE]", 0) == 0) {
+                    Logger::instance().debug(kLogModule, line);
+                    const size_t pctPos = line.find("pct=");
+                    const int pct = pctPos == std::string::npos
+                            ? -1
+                            : std::atoi(line.c_str() + pctPos + 4);
+                    if (!metaspaceWarned && pct >= 90) {
+                        metaspaceWarned = true;
+                        report("[警告] 游戏类空间（Metaspace）已使用 "
+                               + std::to_string(pct)
+                               + "%，接近上限；继续增长会导致游戏直接退出。"
+                               "建议减少模组数量或调高实例内存。");
+                    }
+                    return;
+                }
+
                 // 6.1 解析 [STATE] 行
                 // 文档依据：04 号文档 10.2 节
                 std::string param;
                 LoaderState state = StateParser::parseState(line, param);
                 if (state != LoaderState::UNKNOWN) {
+                    // 进度与预估只给玩家翻译后的文案，原始行留日志
+                    if (state == LoaderState::PROGRESS) {
+                        Logger::instance().info(kLogModule, "[STATE] PROGRESS " + param);
+                        const std::string text = playerProgressText(param);
+                        if (!text.empty() && onOutput) {
+                            onOutput("[Launcher] " + text);
+                        }
+                        // 进度条按阶段区间推进，避免一直停在不确定状态
+                        if (onProgress) {
+                            const ProgressCounter progress =
+                                    parseProgressCounter(param);
+                            ProgressRange range{};
+                            if (progressRange(progress.stage, range)) {
+                                onProgress(percentInRange(
+                                        progress.current, progress.total,
+                                        range.startPct, range.endPct),
+                                        range.text);
+                            }
+                        }
+                        return;
+                    }
+                    if (state == LoaderState::ESTIMATE) {
+                        Logger::instance().info(kLogModule, "[STATE] ESTIMATE " + param);
+                        const std::string text =
+                                formatEstimate(parseSeconds(param));
+                        if (onOutput) onOutput("[Launcher] " + text);
+                        if (onProgress) onProgress(-1, text);
+                        return;
+                    }
+
                     std::string stateMsg = "[STATE] " + StateParser::toString(state);
                     if (!param.empty()) stateMsg += " -> " + param;
                     if (onOutput) onOutput(stateMsg);
 
+                    // 阶段文字与百分比同步给 UI
+                    const int statePct = statePercent(state);
+                    const std::string stageText =
+                            stateStageText(state, param);
+                    if (onProgress && (statePct >= 0 || !stageText.empty())) {
+                        onProgress(statePct, stageText);
+                    }
+                    if (state == LoaderState::CACHE_MATCH) {
+                        report("已确认缓存命中，正在极速拉起游戏...");
+                    } else if (state == LoaderState::CACHE_MISS) {
+                        report("缓存已失效，本次需要重新准备（之后启动会更快）...");
+                    }
+
                     // 6.2 遇到 PLAN_READY 时，读取 rules
                     // 文档依据：02 号接口文档 5.1 ~ 5.4 节
                     if (state == LoaderState::PLAN_READY) {
+                        // 准备工作到此结束，后续是游戏自身加载，不再套启动超时
+                        prepFinished.store(true);
                         std::string rulesPath = cacheDir + "\\newfog-rules.json";
                         LoadRules rules;
                         if (RulesParser::load(rulesPath, rules)) {
@@ -724,7 +1348,134 @@ namespace NewFogL {
                 }
             },
             playerName, playerUuid, accessToken, userType, true /* 禁用多人游戏 */,
-            allocMB, jvmArgs, gameArgs, gameJava.exePath);
+            allocMB, jvmArgs, gameArgs, gameJava.exePath,
+            [&](unsigned long pid) {
+                // 句柄由 ProcessMonitor 持有：存活判断与终止都走同一个对象，
+                // 不按映像名重新扫描，绝不误伤用户其它 java 进程
+                monitor->start(pid);
+                Logger::instance().debug(kLogModule,
+                        "加载器进程已登记: PID " + std::to_string(pid));
+
+                guardian = std::thread([&, pid, stopFile]() {
+                    constexpr int kSliceMs = 200;
+                    constexpr int kCheckSlices = 25;           // 5 秒巡检一次
+                    constexpr int kGraceSlices = 75;           // 15 秒宽限期
+                    constexpr long long kMinSystemFreeMB = 400;
+                    // 进程工作集只用于"偏高"提醒，不单独触发停机：
+                    // WorkingSet 受 GC、元空间、本地库影响，用它做硬判据
+                    // 会让同一实例有时能进、有时被误杀，违反确定性
+                    const long long processLimitMB =
+                            static_cast<long long>(allocMB) + 2048;
+                    bool warnedProcessHigh = false;
+
+                    while (!guardianStop.load()) {
+                        // 分片睡眠：主流程结束时最多 200ms 就能退出
+                        for (int i = 0; i < kCheckSlices; ++i) {
+                            if (guardianStop.load()) return;
+                            std::this_thread::sleep_for(
+                                    std::chrono::milliseconds(kSliceMs));
+                        }
+                        if (!monitor->isRunning()) return;
+
+                        // 玩家在超时弹窗里选择"强制关闭"：先杀进程树再收尾
+                        if (abortRequest && abortRequest->load()) {
+                            report("[警告] 已按您的选择强制关闭游戏。");
+                            Logger::instance().warn(kLogModule,
+                                    "玩家选择强制关闭，按精确 PID 终止: "
+                                    + std::to_string(pid));
+                            if (!ProcessKiller::killProcessTree(pid)) {
+                                monitor->terminate(1);
+                            }
+                            return;
+                        }
+
+                        // 超时兜底：超过预估 2 倍或绝对 10 分钟就明确告警，
+                        // 并交给 UI 弹窗让玩家决定继续等待还是强制关闭
+                        const long long elapsed =
+                                std::chrono::duration_cast<std::chrono::seconds>(
+                                        std::chrono::steady_clock::now() - launchStart)
+                                        .count();
+                        if (!prepFinished.load() && !timeoutWarned
+                                && elapsed > std::min<long long>(
+                                    static_cast<long long>(estimate.seconds) * 2,
+                                    600)) {
+                            timeoutWarned = true;
+                            report("[警告] 当前启动时间异常过长，可能发生死锁，"
+                                   "建议您强制关闭并检查日志。");
+                            if (onTimeout) onTimeout();
+                        }
+
+                        MemoryStatus memory;
+                        const bool systemLow = queryMemoryStatus(memory)
+                                && memory.freeMB < kMinSystemFreeMB;
+                        const long long treeMB = processTreeWorkingSetMB(pid);
+                        const bool processOver = treeMB > processLimitMB;
+
+                        // 进程占用偏高只提醒一次，不触发停机
+                        if (processOver && !warnedProcessHigh
+                                && allocMB > 0 && monitor->isRunning()) {
+                            warnedProcessHigh = true;
+                            Logger::instance().warn(kLogModule,
+                                    "进程树工作集 " + std::to_string(treeMB)
+                                    + " MB，超过提醒阈值 "
+                                    + std::to_string(processLimitMB) + " MB");
+                            report("[提示] 游戏内存占用偏高（约 "
+                                   + std::to_string(treeMB)
+                                   + " MB）。如果出现卡顿，建议关闭其他程序，"
+                                   + "或在实例设置里调低内存分配。");
+                        }
+
+                        // 只有系统可用内存跌破 400 MB 才进入停机流程：
+                        // 此时继续运行会拖垮整个系统，属于确定的危险状态
+                        if (!systemLow) continue;
+
+                        Logger::instance().warn(kLogModule,
+                                "系统可用内存仅 " + std::to_string(memory.freeMB)
+                                + " MB，进入安全停机流程");
+                        report("[警告] 电脑可用内存不足（剩余 "
+                               + std::to_string(memory.freeMB)
+                               + " MB），游戏将先尝试自动保存并退出。"
+                               + "建议关闭其他程序，或在实例设置里调低内存分配。");
+
+                        if (!writeStopFile(stopFile)) {
+                            report("[警告] 无法通知游戏自动退出，"
+                                   "将在 15 秒后关闭游戏。");
+                        }
+
+                        // 宽限期：先让游戏存档、释放资源
+                        bool exited = false;
+                        for (int i = 0; i < kGraceSlices; ++i) {
+                            if (!monitor->isRunning()) {
+                                exited = true;
+                                break;
+                            }
+                            std::this_thread::sleep_for(
+                                    std::chrono::milliseconds(kSliceMs));
+                        }
+                        if (exited) {
+                            report("游戏已安全退出。");
+                            return;
+                        }
+
+                        report("[警告] 游戏在 15 秒内没有响应退出请求，已强制关闭。");
+                        Logger::instance().warn(kLogModule,
+                                "宽限期结束，按精确 PID 终止: "
+                                + std::to_string(pid));
+                        // 先按进程树终止（加载器下面还有游戏 JVM）；
+                        // taskkill /T /PID 只作用于该 PID 及其子进程
+                        if (!ProcessKiller::killProcessTree(pid)) {
+                            monitor->terminate(1);
+                        }
+                        return;
+                    }
+                });
+            });
+
+        // 加载器已退出，通知守护线程收尾
+        guardianStop.store(true);
+        if (guardian.joinable()) {
+            guardian.join();
+        }
 
         // 流式回调可能因管道分块漏掉半行，进程结束后按整段输出再扫一次
         if (!multiVersionReported) {

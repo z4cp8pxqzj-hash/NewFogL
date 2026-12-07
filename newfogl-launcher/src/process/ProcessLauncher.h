@@ -59,6 +59,7 @@ namespace NewFogL {
          * @param cmdLine    完整命令行（含引号转义）
          * @param workingDir 工作目录；空字符串表示继承当前目录
          * @param onOutput   每读到一行时回调，可为空
+         * @param onStarted  进程创建成功后回调，参数是 PID；可为空
          * @return 进程执行结果
          *
          * 注意事项：
@@ -66,11 +67,13 @@ namespace NewFogL {
          *   · 子进程 stdout 与 stderr 合并到同一条管道
          *   · 子进程不显示控制台窗口（CREATE_NO_WINDOW）
          *   · 回调在子线程中执行，不要在里面做耗时操作
+         *   · onStarted 在调用线程中立即执行，用于把 PID 交给守护模块
          */
         static ProcessResult executeAndWait(
             const std::string& cmdLine,
             const std::string& workingDir,
-            std::function<void(const std::string&)> onOutput);
+            std::function<void(const std::string&)> onOutput,
+            std::function<void(unsigned long pid)> onStarted = nullptr);
 
         /**
          * 拉起 New Fog 加载器
@@ -96,6 +99,7 @@ namespace NewFogL {
          * @param jvmArgs            额外的 JVM 参数，位于 -jar 之前
          * @param gameArgs           额外的游戏参数，追加在命令行末尾
          * @param gameJavaPath       游戏本体所用 java.exe；为空则不追加 --game-java
+         * @param onStarted          进程创建成功后回调 PID；可为空
          * @return 执行结果
          *
          * 注意事项：
@@ -121,7 +125,8 @@ namespace NewFogL {
             int allocMB = 0,
             const std::string& jvmArgs = "",
             const std::string& gameArgs = "",
-            const std::string& gameJavaPath = "");
+            const std::string& gameJavaPath = "",
+            std::function<void(unsigned long pid)> onStarted = nullptr);
     };
 
 }
