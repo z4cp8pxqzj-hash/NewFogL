@@ -1,12 +1,12 @@
 @echo off
 chcp 936 >nul
-title NewFogL 代码签名
+title NewFogL ????????
 setlocal
 
 set "SCRIPT=%~dp0tools\sign.ps1"
 
 if not exist "%SCRIPT%" (
-    echo [错误] 找不到 %SCRIPT%
+    echo [????] ?????? %SCRIPT%
     if not defined NEWFOGL_SIGN_NOPAUSE pause
     exit /b 1
 )
@@ -27,7 +27,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT%" -Mode cert
 :check
 if errorlevel 1 (
     echo.
-    echo [失败] 签名流程未通过
+    echo [????] ??????????????
     if not defined NEWFOGL_SIGN_NOPAUSE pause
     exit /b 1
 )
