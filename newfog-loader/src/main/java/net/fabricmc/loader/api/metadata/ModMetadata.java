@@ -46,4 +46,19 @@ public interface ModMetadata {
      * @return 描述文本，可能为空串
      */
     String getDescription();
+
+    /**
+     * 是否声明了某个自定义字段
+     *
+     * 文档依据：fabric-loader ModMetadata 契约
+     *
+     * 说明：沙盒模式不解析自定义字段，固定返回 false；
+     * 这是明确的"没有"，不是假装有数据
+     *
+     * @param key 字段名
+     * @return 固定 false
+     */
+    default boolean containsCustomValue(String key) {
+        return false;
+    }
 }

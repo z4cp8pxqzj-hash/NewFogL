@@ -4,19 +4,18 @@ import net.fabricmc.api.EnvType;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.List;
 import java.util.Optional;
 
 /**
- * FabricLoader - 加载器实例
+ * FabricLoader - 加载器实例接口
  *
  * 文档依据：03 号文档（mod加载器开发文档）11.2 节
  *
  * 职责：
- *   · 与 fabric-loader 的 net.fabricmc.loader.api.FabricLoader 同名同入口
+ *   · 与 fabric-loader 的 net.fabricmc.loader.api.FabricLoader 同名同签名
  *   · 提供模组最常用的一组只读查询：游戏目录、配置目录、已加载模组
  *   · 由 GameBootstrap 在发现阶段注入真实数据
  *
@@ -24,34 +23,28 @@ import java.util.Optional;
  *   · 模组发现与实例化（由 ModDiscovery 负责）
  *   · 模组解析、依赖树、Mixin 装载（沙盒模式不做）
  *
+ * 为什么必须是 interface：
+ *   · 官方 FabricLoader 是接口，模组字节码用 invokeinterface 调用
+ *   · 如果替身是 class，JVM 会抛 IncompatibleClassChangeError
+ *   · 房间类路径里可能带官方 fabric-loader，只有接口 + 父优先
+ *     才能保证模组拿到的是注入了容器的这一个实现
+ *
  * 说明：
  *   · 单例，getInstance 与官方行为一致
- *   · 只补齐常用方法，缺失的方法在模组调用时会抛 NoSuchMethodError，
- *     这类失败会被 ModDiscovery 捕获并写进日志，不会拖垮游戏进程
+ *   · newfoglRegister 是内部扩展，官方接口没有，模组不会调用
  *
  * @author NewFogL
  * @since 1.0.0
  */
-public final class FabricLoader {
-
-    private static final FabricLoader INSTANCE = new FabricLoader();
-
-    /** modId → 模组容器，注入后只读 */
-    private final Map<String, ModContainer> mods = new LinkedHashMap<>();
-
-    private Path gameDir = Path.of(".");
-    private EnvType envType = EnvType.CLIENT;
-
-    private FabricLoader() {
-    }
+public interface FabricLoader {
 
     /**
      * 取单例
      *
      * @return 唯一实例
      */
-    public static FabricLoader getInstance() {
-        return INSTANCE;
+    static FabricLoader getInstance() {
+        return NewFogFabricLoader.INSTANCE;
     }
 
     /**
@@ -59,45 +52,35 @@ public final class FabricLoader {
      *
      * @return 目录路径
      */
-    public Path getGameDir() {
-        return gameDir;
-    }
+    Path getGameDir();
 
     /**
      * 游戏根目录（旧版接口，老模组还在用）
      *
      * @return 目录
      */
-    public File getGameDirAsFile() {
-        return gameDir.toFile();
-    }
+    File getGameDirAsFile();
 
     /**
      * 配置目录
      *
      * @return {游戏根}/config
      */
-    public Path getConfigDir() {
-        return gameDir.resolve("config");
-    }
+    Path getConfigDir();
 
     /**
      * 运行环境类型
      *
      * @return 客户端固定返回 CLIENT
      */
-    public EnvType getEnvironmentType() {
-        return envType;
-    }
+    EnvType getEnvironmentType();
 
     /**
      * 是否开发环境
      *
      * @return 沙盒模式下恒为 false
      */
-    public boolean isDevelopmentEnvironment() {
-        return false;
-    }
+    boolean isDevelopmentEnvironment();
 
     /**
      * 模组是否已加载
@@ -105,9 +88,7 @@ public final class FabricLoader {
      * @param id 模组 id
      * @return 已加载返回 true
      */
-    public boolean isModLoaded(String id) {
-        return id != null && mods.containsKey(id);
-    }
+    boolean isModLoaded(String id);
 
     /**
      * 取模组容器
@@ -115,21 +96,80 @@ public final class FabricLoader {
      * @param id 模组 id
      * @return 存在时返回 Optional 包装的容器
      */
-    public Optional<ModContainer> getModContainer(String id) {
-        if (id == null) {
-            return Optional.empty();
-        }
-        return Optional.ofNullable(mods.get(id));
-    }
+    Optional<ModContainer> getModContainer(String id);
 
     /**
      * 取全部已加载模组
      *
      * @return 只读集合
      */
-    public Collection<ModContainer> getAllMods() {
-        return Collections.unmodifiableCollection(mods.values());
+    Collection<ModContainer> getAllMods();
+
+    /**
+     * 取全部模组容器（列表形态）
+     *
+     * @return 容器列表副本
+     */
+    default List<ModContainer> getModContainers() {
+        return new ArrayList<>(getAllMods());
     }
+
+    /**
+     * 取游戏实例
+     *
+     * @return 已创建的 Minecraft 实例；游戏尚未构造时返回 null
+     *
+     * 说明：
+     *   · 官方接口允许在游戏初始化前返回 null
+     *   · 这里通过反射查找客户端单例，拿到后缓存，不伪造对象
+     */
+    Object getGameInstance();
+
+    /**
+     * 取入口点容器
+     *
+     * @param key             入口键，例如 main / client
+     * @param entrypointClass 入口接口
+     * @param <T>             入口类型
+     * @return 入口容器列表
+     */
+    <T> List<EntrypointContainer<T>> getEntrypointContainers(
+            String key, Class<T> entrypointClass);
+
+    /**
+     * 取入口实例
+     *
+     * @param key             入口键，例如 main / client
+     * @param entrypointClass 入口接口
+     * @param <T>             入口类型
+     * @return 入口实例列表
+     */
+    <T> List<T> getEntrypoints(String key, Class<T> entrypointClass);
+
+    /**
+     * 登记一条入口点
+     *
+     * 由 GameBootstrap 在模组初始化前调用；入口实例由 ModDiscovery 创建后
+     * 通过 {@link #newfoglRegisterEntrypointInstance} 回填，保证模组通过
+     * getEntrypoints 拿到的是同一个已初始化对象
+     *
+     * @param key       入口键
+     * @param className 入口类名
+     * @param loader    入口所属沙盒的类加载器
+     * @param provider  提供入口的模组容器
+     */
+    void newfoglRegisterEntrypoint(String key, String className,
+                                   ClassLoader loader, ModContainer provider);
+
+    /**
+     * 回填已创建的入口实例
+     *
+     * @param key       入口键
+     * @param className 入口类名
+     * @param instance  已初始化实例；null 时不记录
+     */
+    void newfoglRegisterEntrypointInstance(String key, String className,
+                                           Object instance);
 
     /**
      * 发现阶段结束后注入真实数据
@@ -140,18 +180,5 @@ public final class FabricLoader {
      * @param gameDir    游戏根目录
      * @param containers 已发现的模组容器
      */
-    public synchronized void newfoglRegister(Path gameDir, Collection<ModContainer> containers) {
-        if (gameDir != null) {
-            this.gameDir = gameDir;
-        }
-        if (containers == null) {
-            return;
-        }
-        for (ModContainer container : containers) {
-            String id = container.getMetadata().getId();
-            if (id != null && !id.isEmpty()) {
-                mods.put(id, container);
-            }
-        }
-    }
+    void newfoglRegister(Path gameDir, Collection<ModContainer> containers);
 }
