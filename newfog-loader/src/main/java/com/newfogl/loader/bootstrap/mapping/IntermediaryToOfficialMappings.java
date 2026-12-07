@@ -58,6 +58,37 @@ public final class IntermediaryToOfficialMappings implements NameMapper {
     }
 
     /**
+     * 用已载入的两张表建转换链
+     *
+     * @param intermediary intermediary 映射
+     * @param srg          官方名 + SRG 映射
+     * @return 转换链
+     */
+    public static IntermediaryToOfficialMappings of(IntermediaryMappings intermediary,
+                                                    MojangSrgMappings srg) {
+        return new IntermediaryToOfficialMappings(intermediary, srg);
+    }
+
+    /**
+     * 官方方法名 → SRG 方法名
+     *
+     * 只用于运行期需要按官方名反射调用原版方法的少数场景（例如
+     * Bootstrap.bootStrap）。先沿 tiny 的 official → intermediary
+     * 反查成员名，再走 intermediary → SRG 的现有链。
+     *
+     * @param officialOwner 官方内部类名
+     * @param officialName  官方方法名
+     * @param officialDesc  官方描述符
+     * @return SRG 方法名；无映射返回 null
+     */
+    public String srgMethodOfOfficial(String officialOwner, String officialName,
+                                      String officialDesc) {
+        // tiny 的第一命名空间是混淆名，从官方名反查不到 intermediary；
+        // 正向表由 MojangSrgMappings 在拼接成员时直接建立
+        return srg.srgMethodOfOfficial(officialOwner, officialName, officialDesc);
+    }
+
+    /**
      * 载入转换链
      *
      * @param intermediaryJar Fabric 的 intermediary jar

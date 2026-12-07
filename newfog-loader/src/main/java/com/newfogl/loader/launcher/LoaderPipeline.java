@@ -62,6 +62,7 @@ public final class LoaderPipeline {
             StateReporter.state("SCAN_START", "");
             List<ModDescriptor> mods = ScanStage.scan(context);
             StateReporter.state("SCAN_DONE", String.valueOf(mods.size()));
+            StateReporter.progress("SCAN", mods.size(), mods.size());
 
             // ---------- 阶段 3：静态预检 ----------
             StateReporter.state("PREFLIGHT_START", "");

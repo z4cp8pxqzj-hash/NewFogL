@@ -4,9 +4,11 @@ import com.newfogl.loader.approval.ApprovalPlan;
 import com.newfogl.loader.approval.ApprovalPlanReader;
 import com.newfogl.loader.approval.TransformScanner;
 import com.newfogl.loader.bootstrap.mapping.IntermediaryMappings;
+import com.newfogl.loader.bootstrap.mapping.IntermediaryToOfficialMappings;
 import com.newfogl.loader.bootstrap.mapping.MojangSrgMappings;
 import com.newfogl.loader.bootstrap.mapping.NameMapper;
 import com.newfogl.loader.mixin.MixinEngine;
+import com.newfogl.loader.mixin.NewFogMixinService;
 import com.newfogl.loader.sandbox.NewFogEnvironmentClassLoader;
 import com.newfogl.loader.sandbox.NewFogSharedClassLoader;
 import com.newfogl.loader.sandbox.RuntimeApprovalGate;
@@ -16,6 +18,7 @@ import net.fabricmc.loader.api.ModContainer;
 
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -101,6 +104,9 @@ public final class GameBootstrap {
     /** 原版主类，必须由系统类加载器解析，避免被沙盒遮蔽 */
     private static final String MAIN_CLASS = "net.minecraft.client.main.Main";
 
+    /** 启动器写下的停止哨兵路径，由 GameProcessLauncher 通过系统属性传入 */
+    private static final String STOP_FILE_PROPERTY = "newfogl.stopFile";
+
     private GameBootstrap() {
     }
 
@@ -121,6 +127,9 @@ public final class GameBootstrap {
                 gameArgs.add(arg);
             }
         }
+
+        // 元空间采样：超过上限时 JVM 会直接退出，先把趋势暴露给启动器
+        MetaspaceWatcher.start();
 
         try {
             launchGame(modsDir, planFile, gameArgs);
@@ -263,9 +272,23 @@ public final class GameBootstrap {
             // 在任何一个入口被实例化之前，模组清单必须已经注入
             List<List<ModDiscovery.DiscoveredMod>> discovered = new ArrayList<>();
             List<ModContainer> containers = new ArrayList<>();
+            Map<String, ModContainer> containersById = new LinkedHashMap<>();
 
             // 动态分析：记录真实初始化顺序、耗时与结果
             LoadOrderRecorder recorder = new LoadOrderRecorder();
+
+            // 加载器与游戏自身的合成容器：模组常用
+            // getModContainer("fabricloader").getMetadata().getVersion() 做版本门槛判断
+            addSyntheticContainer(containers, containersById,
+                    ShimMods.container("fabricloader", "0.20.1",
+                            "Fabric Loader", null));
+            addSyntheticContainer(containers, containersById,
+                    ShimMods.container("minecraft", "1.20.1",
+                            "Minecraft", null));
+            addSyntheticContainer(containers, containersById,
+                    ShimMods.container("java",
+                            System.getProperty("java.version", "17"),
+                            "Java", null));
 
             for (Room room : plan.rooms) {
                 List<ModDiscovery.DiscoveredMod> mods =
@@ -273,9 +296,20 @@ public final class GameBootstrap {
                 discovered.add(mods);
 
                 for (ModDiscovery.DiscoveredMod mod : mods) {
-                    if (mod.modId != null && !mod.modId.isEmpty()) {
-                        containers.add(ShimMods.container(mod.modId, mod.version, null));
+                    if (mod.modId == null || mod.modId.isEmpty()) {
+                        continue;
                     }
+                    // 容器必须带真实 jar 路径：模组会用 getRootPaths()/findPath()
+                    // 找自己的资源，缺失时会在 Path 上空指针
+                    Path root = findModRoot(room.mods, mod.jarName);
+                    if (root == null) {
+                        System.out.println(PREFIX + "警告: 找不到 " + mod.modId
+                                + " 在沙盒中的 jar（" + mod.jarName + "），容器根路径为空");
+                    }
+                    ModContainer container = ShimMods.container(
+                            mod.modId, mod.version, null, root);
+                    containers.add(container);
+                    containersById.put(mod.modId, container);
                 }
             }
 
@@ -295,23 +329,53 @@ public final class GameBootstrap {
                     + " 个，共享层 jar " + plan.sharedLibs.size() + " 个");
             reportApprovalOnExit(shared);
 
-            for (int i = 0; i < plan.rooms.size(); i++) {
-                Room room = plan.rooms.get(i);
+            // 模组的 main 入口会直接访问注册表（例如 fabric-registry-sync），
+            // 官方 Fabric 也是在原版 Bootstrap 之后才调用 main 入口。
+            // 必须先完成原版引导，再实例化模组；Main.main 里的 bootstrap 是幂等的
+            if (!plan.sharedLibs.isEmpty()) {
+                bootstrapVanilla(shared);
+            }
 
+            List<NewFogEnvironmentClassLoader> environments = new ArrayList<>();
+            for (Room room : plan.rooms) {
                 // 每家一个环境，parent 都是共享父，彼此不可见；
-                // 名字空间各用各的：Fabric 房间走 intermediary → 混淆名，
+                // 名字空间各用各的：Fabric 房间走 pretransform 后的 SRG，
                 // Forge / NeoForge 的 Mojang + SRG 映射在 B5 阶段接
                 NewFogEnvironmentClassLoader environment =
                         new NewFogEnvironmentClassLoader(
                                 room.name, toUrls(room.classpath()), shared,
                                 mapperFor(room.remap));
+                environments.add(environment);
 
                 System.out.println(PREFIX + "沙盒 " + room.name
                         + " 装载 " + room.mods.size() + " 个模组、"
                         + room.libs.size() + " 个加载器库");
+            }
 
-                // Mixin 必须在模组初始化前接好：模组类一被加载就会走到注入
-                prepareMixin(room, approval, environment);
+            // 入口点登记：容器与房间类加载器都就绪后、任何入口实例化之前完成。
+            // 模组或 Fabric API 调 getEntrypointContainers 时返回的就是这一批
+            for (int i = 0; i < plan.rooms.size(); i++) {
+                NewFogEnvironmentClassLoader environment = environments.get(i);
+                for (ModDiscovery.DiscoveredMod mod : discovered.get(i)) {
+                    ModContainer provider = containersById.get(mod.modId);
+                    if (provider == null) {
+                        continue;
+                    }
+                    for (ModDiscovery.Entrypoint entrypoint : mod.entrypoints) {
+                        FabricLoader.getInstance().newfoglRegisterEntrypoint(
+                                entrypoint.type, entrypoint.className,
+                                environment, provider);
+                    }
+                }
+            }
+
+            // 所有房间的配置一次性登记到同一个引擎，再开始初始化模组；
+            // 原版类只由共享父定义，织入点也在共享父
+            prepareMixins(plan, approval, shared, environments);
+
+            for (int i = 0; i < plan.rooms.size(); i++) {
+                Room room = plan.rooms.get(i);
+                NewFogEnvironmentClassLoader environment = environments.get(i);
 
                 // 模组静态代码可能用上下文类加载器找资源，初始化前切到本环境
                 ClassLoader previous = environment.applyContextClassLoader();
@@ -338,10 +402,166 @@ public final class GameBootstrap {
             Thread.currentThread().setContextClassLoader(shared);
         }
 
+        // 安全停机守护：启动器写哨兵文件后，在游戏主线程调用 Minecraft.stop()，
+        // 让存档与资源正常收尾；原版客户端不读 stdin / 管道，只能走文件哨兵
+        startStopWatcher(gameLoader);
+
         // 通过共享父解析原版主类；无模组时仍是系统类加载器
         Class<?> mainClass = Class.forName(MAIN_CLASS, true, gameLoader);
         mainClass.getMethod("main", String[].class)
                 .invoke(null, (Object) gameArgs.toArray(new String[0]));
+    }
+
+    /**
+     * 启动安全停机守护线程
+     *
+     * 文档依据：04 号文档 7.3 节（禁止无差别击杀）、07 号文档 4.3 节（原子操作）
+     *
+     * 职责：
+     *   · 轮询启动器写下的停止哨兵文件
+     *   · 命中后在游戏主线程调用 Minecraft.stop()，让存档与资源正常收尾
+     *
+     * 不负责：
+     *   · 强制结束进程（由启动器宽限期后按精确 PID 执行）
+     *   · 在非官方类名链路里猜类名：找不到就记录原因，交给启动器兜底
+     *
+     * 说明：
+     *   · 原版客户端不读 stdin / 管道，文件哨兵是唯一不侵入游戏的通道
+     *   · 守护线程是 daemon，不会阻止游戏正常退出
+     *
+     * @param loader 共享父，用来解析原版类
+     */
+    private static void startStopWatcher(ClassLoader loader) {
+        final String configured = System.getProperty(STOP_FILE_PROPERTY, "");
+        if (configured.isEmpty()) {
+            return;
+        }
+        final Path stopFile;
+        try {
+            stopFile = Path.of(configured);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("停止哨兵路径非法: " + configured, e);
+        }
+
+        Thread watcher = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(2000L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                if (!Files.exists(stopFile)) {
+                    continue;
+                }
+                System.out.println(PREFIX + "收到停止哨兵，尝试安全停机: " + stopFile);
+                try {
+                    Files.deleteIfExists(stopFile);
+                } catch (IOException e) {
+                    System.out.println(PREFIX + "停止哨兵删除失败（不阻断停机）: " + e);
+                }
+                // 收到哨兵时游戏可能还在启动，实例尚未建立；
+                // 在启动器宽限期内重试，避免"有时优雅退出、有时被强杀"
+                for (int i = 0; i < 8; i++) {
+                    if (requestMinecraftStop(loader)) {
+                        return;
+                    }
+                    try {
+                        Thread.sleep(1000L);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                System.out.println(PREFIX + "8 秒内未能请求安全停机，等待启动器强制关闭");
+                return;
+            }
+        }, "NewFogStopWatcher");
+        watcher.setDaemon(true);
+        watcher.start();
+        System.out.println(PREFIX + "安全停机守护已启动，哨兵: " + stopFile);
+    }
+
+    /**
+     * 在游戏主线程请求安全停机
+     *
+     * @param loader 共享父
+     * @return 已发出请求或已确定无法请求返回 true；实例尚未建立返回 false
+     */
+    private static boolean requestMinecraftStop(ClassLoader loader) {
+        final String owner = "net/minecraft/client/Minecraft";
+        try {
+            Class<?> minecraft = Class.forName("net.minecraft.client.Minecraft", false, loader);
+
+            Method getInstance = findMethod(minecraft, owner, "getInstance",
+                    "()Lnet/minecraft/client/Minecraft;");
+            if (getInstance == null) {
+                System.out.println(PREFIX + "找不到 Minecraft.getInstance，交给启动器超时强杀");
+                return true;
+            }
+            Object instance = getInstance.invoke(null);
+            if (instance == null) {
+                // 实例还没建立：交给外层在宽限期内重试
+                return false;
+            }
+
+            Method stop = findMethod(minecraft, owner, "stop", "()V");
+            if (stop == null) {
+                System.out.println(PREFIX + "找不到 Minecraft.stop，交给启动器超时强杀");
+                return true;
+            }
+
+            // stop() 只把 running 置为 false，由主循环退出后走正常 shutdown；
+            // 不依赖 execute() 投递：它声明在父类 BlockableEventLoop 上，
+            // 按 owner 精确查表查不到，猜父类会让行为变得不确定
+            stop.invoke(instance);
+            System.out.println(PREFIX + "已请求 Minecraft.stop()，"
+                    + "游戏会在主循环下一次检查时保存并退出");
+            return true;
+        } catch (ClassNotFoundException e) {
+            System.out.println(PREFIX + "当前链路没有官方类名 Minecraft，跳过安全停机");
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            System.out.println(PREFIX + "安全停机失败，交给启动器超时强杀: " + e);
+            return true;
+        }
+    }
+
+    /**
+     * 按官方名查 SRG 方法，查不到再退回官方名
+     *
+     * @param owner          官方所属类
+     * @param officialOwner  内部名形式的官方所属类
+     * @param officialName   官方方法名
+     * @param officialDesc   官方描述符
+     * @param parameterTypes 参数类型
+     * @return 可访问的方法；找不到返回 null
+     */
+    private static Method findMethod(Class<?> owner,
+                                     String officialOwner,
+                                     String officialName,
+                                     String officialDesc,
+                                     Class<?>... parameterTypes) {
+        if (srgMappings != null) {
+            String srg = srgMappings.srgMethodOfOfficial(
+                    officialOwner, officialName, officialDesc);
+            if (srg != null) {
+                try {
+                    Method method = owner.getDeclaredMethod(srg, parameterTypes);
+                    method.setAccessible(true);
+                    return method;
+                } catch (NoSuchMethodException ignored) {
+                    // 映射命中但类里没有，继续试官方名
+                }
+            }
+        }
+        try {
+            Method method = owner.getDeclaredMethod(officialName, parameterTypes);
+            method.setAccessible(true);
+            return method;
+        } catch (NoSuchMethodException e) {
+            return null;
+        }
     }
 
     /**
@@ -489,58 +709,155 @@ public final class GameBootstrap {
     private static String mixinRoom;
 
     /**
-     * 给一个房间接上 Mixin 引擎
+     * 把所有房间的 Mixin 配置一次性登记到同一个引擎
      *
-     * 文档依据：11 号文档 3.3 节（修改原版类必须经 NewFog）、
-     *           3.6 节（定义前按审批单执行）、5.1 节交付 6
+     * 文档依据：11 号文档 3.3 节（修改原版类必须经 NewFog）、3.6 节（定义前审批）、
+     *           3.8 节（一条运行链只允许一个命名空间）
      *
      * 说明：
-     *   · 只处理审批单里 kind=MIXIN 且裁决为通过的步骤，目标按 loader 归到房间
-     *   · 没有目标或没有配置时什么都不做，类加载路径完全不变（默认不改现有行为）
-     *   · Mixin 的配置与混入类通过环境加载器查资源，内嵌 jar 里的也能读到
-     *   · 引擎只能绑一个类加载器，第二个房间有目标时明确跳过并打日志
+     *   · 原版类只由共享父定义，织入点也在共享父；引擎绑定共享父
+     *   · 混入类字节由共享父 + 各房间环境聚合提供，内嵌 jar 也能读到
+     *   · 目标取所有房间的并集；配置去重后一次登记
+     *   · 任何目标与命名空间不一致都属于接线错误（L4），不降级
      *
-     * @param room        房间
-     * @param approval    审批单，可为空
-     * @param environment 本房间环境加载器
+     * @param plan         沙盒计划
+     * @param approval     审批单，可为空
+     * @param shared       共享父
+     * @param environments 房间环境，按 plan.rooms 顺序
      */
-    private static void prepareMixin(Room room, ApprovalPlan approval,
-                                     NewFogEnvironmentClassLoader environment) {
-        Set<String> targets = approval == null
-                ? Set.of() : approval.collectMixinTargets(room.key);
-        if (targets.isEmpty()) {
+    private static void prepareMixins(Plan plan, ApprovalPlan approval,
+                                      NewFogSharedClassLoader shared,
+                                      List<NewFogEnvironmentClassLoader> environments) {
+        Set<String> allTargets = new HashSet<>();
+        List<String> allConfigs = new ArrayList<>();
+        StringBuilder detail = new StringBuilder();
+
+        for (int i = 0; i < plan.rooms.size(); i++) {
+            Room room = plan.rooms.get(i);
+            Set<String> targets = approval == null
+                    ? Set.of() : approval.collectMixinTargets(room.key);
+            if (targets.isEmpty()) {
+                continue;
+            }
+            if (!"none".equalsIgnoreCase(room.remap)) {
+                // 审批单里的目标是 SRG 名，房间却还要转成别的命名空间，
+                // 运行期 shouldTransform 永远不会命中，属于假生效
+                throw new IllegalStateException(room.name + " 的 Mixin 目标是 SRG 名，但房间仍要求 "
+                        + room.remap + " 映射；需要同时开启预转换与 SRG 基座");
+            }
+
+            List<String> configs = TransformScanner.collectConfigNames(room.mods);
+            if (configs.isEmpty()) {
+                throw new IllegalStateException(
+                        room.name + " 有 " + targets.size() + " 个 Mixin 目标却没有配置");
+            }
+
+            allTargets.addAll(targets);
+            for (String config : configs) {
+                if (!allConfigs.contains(config)) {
+                    allConfigs.add(config);
+                }
+            }
+            detail.append(room.name).append("：目标 ").append(targets.size())
+                    .append("，配置 ").append(configs.size()).append("；");
+        }
+
+        if (allTargets.isEmpty()) {
             return;
         }
-        if (mixinReady) {
-            // 进程级 Mixin 引擎无法同时服务两个类加载器；跳过会让第二个房间
-            // 的注入静默失效，按我们的错误口径必须直接失败
-            throw new IllegalStateException("Mixin 引擎已绑定 " + mixinRoom
-                    + "，不能再接 " + room.name + " 的 " + targets.size() + " 个目标");
-        }
-        if (!"none".equalsIgnoreCase(room.remap)) {
-            // 审批单里的目标是 SRG 名，房间却还要转成别的命名空间，
-            // 运行期 shouldTransform 永远不会命中，属于假生效
-            throw new IllegalStateException(room.name + " 的 Mixin 目标是 SRG 名，但房间仍要求 "
-                    + room.remap + " 映射；需要同时开启预转换与 SRG 基座");
-        }
 
-        List<String> configs = TransformScanner.collectConfigNames(room.mods);
-        if (configs.isEmpty()) {
-            // 目标来自配置扫描，目标非空而配置为空，说明扫描与计划不一致（L4）
-            throw new IllegalStateException(
-                    room.name + " 有 " + targets.size() + " 个 Mixin 目标却没有配置");
-        }
+        MixinClassLoader mixinLoader = new MixinClassLoader(
+                shared, new ArrayList<>(environments));
+        NewFogMixinService.ByteSource source = name -> {
+            byte[] bytes = shared.bytesOf(name);
+            if (bytes != null) {
+                return bytes;
+            }
+            for (ClassLoader environment : environments) {
+                byte[] candidate = readRoomClassBytes(environment, name);
+                if (candidate != null) {
+                    return candidate;
+                }
+            }
+            return null;
+        };
 
-        // 依赖缺失、引擎初始化失败、配置登记失败都是我们自己的问题（L4）：
-        // 不降级为"跳过注入"，直接抛到顶层让进程失败
-        MixinEngine.initialize(environment, null, targets);
-        for (String config : configs) {
+        // 引擎只初始化一次，绑定共享父；所有房间的配置在模组初始化前登记完
+        MixinEngine.initialize(mixinLoader, source, allTargets);
+        for (String config : allConfigs) {
             MixinEngine.addConfiguration(config);
         }
+
         mixinReady = true;
-        mixinRoom = room.name;
-        System.out.println(PREFIX + "Mixin 已接入 " + room.name
-                + "：目标 " + targets.size() + " 个，配置 " + configs.size() + " 份");
+        mixinRoom = "all";
+        System.out.println(PREFIX + "[Weave] " + detail);
+        System.out.println(PREFIX + "[Weave] 合计目标 " + allTargets.size()
+                + " 个，配置 " + allConfigs.size() + " 份");
+    }
+
+    /**
+     * 从房间环境读一个类的原始字节
+     *
+     * @param environment  房间环境
+     * @param internalName 类内部名
+     * @return 字节；没有返回 null
+     */
+    private static byte[] readRoomClassBytes(ClassLoader environment, String internalName) {
+        if (environment == null || internalName == null || internalName.isEmpty()) {
+            return null;
+        }
+        try (java.io.InputStream in = environment.getResourceAsStream(
+                internalName + ".class")) {
+            return in == null ? null : in.readAllBytes();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Mixin 专用的聚合类加载器
+     *
+     * 父是共享父（原版类），自己从各房间读混入类字节并定义。
+     * 这样 Mixin 用 loadClass 找混入类时也能成功，不依赖房间上下文。
+     */
+    private static final class MixinClassLoader extends ClassLoader {
+
+        private final List<ClassLoader> sources;
+
+        MixinClassLoader(ClassLoader parent, List<ClassLoader> sources) {
+            super(parent);
+            this.sources = new ArrayList<>(sources);
+        }
+
+        @Override
+        protected Class<?> findClass(String name) throws ClassNotFoundException {
+            String path = name.replace('.', '/') + ".class";
+            for (ClassLoader source : sources) {
+                try (java.io.InputStream in = source.getResourceAsStream(path)) {
+                    if (in == null) {
+                        continue;
+                    }
+                    byte[] bytes = in.readAllBytes();
+                    return defineClass(name, bytes, 0, bytes.length);
+                } catch (IOException ignored) {
+                    // 换下一个来源
+                }
+            }
+            throw new ClassNotFoundException(name);
+        }
+
+        @Override
+        protected URL findResource(String name) {
+            // Mixin 读 *.mixins.json 走的就是这里；不委托给房间，
+            // 配置会被判为 invalid or could not be read
+            for (ClassLoader source : sources) {
+                URL candidate = source.getResource(name);
+                if (candidate != null) {
+                    return candidate;
+                }
+            }
+            return null;
+        }
     }
 
     /**
@@ -548,6 +865,69 @@ public final class GameBootstrap {
      *
      * B2/B3 阶段的环境类加载器会用它做重映射；为空表示当前环境没有映射数据
      */
+    /**
+     * 在模组入口前完成原版 Bootstrap
+     *
+     * 官方 Fabric 的 KnotClient 也是先 Bootstrap.bootStrap() 再调用 main 入口。
+     * 不先做这一步，fabric-registry-sync 这类入口会碰 BuiltInRegistries 并抛
+     * "Not bootstrapped"。Main.main 内部再次调用 bootstrap 是幂等的。
+     *
+     * @param loader 共享父，原版类由它定义
+     */
+    private static void bootstrapVanilla(ClassLoader loader) {
+        try {
+            // 官方 Main.main 的顺序是"先确定版本，再 Bootstrap"。
+            // 少了 tryDetectVersion，DataFixers 初始化会抛 "Game version not set"，
+            // 所有注册表类都会连带初始化失败
+            Class<?> sharedConstants = Class.forName(
+                    "net.minecraft.SharedConstants", true, loader);
+            Method tryDetectVersion = findMethod(sharedConstants,
+                    "net/minecraft/SharedConstants", "tryDetectVersion", "()V");
+            if (tryDetectVersion == null) {
+                throw new IllegalStateException(
+                        "找不到 SharedConstants.tryDetectVersion，无法在模组入口前完成原版引导");
+            }
+            tryDetectVersion.invoke(null);
+            System.out.println(PREFIX + "原版版本信息已确定（"
+                    + sharedConstants.getName() + "）");
+
+            Class<?> bootstrap = Class.forName(
+                    "net.minecraft.server.Bootstrap", true, loader);
+
+            String srgName = null;
+            if (mappings != null && srgMappings != null) {
+                srgName = IntermediaryToOfficialMappings.of(mappings, srgMappings)
+                        .srgMethodOfOfficial("net/minecraft/server/Bootstrap",
+                                "bootStrap", "()V");
+            }
+
+            Method method = null;
+            if (srgName != null) {
+                try {
+                    method = bootstrap.getDeclaredMethod(srgName);
+                } catch (NoSuchMethodException ignored) {
+                    // 映射可用但名字对不上，继续尝试官方名
+                }
+            }
+            if (method == null) {
+                try {
+                    method = bootstrap.getDeclaredMethod("bootStrap");
+                } catch (NoSuchMethodException e) {
+                    throw new IllegalStateException(
+                            "找不到原版 Bootstrap.bootStrap 方法，无法在模组入口前完成原版引导");
+                }
+            }
+
+            method.setAccessible(true);
+            method.invoke(null);
+            System.out.println(PREFIX + "原版 Bootstrap 已完成（"
+                    + (srgName == null ? "bootStrap" : srgName)
+                    + "），模组入口可访问注册表");
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("原版 Bootstrap 引导失败", e);
+        }
+    }
+
     private static IntermediaryMappings mappings;
 
     /**
@@ -807,10 +1187,59 @@ public final class GameBootstrap {
     private static Path gameDirOf(List<String> gameArgs) {
         for (int i = 0; i + 1 < gameArgs.size(); i++) {
             if ("--gameDir".equals(gameArgs.get(i))) {
-                return Path.of(gameArgs.get(i + 1));
+                return Path.of(gameArgs.get(i + 1)).toAbsolutePath().normalize();
             }
         }
-        return Path.of(".");
+        // 缺省也不能是相对路径：模组会把 config 拼在它下面
+        return Path.of(".").toAbsolutePath().normalize();
+    }
+
+    /**
+     * 在房间 jar 列表里找模组对应的根文件
+     *
+     * @param jars    房间 jar
+     * @param jarName 发现结果里的 jar 名；内嵌模组形如 外层.jar!/META-INF/jars/x.jar
+     * @return 顶层 jar 的绝对路径；找不到返回 null
+     */
+    private static Path findModRoot(List<Path> jars, String jarName) {
+        if (jarName == null || jarName.isEmpty() || jars == null) {
+            return null;
+        }
+        // 内嵌模组的根路径取外层 jar：内嵌条目没有独立文件
+        int separator = jarName.indexOf("!/");
+        String outer = separator < 0 ? jarName : jarName.substring(0, separator);
+        for (Path jar : jars) {
+            Path fileName = jar.getFileName();
+            if (fileName != null && fileName.toString().equals(outer)) {
+                return jar.toAbsolutePath().normalize();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 登记合成容器（fabricloader / minecraft / java）
+     *
+     * 说明：
+     *   · 这些不是真实 mod jar，根路径为空，但版本号对模组兼容判断很重要
+     *   · 已存在同 id 时跳过，避免覆盖真实模组
+     *
+     * @param containers 容器列表
+     * @param byId       id → 容器
+     * @param container  待登记容器，可为 null
+     */
+    private static void addSyntheticContainer(List<ModContainer> containers,
+                                              Map<String, ModContainer> byId,
+                                              ModContainer container) {
+        if (container == null) {
+            return;
+        }
+        String id = container.getMetadata().getId();
+        if (id == null || id.isEmpty() || byId.containsKey(id)) {
+            return;
+        }
+        containers.add(container);
+        byId.put(id, container);
     }
 
     /**

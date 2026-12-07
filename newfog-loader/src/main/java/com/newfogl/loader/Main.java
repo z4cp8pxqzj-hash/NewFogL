@@ -6,6 +6,7 @@ import com.newfogl.loader.launcher.LoaderPaths;
 import com.newfogl.loader.launcher.LoaderPipeline;
 import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.log.NewFogLogger;
+import com.newfogl.loader.util.ProxyBootstrap;
 import com.newfogl.loader.version.LoaderVersion;
 
 import java.io.FileDescriptor;
@@ -48,6 +49,9 @@ public final class Main {
         System.setErr(new PrintStream(
                 new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8));
 
+        // 启动器已经把系统代理读成 host:port，这里统一应用到加载器的 HTTP 栈
+        ProxyBootstrap.apply();
+
         LaunchArguments arguments;
         try {
             arguments = LaunchArguments.parse(args);
@@ -73,12 +77,19 @@ public final class Main {
             exitCode = LoaderPipeline.run(context);
 
             logger.info(LogModule.Launcher, "加载器结束，退出码: " + exitCode);
-        } catch (Exception e) {
+        } catch (Throwable t) {
+            // 内部错误（L4）不降级：Error 也必须落到退出码 5。
+            // 只 catch Exception 会让 OOM / NoClassDefFoundError 以 JVM 默认的
+            // 退出码 1 冒出去，外层会把内部崩溃误判成普通失败
+            String message = describe(t);
             if (logger != null) {
-                logger.error(LogModule.Launcher, "加载器异常: " + e.getMessage());
-            } else {
-                System.err.println("[ERROR] [Launcher] " + e.getMessage());
+                try {
+                    logger.error(LogModule.Launcher, "加载器异常: " + message);
+                } catch (Throwable ignored) {
+                    // OOM 时连日志缓冲都可能分配失败，stderr 随后兜底
+                }
             }
+            System.err.println("[ERROR] [Launcher] " + message);
             exitCode = EXIT_INTERNAL_ERROR;
         } finally {
             if (logger != null) {
@@ -87,5 +98,20 @@ public final class Main {
         }
 
         System.exit(exitCode);
+    }
+
+    /**
+     * 生成异常描述
+     *
+     * 说明：不依赖 getMessage() 非空，也不调用可能再次分配的格式化 API。
+     *
+     * @param t 异常或错误
+     * @return 类型名加消息
+     */
+    private static String describe(Throwable t) {
+        String message = t.getMessage();
+        return message == null || message.isEmpty()
+                ? t.getClass().getName()
+                : t.getClass().getName() + ": " + message;
     }
 }
