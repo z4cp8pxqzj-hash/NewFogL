@@ -2,6 +2,8 @@
 
 #include <string>
 #include <functional>
+#include <atomic>
+#include <memory>
 
 #include "ipc/MultiVersionReport.h"
 
@@ -35,6 +37,21 @@ namespace NewFogL {
     class LaunchFlow {
     public:
         /**
+         * 启动进度回调
+         *
+         * @param percent 0~100；小于 0 表示只刷新阶段文字，不改动进度条
+         * @param stage   玩家可见的阶段文字
+         */
+        using ProgressCallback = std::function<void(int percent, const std::string& stage)>;
+
+        /**
+         * 启动超时回调
+         *
+         * 说明：在守护线程中触发一次，UI 应切回主线程弹窗
+         */
+        using TimeoutCallback = std::function<void()>;
+
+        /**
          * 执行一次完整的启动流程
          *
          * 文档依据：04 号文档 13 节
@@ -45,6 +62,9 @@ namespace NewFogL {
          *                     可为空
          * @param onMultiVersionReport 多版本冲突报告回调，触发一次；
          *                             参数为报告文件绝对路径，可为空
+         * @param onProgress   启动进度回调，可为空；UI 用它驱动进度条
+         * @param onTimeout    启动超时回调，可为空；触发后由玩家决定继续等待或强制关闭
+         * @param abortRequest 玩家选择强制关闭时置 true；守护线程发现后终止进程树
          *
          * 触发条件只有两种：
          *   · 启动前 JavaModules 体检没有找到模块完整的 Java
@@ -59,14 +79,17 @@ namespace NewFogL {
          *
          * 注意事项：
          *   · 当前没有 UI 时，回调为空，内部会直接丢掉状态信息
-         *   · onEnvMissing / onMultiVersionReport 在读取加载器输出的子线程中
-         *     执行，UI 层需自行切回主线程
+         *   · onEnvMissing / onMultiVersionReport / onProgress / onTimeout
+         *     均在读取加载器输出或守护线程中执行，UI 层需自行切回主线程
          *   · 此函数是阻塞的，UI 层调用时必须在子线程中执行
          */
         static int run(const std::string& instanceName,
                        std::function<void(const std::string&)> onOutput = nullptr,
                        std::function<void(const std::string&)> onEnvMissing = nullptr,
-                       std::function<void(const std::string&)> onMultiVersionReport = nullptr);
+                       std::function<void(const std::string&)> onMultiVersionReport = nullptr,
+                       ProgressCallback onProgress = nullptr,
+                       TimeoutCallback onTimeout = nullptr,
+                       std::shared_ptr<std::atomic<bool>> abortRequest = nullptr);
 
         /**
          * 读取多版本冲突报告

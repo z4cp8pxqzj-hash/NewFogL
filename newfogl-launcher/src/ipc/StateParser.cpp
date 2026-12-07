@@ -96,8 +96,16 @@ namespace NewFogL {
         if (stage == "DEPLOY_DONE")     return LoaderState::DEPLOY_DONE;
         if (stage == "SANDBOX_START")   return LoaderState::SANDBOX_START;
         if (stage == "SANDBOX_DONE")    return LoaderState::SANDBOX_DONE;
+        if (stage == "PRETRANSFORM_START") return LoaderState::PRETRANSFORM_START;
+        if (stage == "PRETRANSFORM_DONE")  return LoaderState::PRETRANSFORM_DONE;
+        if (stage == "INSTALL_START")   return LoaderState::INSTALL_START;
+        if (stage == "INSTALL_DONE")    return LoaderState::INSTALL_DONE;
+        if (stage == "CACHE_MATCH")     return LoaderState::CACHE_MATCH;
+        if (stage == "CACHE_MISS")      return LoaderState::CACHE_MISS;
         if (stage == "PLAN_READY")      return LoaderState::PLAN_READY;
         if (stage == "ABORT")           return LoaderState::ABORT;
+        if (stage == "PROGRESS")        return LoaderState::PROGRESS;
+        if (stage == "ESTIMATE")        return LoaderState::ESTIMATE;
 
         // 阶段名不识别：不算错误，仅返回 UNKNOWN
         param.clear();
@@ -116,8 +124,16 @@ namespace NewFogL {
             case LoaderState::DEPLOY_DONE:     return "部署完成";
             case LoaderState::SANDBOX_START:   return "开始沙盒规划";
             case LoaderState::SANDBOX_DONE:    return "沙盒规划完成";
+            case LoaderState::PRETRANSFORM_START: return "开始预转换";
+            case LoaderState::PRETRANSFORM_DONE:  return "预转换完成";
+            case LoaderState::INSTALL_START:   return "开始安装加载器";
+            case LoaderState::INSTALL_DONE:    return "加载器安装完成";
+            case LoaderState::CACHE_MATCH:     return "缓存命中";
+            case LoaderState::CACHE_MISS:      return "缓存失效";
             case LoaderState::PLAN_READY:      return "启动计划已就绪";
             case LoaderState::ABORT:           return "中止";
+            case LoaderState::PROGRESS:        return "进度";
+            case LoaderState::ESTIMATE:        return "预计时间";
             case LoaderState::UNKNOWN:         return "未知状态";
             default:                           return "未知状态";
         }

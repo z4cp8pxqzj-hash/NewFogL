@@ -50,6 +50,12 @@ namespace NewFogL {
      *   · DEPLOY_DONE     - 部署完成，参数为文件数
      *   · SANDBOX_START   - 开始沙盒规划
      *   · SANDBOX_DONE    - 沙盒完成，参数为 PASS / FAIL
+     *   · PRETRANSFORM_START - 开始预转换
+     *   · PRETRANSFORM_DONE  - 预转换完成
+     *   · INSTALL_START   - 开始静默安装加载器
+     *   · INSTALL_DONE    - 安装完成，参数为摘要
+     *   · CACHE_MATCH     - 指纹缓存命中，可跳过部署
+     *   · CACHE_MISS      - 指纹不一致或无缓存，需要重新部署
      *   · PLAN_READY      - 启动计划已生成，参数为脚本路径
      *   · ABORT           - 中止，参数为原因
      *   · UNKNOWN         - 非 [STATE] 行，或阶段名无法识别
@@ -65,8 +71,16 @@ namespace NewFogL {
         DEPLOY_DONE,
         SANDBOX_START,
         SANDBOX_DONE,
+        PRETRANSFORM_START,
+        PRETRANSFORM_DONE,
+        INSTALL_START,
+        INSTALL_DONE,
+        CACHE_MATCH,
+        CACHE_MISS,
         PLAN_READY,
         ABORT,
+        PROGRESS,
+        ESTIMATE,
         UNKNOWN
     };
 
