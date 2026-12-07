@@ -1,5 +1,7 @@
 package com.newfogl.loader.sandbox;
 
+import com.newfogl.loader.mixin.MixinEngine;
+
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -63,8 +65,11 @@ public class NewFogSharedClassLoader extends ClassLoader {
             "net.fabricmc.fabric.api.item.v1.",
             "net.fabricmc.fabric.api.lookup.v1.",
             // 兼容层补充：FabricLoader 替身引用 EnvType 与入口接口，
-            // 这些类型必须全局唯一，不能让环境从模组 jar 里再定义一份
-            "net.fabricmc.api."
+            // 这些类型必须全局唯一，不能让环境从模组 jar 里再定义一份。
+            // loader.api 必须一起父优先：房间类路径里的官方 fabric-loader
+            // 会提供同名接口，子优先会让模组绑定到未注册容器的官方实现
+            "net.fabricmc.api.",
+            "net.fabricmc.loader.api."
     };
 
     /** JDK 前缀：一律交给平台/父加载器，任何一方都不能自己定义 */
@@ -293,9 +298,38 @@ public class NewFogSharedClassLoader extends ClassLoader {
         }
 
         definePackageIfNeeded(name);
+
+        // 审批通过后再织入：审批校验的是基线字节，Mixin 不能先于审批。
+        // 原版类只在共享父定义一次，这里是"一针一线"真正落点
+        String internalName = name.replace('.', '/');
+        if (MixinEngine.shouldTransform(internalName)) {
+            try {
+                data = MixinEngine.transform(internalName, data);
+            } catch (Throwable t) {
+                // 已通过审批的目标在运行期织入失败，属于我们的接线问题（L4）
+                throw new IllegalStateException("共享父 Mixin 失败: " + name, t);
+            }
+        }
+
         Class<?> defined = defineClass(name, data, 0, data.length);
         definedClasses.add(name);
         return defined;
+    }
+
+    /**
+     * 读取共享层里某个类的字节
+     *
+     * 供 Mixin 的字节来源聚合使用：原版类由共享父提供，
+     * 混入类由各房间的环境加载器提供。
+     *
+     * @param internalName 类内部名
+     * @return 字节；没有返回 null
+     */
+    public byte[] bytesOf(String internalName) {
+        if (internalName == null || internalName.isEmpty()) {
+            return null;
+        }
+        return readClassBytes(internalName + ".class");
     }
 
     /**

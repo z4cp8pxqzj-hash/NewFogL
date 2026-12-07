@@ -3,6 +3,7 @@ package com.newfogl.loader.launcher;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * JvmArgsBuilder - JVM 参数组装器
@@ -14,12 +15,16 @@ import java.util.List;
  *   · 内存 / GC / 编码 / 配置重定向 / 用户自定义
  *
  * 组装顺序：
- *   1. 内存：-Xmx、-Xms
+ *   1. 内存：-Xmx、-Xms、-XX:MaxMetaspaceSize
  *   2. GC：-XX:+UseG1GC
  *   3. 编码：-Dfile.encoding=UTF-8
  *   4. 配置重定向：-Dfabric.config.dir 等
  *   5. 系统代理：-Djava.net.useSystemProxies=true
  *   6. 用户自定义：jvmArgs
+ *
+ * 元空间上限：
+ *   · 多房间共享类与大量代理类会把 Metaspace 撑大，且 OOM 时 JVM 可能直接秒退
+ *   · 这里按堆内存的 1/4 设上限（最低 1G），用户显式写过则不覆盖
  *
  * 被依赖：
  *   · ScriptGenerator - 生成脚本时写入
@@ -48,6 +53,13 @@ public class JvmArgsBuilder {
         }
         if (minMemory != null && !minMemory.isEmpty()) {
             args.add("-Xms" + minMemory);
+        }
+
+        // 1.1 元空间硬上限：防止代理类/共享类无限增长后整个 JVM 被拖死
+        if (!hasMetaspaceLimit(userArgs)) {
+            final long heapMB = parseMemoryMB(maxMemory);
+            final long capMB = Math.max(1024L, heapMB / 4);
+            args.add("-XX:MaxMetaspaceSize=" + capMB + "m");
         }
 
         // 2. GC
@@ -89,5 +101,43 @@ public class JvmArgsBuilder {
         }
 
         return args;
+    }
+
+    /**
+     * 用户是否已经显式指定元空间上限
+     *
+     * @param userArgs 用户参数，可为 null
+     * @return 出现过 -XX:MaxMetaspaceSize 返回 true
+     */
+    private static boolean hasMetaspaceLimit(List<String> userArgs) {
+        if (userArgs == null) return false;
+        for (String arg : userArgs) {
+            if (arg != null && arg.startsWith("-XX:MaxMetaspaceSize")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 把 "4G" / "4096M" 解析为 MB
+     *
+     * @param memory 内存字符串，可为 null
+     * @return MB；无法解析时返回 0
+     */
+    private static long parseMemoryMB(String memory) {
+        if (memory == null || memory.isEmpty()) return 0;
+        String text = memory.trim().toUpperCase(Locale.ROOT);
+        try {
+            if (text.endsWith("G")) {
+                return Long.parseLong(text.substring(0, text.length() - 1)) * 1024L;
+            }
+            if (text.endsWith("M")) {
+                return Long.parseLong(text.substring(0, text.length() - 1));
+            }
+            return Long.parseLong(text);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 }
