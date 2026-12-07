@@ -103,7 +103,10 @@ public final class DeployStage {
 
             if (verdict == CacheValidator.Verdict.MATCH) {
                 context.logger.info(LogModule.Deploy, "指纹一致，跳过部署");
+                // 让启动器确认这是内容级哈希比对的结果，而不是文件存在判定
+                StateReporter.state("CACHE_MATCH", "");
             } else {
+                StateReporter.state("CACHE_MISS", "");
                 ModDeployer deployer = new ModDeployer(context.logger);
                 ModDeployer.Result result = deployer.deploy(mods, cacheDir);
                 DeployManifestWriter.write(cacheDir, result.getMappings(), context.logger);

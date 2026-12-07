@@ -129,6 +129,9 @@ public class ModDeployer {
         int hardLinks = 0;
         int copied = 0;
         int failed = 0;
+        int crossStore = 0;
+        boolean crossWarned = false;
+        List<String> copiedSamples = new ArrayList<>();
 
         for (ModDescriptor mod : sorted) {
             if (mod.getShortId() == null || mod.getJarPath() == null) {
@@ -159,6 +162,20 @@ public class ModDeployer {
                     break;
                 case COPIED:
                     copied++;
+                    // 跨卷是玩家最容易感知的性能问题：报出来，不静默降级
+                    if (!FileLinker.isSameStore(mod.getJarPath(), targetDir)) {
+                        crossStore++;
+                        if (!crossWarned) {
+                            crossWarned = true;
+                            logger.warn(LogModule.Deploy,
+                                    "检测到模组源目录与实例目录不在同一磁盘，"
+                                    + "自动改用复制；本次启动可能比平时慢");
+                        }
+                    }
+                    if (copiedSamples.size() < 5) {
+                        copiedSamples.add(mod.getJarFileName() + " → "
+                                + loaderDir + "/" + newFileName);
+                    }
                     logger.debug(LogModule.Deploy,
                             "复制: " + mod.getJarFileName() + " → " + loaderDir + "/" + newFileName);
                     break;
@@ -180,7 +197,15 @@ public class ModDeployer {
         }
 
         logger.info(LogModule.Deploy,
-                "部署完成: 硬链接=" + hardLinks + ", 复制=" + copied + ", 失败=" + failed);
+                "部署完成: 硬链接=" + hardLinks + ", 复制=" + copied
+                        + "（跨卷=" + crossStore + "）, 失败=" + failed);
+        if (copied > 0) {
+            logger.warn(LogModule.Deploy,
+                    "本次有 " + copied + " 个模组需要复制到实例目录（跨磁盘 "
+                    + crossStore + " 个），启动会比平时慢一些");
+            logger.debug(LogModule.Deploy,
+                    "复制部署样例: " + String.join("；", copiedSamples));
+        }
 
         return new Result(mappings, hardLinks, copied, failed);
     }
