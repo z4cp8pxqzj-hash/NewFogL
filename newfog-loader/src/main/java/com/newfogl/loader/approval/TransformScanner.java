@@ -171,11 +171,15 @@ public final class TransformScanner {
         public final Stats stats;
         /** 有配置的模组 id → jar，供审批单计算 jarHash */
         public final Map<String, Path> modJars;
+        /** 方法级修改点，供 ConflictDetector 裁决 */
+        public final List<MixinInjection> injections;
 
-        Result(List<TransformRequest> requests, Stats stats, Map<String, Path> modJars) {
+        Result(List<TransformRequest> requests, Stats stats, Map<String, Path> modJars,
+               List<MixinInjection> injections) {
             this.requests = List.copyOf(requests);
             this.stats = stats;
             this.modJars = Map.copyOf(modJars);
+            this.injections = List.copyOf(injections);
         }
     }
 
@@ -194,6 +198,7 @@ public final class TransformScanner {
                               Map<String, ClassHierarchy.Node> base) {
         Stats stats = new Stats();
         List<TransformRequest> requests = new ArrayList<>();
+        List<MixinInjection> injections = new ArrayList<>();
         Map<String, Path> modJars = new LinkedHashMap<>();
 
         Set<String> modClasses = collectModClasses(jars, stats);
@@ -211,7 +216,7 @@ public final class TransformScanner {
                 int before = requests.size();
                 for (String configEntry : configs) {
                     scanConfig(zip, jar, modId, loader, configEntry, mapper, base,
-                            modClasses, requests, stats);
+                            modClasses, requests, injections, stats);
                 }
                 if (requests.size() == before) {
                     // 有清单但没有任何请求：要么只声明了服务端混入，要么配置里没有目标
@@ -222,7 +227,7 @@ public final class TransformScanner {
                 stats.sample("读取失败: " + jar.getFileName() + "，" + e.getMessage());
             }
         }
-        return new Result(requests, stats, modJars);
+        return new Result(requests, stats, modJars, injections);
     }
 
     /**
@@ -275,13 +280,14 @@ public final class TransformScanner {
      * @param base        基线层级
      * @param modClasses  模组集合提供的类名
      * @param requests    输出：请求
+     * @param injections  输出：方法级修改点
      * @param stats       统计
      */
     private static void scanConfig(ZipFile zip, Path jar, String modId, String loader,
                                    String configEntry, NameMapper mapper,
                                    Map<String, ClassHierarchy.Node> base,
                                    Set<String> modClasses, List<TransformRequest> requests,
-                                   Stats stats) {
+                                   List<MixinInjection> injections, Stats stats) {
         String json = readText(zip, configEntry);
         if (json == null) {
             stats.configsUnparsed++;
@@ -327,6 +333,9 @@ public final class TransformScanner {
                 Resolution resolution = resolve(target, mapper, base, modClasses);
                 if (resolution.verdict == TransformVerdict.APPROVED) {
                     stats.approved++;
+                    // 只收集能落到基线的修改点，避免把无效目标带进冲突裁决
+                    injections.addAll(MixinInjectionReader.read(bytes, modId, loader,
+                            className.replace('.', '/'), resolution.targetClass));
                 } else if (resolution.verdict == TransformVerdict.UNVERIFIED) {
                     stats.unverified++;
                     stats.sample("无法验证: " + modId + " " + className + " → " + target);
