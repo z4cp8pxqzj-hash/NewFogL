@@ -2,6 +2,8 @@
 
 #include <string>
 
+#include "core/RuntimeCatalog.h"
+
 /**
  * InstallerFetcher.h - 三大加载器安装器的本地就位
  *
@@ -29,9 +31,9 @@
  *   · app/LaunchFlow - 拉起加载器前确保三家安装器就位
  *
  * 说明：
- *   · 这里的文件名、版本、SHA-1 必须与加载器侧的
- *     com.newfogl.loader.installer.InstallerCatalog 保持一致；
- *     任何一边升级版本，另一边必须同步改，否则两边会互相判为损坏
+ *   · 版本字段统一来自 RuntimeCatalog（newfogl-runtime.json），
+ *     与加载器侧的 com.newfogl.loader.installer.InstallerCatalog 同源
+ *   · SHA-1 只对内置默认版本有效；自定义版本的校验值留空表示跳过校验
  *   · 镜像只作为官方源失败后的重试，不改变官方源的优先级
  *
  * @author NewFogL
@@ -56,6 +58,7 @@ namespace NewFogL {
          *
          * @param loader       加载器名：forge / neoforge / fabric
          * @param installerDir 安装器目录（installerDir 的结果）
+         * @param catalog      运行时版本清单，决定安装器版本与文件名
          * @param error        失败原因（输出），成功时不改
          * @return 文件已就位且校验通过返回 true；
          *         不需要安装器（newfog 等）也返回 true
@@ -63,9 +66,11 @@ namespace NewFogL {
          * 注意事项：
          *   · 目录不存在会自动创建
          *   · 本地文件 SHA-1 不符时先删除再下载，避免半损坏文件被安装器复用
+         *   · 清单里 SHA-1 为空（自定义版本）时跳过校验
          */
         static bool ensure(const std::string& loader,
                            const std::string& installerDir,
+                           const RuntimeCatalog& catalog,
                            std::string& error);
     };
 

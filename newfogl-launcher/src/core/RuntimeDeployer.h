@@ -101,6 +101,20 @@ public:
     static bool ensureLoaderDeployed(std::string& error);
 
     /**
+     * 释放玩家可编辑的版本清单模板
+     *
+     * 说明：
+     *   · 只在 {mcDir}\NewFogL\newfogl-runtime.json 缺失时写入，
+     *     已存在的文件绝不覆盖，避免冲掉玩家改过的版本号
+     *   · 模板内容与 C++ / Java 两侧 RuntimeCatalog 的默认值一致
+     *   · 写失败不阻断启动，由调用方记录警告
+     *
+     * @param error 失败原因
+     * @return 文件已存在或写入成功返回 true
+     */
+    static bool ensureConfigDeployed(std::string& error);
+
+    /**
      * 把内嵌的依赖模组释放到实例 mods 目录
      *
      * @param loader  实例加载器，只有 fabric 需要内嵌依赖

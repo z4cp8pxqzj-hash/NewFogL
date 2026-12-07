@@ -5,7 +5,9 @@ import com.newfogl.loader.approval.ApprovalEngine;
 import com.newfogl.loader.approval.ApprovalPlan;
 import com.newfogl.loader.approval.ApprovalPlanWriter;
 import com.newfogl.loader.approval.ClassHierarchy;
+import com.newfogl.loader.approval.ConflictDetector;
 import com.newfogl.loader.approval.ModApproval;
+import com.newfogl.loader.approval.MixinInjection;
 import com.newfogl.loader.approval.NamespaceMapper;
 import com.newfogl.loader.approval.PreTransformer;
 import com.newfogl.loader.approval.TransformRequest;
@@ -14,6 +16,7 @@ import com.newfogl.loader.bootstrap.mapping.IntermediaryToOfficialMappings;
 import com.newfogl.loader.bootstrap.mapping.NewFogClassRemapper;
 import com.newfogl.loader.installer.LoaderKind;
 import com.newfogl.loader.log.LogModule;
+import com.newfogl.loader.version.RuntimeCatalog;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -79,9 +82,6 @@ public final class PreTransformStage {
             LoaderKind.FORGE.getKey(),
             LoaderKind.NEOFORGE.getKey()
     };
-
-    /** 项目只做 1.20.1（AGENTS 第二节），审批单里记版本用于防错配 */
-    private static final String GAME_VERSION = "1.20.1";
 
     private PreTransformStage() {
     }
@@ -153,6 +153,23 @@ public final class PreTransformStage {
      * @return 各房间的结果；未启用时返回空列表
      */
     public static List<RoomResult> run(LoaderContext context) {
+        // 多加载器共存必须先统一命名空间：两个以上房间有模组时，
+        // 单纯靠原生 Mixin 无法让两家共用同一份原版类，强制开启
+        // 预转换 + SRG 基座，并留下启动器可识别的标记行
+        int roomsWithMods = countRoomsWithMods(context);
+        if (roomsWithMods >= 2 && !Boolean.getBoolean(ENABLED_PROPERTY)) {
+            System.setProperty(ENABLED_PROPERTY, "true");
+            System.setProperty(SrgBase.ENABLED_PROPERTY, "true");
+            context.logger.warn(LogModule.Deploy,
+                    "[PreTransform] 检测到 " + roomsWithMods + " 个加载器房间都有模组，"
+                    + "已强制开启深度预转换与 SRG 基座（单进程共存前提）");
+            System.out.println("[NEWFOG_FORCE_PRETRANSFORM] rooms=" + roomsWithMods);
+            System.out.flush();
+        }
+
+        // 冲突检测与预转换彻底分离：只读扫描无条件运行，不受开关控制
+        checkConflicts(context);
+
         if (!Boolean.getBoolean(ENABLED_PROPERTY)) {
             context.logger.info(LogModule.Deploy,
                     "预转换未启用（-D" + ENABLED_PROPERTY + "=true 可打开），运行期仍按映射表转换");
@@ -185,18 +202,23 @@ public final class PreTransformStage {
                         "找不到 intermediary 映射表，无法预转换 Fabric 房间");
             }
 
+            long mappingStart = System.nanoTime();
             try {
                 chain = IntermediaryToOfficialMappings.load(
                         intermediaryJar, context.paths.librariesDir);
             } catch (IOException | RuntimeException e) {
                 throw new IllegalStateException("预转换映射链载入失败", e);
             }
+            context.logger.info(LogModule.Deploy,
+                    "[PreTransform] 统一映射完成，耗时 "
+                    + ((System.nanoTime() - mappingStart) / 1_000_000) + " ms");
 
             NamespaceMapper mapper = new NamespaceMapper(chain, hierarchy);
             NewFogClassRemapper remapper = new NewFogClassRemapper(chain);
 
             Path outDir = context.paths.cacheDir.resolve(OUTPUT_DIR).resolve(TRANSFORM_ROOM);
             List<Path> jars = listJars(roomDir);
+            int transformed = 0;
 
             try {
                 Files.createDirectories(outDir);
@@ -208,6 +230,9 @@ public final class PreTransformStage {
                     "预转换开始: " + jars.size() + " 个 jar → " + outDir);
 
             for (Path jar : jars) {
+                transformed++;
+                // 进度按 jar 计数，启动器据此换算玩家文案
+                StateReporter.progress("PRETRANSFORM", transformed, jars.size());
                 try {
                     PreTransformer.Stats one = PreTransformer.transformJar(
                             jar, outDir.resolve(jar.getFileName().toString()),
@@ -260,6 +285,91 @@ public final class PreTransformStage {
         writeReport(context, results);
 
         return results;
+    }
+
+    // ------------------------------------------------------------------
+    // 冲突检测（无条件）
+    // ------------------------------------------------------------------
+
+    /**
+     * 无条件执行 Mixin 冲突检测
+     *
+     * 文档依据：12 号文档安全线 B、11 号文档 3.4 节
+     *
+     * 只读扫描：不改字节码、不写产物。缺基线或映射表时记录原因并跳过，
+     * 不把"没能力检测"伪装成"检测通过"。
+     *
+     * @param context 加载器上下文
+     */
+    private static void checkConflicts(LoaderContext context) {
+        Map<String, ClassHierarchy.Node> hierarchy;
+        try {
+            hierarchy = loadHierarchy(context);
+        } catch (RuntimeException e) {
+            context.logger.warn(LogModule.Deploy,
+                    "冲突检测跳过：缺少基线类层级（" + e.getMessage() + "）");
+            return;
+        }
+
+        IntermediaryToOfficialMappings chain = null;
+        if (Files.isDirectory(context.paths.deployedModsDir.resolve(TRANSFORM_ROOM))) {
+            Path intermediaryJar = findIntermediaryJar(context.paths.librariesDir);
+            if (intermediaryJar == null) {
+                context.logger.warn(LogModule.Deploy,
+                        "冲突检测：找不到 intermediary 映射表，Fabric 目标按原样判定");
+            } else {
+                try {
+                    chain = IntermediaryToOfficialMappings.load(
+                            intermediaryJar, context.paths.librariesDir);
+                } catch (IOException | RuntimeException e) {
+                    throw new IllegalStateException("冲突检测映射链载入失败", e);
+                }
+            }
+        }
+
+        List<MixinInjection> injections = new ArrayList<>();
+        for (String room : APPROVAL_ROOMS) {
+            Path dir = context.paths.deployedModsDir.resolve(room);
+            if (!Files.isDirectory(dir)) {
+                continue;
+            }
+            List<Path> jars = listJars(dir);
+            if (jars.isEmpty()) {
+                continue;
+            }
+            TransformScanner.Result scan = TransformScanner.scan(
+                    jars, room, TRANSFORM_ROOM.equals(room) ? chain : null, hierarchy);
+            injections.addAll(scan.injections);
+        }
+
+        ConflictDetector.Result conflict = ConflictDetector.detect(injections);
+        ConflictDetector.enforce(conflict);
+        for (ConflictDetector.Conflict warning : conflict.warnings) {
+            context.logger.warn(LogModule.Deploy,
+                    "高危 Mixin 冲突: " + warning.describe());
+        }
+        context.logger.info(LogModule.Deploy,
+                "冲突检测完成: 修改点 " + injections.size()
+                        + "，致命 " + conflict.fatal.size()
+                        + "，高危 " + conflict.warnings.size()
+                        + "，安全组 " + conflict.safeGroups);
+    }
+
+    /**
+     * 统计有模组的加载器房间数
+     *
+     * @param context 加载器上下文
+     * @return 至少有一个 jar 的房间数
+     */
+    private static int countRoomsWithMods(LoaderContext context) {
+        int rooms = 0;
+        for (LoaderKind kind : LoaderKind.values()) {
+            Path dir = context.paths.deployedModsDir.resolve(kind.getKey());
+            if (Files.isDirectory(dir) && !listJars(dir).isEmpty()) {
+                rooms++;
+            }
+        }
+        return rooms;
     }
 
     // ------------------------------------------------------------------
@@ -414,6 +524,8 @@ public final class PreTransformStage {
                     roomJars, room,
                     TRANSFORM_ROOM.equals(room) ? chain : null, hierarchy);
 
+            // 冲突检测已在 run 开头的 checkConflicts 无条件完成，
+            // 这里只负责生成审批单，避免同一批模组被扫描两次
             requests.addAll(scan.requests);
             modJars.putAll(scan.modJars);
             scannedRooms++;
@@ -436,8 +548,11 @@ public final class PreTransformStage {
         }
 
         try {
+            // 版本号同样来自 newfogl-runtime.json，审批单里记实际版本用于防错配
+            final String gameVersion =
+                    RuntimeCatalog.load(context.paths.mcDir).gameVersion();
             ApprovalPlan plan = ApprovalEngine.build(
-                    baseJar, GAME_VERSION, requests, modJars);
+                    baseJar, gameVersion, requests, modJars);
             Path file = ApprovalPlanWriter.write(context.paths.cacheDir, plan);
 
             int approved = 0;

@@ -2,6 +2,8 @@ package com.newfogl.loader.installer;
 
 import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.log.NewFogLogger;
+import com.newfogl.loader.util.ProxyBootstrap;
+import com.newfogl.loader.version.RuntimeCatalog;
 
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
@@ -34,6 +36,8 @@ public final class InstallerCli {
         System.setErr(new PrintStream(
                 new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8));
 
+        ProxyBootstrap.apply();
+
         if (args.length < 3) {
             System.out.println("用法: InstallerCli <forge|neoforge|fabric> "
                     + "<java.exe> <mcDir> [installerDir]");
@@ -54,13 +58,21 @@ public final class InstallerCli {
                 ? Path.of(args[3]).toAbsolutePath()
                 : Path.of(InstallerCatalog.installerDirHint(mcDir.toString()));
 
+        InstallerCatalog.Spec spec =
+                InstallerCatalog.spec(kind, RuntimeCatalog.load(mcDir));
+        if (spec == null) {
+            System.out.println("[错误] 没有内置安装器清单: " + args[0]);
+            System.exit(1);
+            return;
+        }
+
         NewFogLogger logger = null;
         InstallResult result;
         try {
             logger = new NewFogLogger(
                     mcDir.resolve("NewFogL").resolve("logs").resolve("installer.log"));
             result = new SilentLoaderInstaller(logger)
-                    .install(kind, javaPath, mcDir, installerDir);
+                    .install(spec, javaPath, mcDir, installerDir);
         } catch (IOException e) {
             System.out.println("[失败] 日志初始化失败: " + e.getMessage());
             System.exit(2);
