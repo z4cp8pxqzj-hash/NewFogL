@@ -87,6 +87,10 @@ public final class MojangSrgMappings implements NameMapper {
     private final Map<String, String> fieldBySignature;
     /** (SRG 方法名, 官方描述符) → 混淆方法名，作用同上 */
     private final Map<String, String> methodBySignature;
+    /** (官方类, 官方方法名, 官方描述符) → SRG 方法名，运行期按官方名反射用 */
+    private final Map<String, String> officialMethodToSrg;
+    /** (官方方法名, 官方描述符) → SRG 方法名，owner 对不上时兜底 */
+    private final Map<String, String> officialMethodBySignature;
 
     /** tsrg 里解析出的字段条数，用于算覆盖率 */
     private final int tsrgFieldCount;
@@ -105,6 +109,8 @@ public final class MojangSrgMappings implements NameMapper {
                               Map<String, String> methodToObf,
                               Map<String, String> fieldBySignature,
                               Map<String, String> methodBySignature,
+                              Map<String, String> officialMethodToSrg,
+                              Map<String, String> officialMethodBySignature,
                               int tsrgFieldCount,
                               int tsrgMethodCount,
                               int joinAttempts,
@@ -117,6 +123,8 @@ public final class MojangSrgMappings implements NameMapper {
         this.methodToObf = methodToObf;
         this.fieldBySignature = fieldBySignature;
         this.methodBySignature = methodBySignature;
+        this.officialMethodToSrg = officialMethodToSrg;
+        this.officialMethodBySignature = officialMethodBySignature;
         this.tsrgFieldCount = tsrgFieldCount;
         this.tsrgMethodCount = tsrgMethodCount;
         this.joinAttempts = joinAttempts;
@@ -166,12 +174,16 @@ public final class MojangSrgMappings implements NameMapper {
         Map<String, String> methodToObf = new HashMap<>();
         Map<String, String> fieldBySignature = new HashMap<>();
         Map<String, String> methodBySignature = new HashMap<>();
+        Map<String, String> officialMethodToSrg = new HashMap<>();
+        Map<String, String> officialMethodBySignature = new HashMap<>();
         int[] joinStat = joinMembers(mappings, officialToObfClass, srgField, srgMethod,
-                fieldToObf, methodToObf, fieldBySignature, methodBySignature);
+                fieldToObf, methodToObf, fieldBySignature, methodBySignature,
+                officialMethodToSrg, officialMethodBySignature);
 
         return new MojangSrgMappings(officialToObfClass, obfToOfficialClass,
                 srgField, srgMethod,
                 fieldToObf, methodToObf, fieldBySignature, methodBySignature,
+                officialMethodToSrg, officialMethodBySignature,
                 srgField.size(), srgMethod.size(), joinStat[0], joinStat[1]);
     }
 
@@ -346,7 +358,9 @@ public final class MojangSrgMappings implements NameMapper {
                                     Map<String, String> fieldToObf,
                                     Map<String, String> methodToObf,
                                     Map<String, String> fieldBySignature,
-                                    Map<String, String> methodBySignature) throws IOException {
+                                    Map<String, String> methodBySignature,
+                                    Map<String, String> officialMethodToSrg,
+                                    Map<String, String> officialMethodBySignature) throws IOException {
         try (BufferedReader reader = open(mappings)) {
             String officialClass = null;
             String obfClass = null;
@@ -385,6 +399,11 @@ public final class MojangSrgMappings implements NameMapper {
                                 member.obfName);
                         putUnique(methodBySignature, srg + ':' + member.desc,
                                 member.obfName);
+                        // 运行期按官方名反射（例如 Bootstrap.bootStrap）需要正向表
+                        officialMethodToSrg.put(officialClass + '.' + member.officialName
+                                + ':' + member.desc, srg);
+                        putUnique(officialMethodBySignature,
+                                member.officialName + ':' + member.desc, srg);
                         matches++;
                     }
                 } else {
@@ -434,11 +453,13 @@ public final class MojangSrgMappings implements NameMapper {
      */
     private static final class Member {
         final String obfName;
+        final String officialName;
         final String desc;
         final boolean method;
 
-        Member(String obfName, String desc, boolean method) {
+        Member(String obfName, String officialName, String desc, boolean method) {
             this.obfName = obfName;
+            this.officialName = officialName;
             this.desc = desc;
             this.method = method;
         }
@@ -492,7 +513,7 @@ public final class MojangSrgMappings implements NameMapper {
             }
 
             String args = left.substring(paren + 1, left.lastIndexOf(')'));
-            return new Member(obfName,
+            return new Member(obfName, name,
                     "(" + argsToDesc(args) + ")" + typeToDesc(returnType), true);
         }
 
@@ -502,7 +523,8 @@ public final class MojangSrgMappings implements NameMapper {
             return null;
         }
         String type = left.substring(0, space).trim();
-        return new Member(obfName, typeToDesc(type), false);
+        String name = left.substring(space + 1).trim();
+        return new Member(obfName, name, typeToDesc(type), false);
     }
 
     /**
@@ -704,6 +726,30 @@ public final class MojangSrgMappings implements NameMapper {
      */
     public String srgMethodOfObf(String obfClass, String obfName, String obfDesc) {
         return tsrgMethodByObf.get(obfClass + ' ' + obfName + ':' + obfDesc);
+    }
+
+    /**
+     * 方法名：官方名 → SRG
+     *
+     * 文档依据：11 号文档 3.8 节（SRG 基座下的运行期反射）
+     *
+     * 用途：SRG 基座里原版类只有官方类名，成员名却是 SRG，
+     * 需要按官方名反射调用时（例如 Bootstrap.bootStrap、Minecraft.stop），
+     * 必须先换到 SRG 名才能 getDeclaredMethod。
+     *
+     * @param officialOwner 官方所属类（内部名）
+     * @param officialName  官方方法名
+     * @param officialDesc  官方描述符
+     * @return SRG 方法名；无映射返回 null
+     */
+    public String srgMethodOfOfficial(String officialOwner, String officialName,
+                                      String officialDesc) {
+        String mapped = officialMethodToSrg.get(
+                officialOwner + '.' + officialName + ':' + officialDesc);
+        if (mapped != null) {
+            return mapped;
+        }
+        return usable(officialMethodBySignature.get(officialName + ':' + officialDesc));
     }
 
     /**

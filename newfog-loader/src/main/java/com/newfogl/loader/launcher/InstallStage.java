@@ -6,6 +6,7 @@ import com.newfogl.loader.installer.LoaderKind;
 import com.newfogl.loader.installer.SilentLoaderInstaller;
 import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.util.Json;
+import com.newfogl.loader.version.RuntimeCatalog;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -157,6 +158,10 @@ public final class InstallStage {
         Path installerDir = mcDir.resolve("NewFogL").resolve(INSTALLER_DIR);
         Path installJava = resolveInstallJava(context, mcDir);
 
+        // 版本清单只读一次：三家加载器的版本都从这里取，避免逐房间重复解析
+        final RuntimeCatalog runtime = RuntimeCatalog.load(mcDir);
+        context.logger.info(LogModule.Launcher, "安装器版本清单: " + runtime.summary());
+
         Map<LoaderKind, Installed> rooms = new LinkedHashMap<>();
         Map<LoaderKind, String> failures = new LinkedHashMap<>();
 
@@ -175,7 +180,7 @@ public final class InstallStage {
             }
             needed++;
 
-            InstallerCatalog.Spec spec = InstallerCatalog.spec(kind);
+            InstallerCatalog.Spec spec = InstallerCatalog.spec(kind, runtime);
             if (spec == null) {
                 failures.put(kind, "没有内置安装器清单");
                 continue;
@@ -192,7 +197,7 @@ public final class InstallStage {
                     kind.getLabel() + " 房间有 " + modCount + " 个模组，开始准备 "
                             + spec.loaderVersion);
 
-            InstallResult result = installer.install(kind, installJava, mcDir, installerDir);
+            InstallResult result = installer.install(spec, installJava, mcDir, installerDir);
             if (!result.success) {
                 failures.put(kind, result.message);
                 context.logger.error(LogModule.Launcher,
@@ -210,7 +215,7 @@ public final class InstallStage {
             }
 
             List<Path> libraries = collectLibraries(
-                    result, context.paths.librariesDir, context);
+                    result, spec, context.paths.librariesDir, context);
             rooms.put(kind, new Installed(kind, result.versionId, result.versionJson, libraries));
 
             context.logger.info(LogModule.Launcher,
@@ -290,6 +295,7 @@ public final class InstallStage {
      * @return jar 路径列表，按版本 json 顺序去重
      */
     private static List<Path> collectLibraries(InstallResult result,
+                                               InstallerCatalog.Spec spec,
                                                Path librariesDir,
                                                LoaderContext context) {
         LinkedHashSet<Path> jars = new LinkedHashSet<>();
@@ -345,7 +351,98 @@ public final class InstallStage {
             }
         }
 
+        // Forge / NeoForge 的版本 json 不把 universal、语言提供器列进 libraries，
+        // 但直接加载 @Mod 类必须能看到 net.minecraftforge.fml.*，这里补上；
+        // 只取运行时 jar，避免把打过补丁的 client jar 叠到共享 SRG 基座上
+        addLoaderRuntimeJars(spec, librariesDir, jars, context);
+
         return new ArrayList<>(jars);
+    }
+
+    /**
+     * 补加载器自身的运行时 jar
+     *
+     * 说明：
+     *   · universal 提供 net.minecraftforge.common.*
+     *   · fmlcore 提供 net.minecraftforge.fml.ModLoadingContext
+     *   · javafmllanguage 提供 FMLJavaModLoadingContext
+     *   · lowcodelanguage / mclanguage 是语言提供器
+     *
+     * @param spec         安装器描述
+     * @param librariesDir .minecraft\libraries
+     * @param jars         输出集合
+     * @param context      日志上下文
+     */
+    private static void addLoaderRuntimeJars(InstallerCatalog.Spec spec,
+                                             Path librariesDir,
+                                             LinkedHashSet<Path> jars,
+                                             LoaderContext context) {
+        if (spec == null || librariesDir == null) {
+            return;
+        }
+
+        final String artifact = spec.mcVersion + "-" + spec.loaderVersion;
+        final List<Path> dirs = new ArrayList<>();
+
+        if (spec.kind == LoaderKind.FORGE) {
+            String[] groups = {"forge", "fmlcore", "javafmllanguage",
+                    "lowcodelanguage", "mclanguage"};
+            for (String group : groups) {
+                dirs.add(librariesDir.resolve(
+                        ("net/minecraftforge/" + group + "/" + artifact)
+                                .replace('/', '\\')));
+            }
+        } else if (spec.kind == LoaderKind.NEOFORGE) {
+            // NeoForge 1.20.1 的目录布局与 Forge 接近，版本号段作为锚点递归找
+            for (String root : new String[]{"net/neoforged", "net/minecraftforge"}) {
+                Path rootDir = librariesDir.resolve(root.replace('/', '\\'));
+                if (!Files.isDirectory(rootDir)) {
+                    continue;
+                }
+                try (Stream<Path> stream = Files.walk(rootDir, 4)) {
+                    stream.filter(Files::isDirectory)
+                            .filter(p -> artifact.equals(
+                                    p.getFileName() == null
+                                            ? "" : p.getFileName().toString()))
+                            .forEach(dirs::add);
+                } catch (IOException e) {
+                    context.logger.warn(LogModule.Launcher,
+                            "扫描 NeoForge 运行时 jar 失败: " + e.getMessage());
+                }
+            }
+        } else {
+            return;
+        }
+
+        for (Path dir : dirs) {
+            if (!Files.isDirectory(dir)) {
+                continue;
+            }
+            try (Stream<Path> stream = Files.list(dir)) {
+                List<Path> own = stream
+                        .filter(Files::isRegularFile)
+                        .filter(p -> {
+                            String name = p.getFileName().toString()
+                                    .toLowerCase(Locale.ROOT);
+                            if (!name.endsWith(".jar") || name.contains("-client")) {
+                                return false;
+                            }
+                            return name.contains("universal")
+                                    || name.startsWith("fmlcore-")
+                                    || name.startsWith("javafmllanguage-")
+                                    || name.startsWith("lowcodelanguage-")
+                                    || name.startsWith("mclanguage-");
+                        })
+                        .sorted()
+                        .collect(Collectors.toList());
+                for (Path jar : own) {
+                    jars.add(jar.toAbsolutePath().normalize());
+                }
+            } catch (IOException e) {
+                context.logger.warn(LogModule.Launcher,
+                        "读取加载器运行时 jar 失败: " + e.getMessage());
+            }
+        }
     }
 
     /**

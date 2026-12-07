@@ -35,4 +35,33 @@ public final class StateReporter {
         System.out.println(line);
         System.out.flush();
     }
+
+    /**
+     * 输出进度行
+     *
+     * 文档依据：02 号接口文档 4.4 节（状态行协议扩展）
+     *
+     * @param stage   阶段描述，例如 SCAN / PRETRANSFORM
+     * @param current 当前进度，从 1 开始
+     * @param total   总数；小于等于 0 表示未知
+     */
+    public static void progress(String stage, int current, int total) {
+        int safeTotal = Math.max(total, 0);
+        int safeCurrent = Math.max(current, 0);
+        System.out.println("[STATE] PROGRESS " + stage + ' '
+                + safeCurrent + '/' + safeTotal);
+        System.out.flush();
+    }
+
+    /**
+     * 输出预计剩余时间
+     *
+     * 文档依据：02 号接口文档 4.4 节（状态行协议扩展）
+     *
+     * @param seconds 预计剩余秒数
+     */
+    public static void estimate(int seconds) {
+        System.out.println("[STATE] ESTIMATE " + Math.max(seconds, 0));
+        System.out.flush();
+    }
 }
