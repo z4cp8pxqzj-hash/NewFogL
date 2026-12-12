@@ -88,10 +88,27 @@ jobs:
           name: newfogl-release
           path: newfogl-release.zip
 
-      # 7) 创建/更新 GitHub Release
+      # 7) 生成版本说明（自上一个 tag 以来的全部 commit，中文列出）
+      - name: 生成版本说明
+        id: notes
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $prev = git describe --tags --abbrev=0 HEAD^ 2>$null
+          if (-not $prev) {
+            $log = git log HEAD --pretty=format:"- %s"
+          } else {
+            $log = git log "$prev..HEAD" --pretty=format:"- %s"
+          }
+          $lines = $log -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 100
+          $body = "## 本版改动" + "`n`n" + ($lines -join "`n")
+          $body = $body.Replace('"', '''')
+          Set-Content -Path $env:GITHUB_OUTPUT -Value "body<<EOF`n$body`nEOF" -Encoding utf8
+
+      # 8) 创建/更新 GitHub Release（带中文版本说明）
       - name: 发布 Release
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: newfogl-release.zip
-          generate_release_notes: true
+          body: ${{ steps.notes.outputs.body }}
