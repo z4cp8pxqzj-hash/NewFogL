@@ -76,6 +76,27 @@ public final class NewFogMixinService extends MixinServiceAbstract {
     /** 内存字节来源；内存没有时回退到类加载器资源 */
     private static volatile ByteSource byteSource = name -> null;
 
+    /** 配置资源覆盖：让 Mixin 读到改写后的配置（例如把 plugin 换成守卫类） */
+    private static final java.util.concurrent.ConcurrentHashMap<String, byte[]> OVERLAYS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * 登记一份要覆盖的配置资源
+     *
+     * 说明：
+     *   · Mixin 只通过本服务的 getResourceAsStream 读配置，覆盖在这里最稳
+     *   · 覆盖只影响读取，不改动 jar 里的原始文件
+     *
+     * @param name  资源名（配置在 jar 内的路径）
+     * @param bytes 覆盖内容
+     */
+    public static void putOverlay(String name, byte[] bytes) {
+        if (name == null || bytes == null) {
+            throw new IllegalArgumentException("覆盖资源名与内容不能为空");
+        }
+        OVERLAYS.put(name, bytes);
+    }
+
     /** 已登记为无效的类（Mixin 自己判断用） */
     private final Set<String> invalidClasses = ConcurrentHashMap.newKeySet();
 
@@ -182,6 +203,10 @@ public final class NewFogMixinService extends MixinServiceAbstract {
 
     @Override
     public InputStream getResourceAsStream(String name) {
+        byte[] overlay = name == null ? null : OVERLAYS.get(name);
+        if (overlay != null) {
+            return new java.io.ByteArrayInputStream(overlay);
+        }
         return gameLoader.getResourceAsStream(name);
     }
 

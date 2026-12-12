@@ -62,7 +62,9 @@ public final class MixinInjection {
      * @return 可直接用于分组的字符串
      */
     public String pointKey() {
-        return targetClass + '#' + targetMethod + '#' + kind + '#' + at;
+        // 键带 loader：三加载器是隔离房间，跨 loader 的修改绝不共存，
+        // 同 loader 内多 mod 对同点写入相同逻辑是 Forge 合法共存，不能混判
+        return loader + '|' + targetClass + '#' + targetMethod + '#' + kind + '#' + at;
     }
 
     /**

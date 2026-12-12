@@ -207,15 +207,17 @@ public final class TransformScanner {
             stats.jars++;
             try (ZipFile zip = new ZipFile(jar.toFile())) {
                 String modId = readModId(zip, jar);
-                List<String> configs = collectConfigs(zip, stats);
+                List<ConfigSource> configs = collectSources(zip, modId, loader, stats);
                 if (configs.isEmpty()) {
                     continue;
                 }
                 stats.modsWithConfigs++;
                 modJars.putIfAbsent(modId, jar);
                 int before = requests.size();
-                for (String configEntry : configs) {
-                    scanConfig(zip, jar, modId, loader, configEntry, mapper, base,
+                for (ConfigSource source : configs) {
+                    // 内嵌模组有自己的 id，审批单按它汇总，jar 仍记外层 jar
+                    modJars.putIfAbsent(source.modId, jar);
+                    scanConfig(source, loader, mapper, base,
                             modClasses, requests, injections, stats);
                 }
                 if (requests.size() == before) {
@@ -224,10 +226,162 @@ public final class TransformScanner {
                     stats.sample("配置未产生请求: " + modId);
                 }
             } catch (IOException e) {
-                stats.sample("读取失败: " + jar.getFileName() + "，" + e.getMessage());
+                // 读不开模组 jar 意味着它的混入整份丢失，不能当作"没有配置"
+                throw new IllegalStateException(
+                        "扫描模组 jar 失败: " + jar.getFileName() + "（" + e.getMessage() + "）", e);
             }
         }
         return new Result(requests, stats, modJars, injections);
+    }
+
+    /**
+     * 一份配置及其条目读取来源
+     *
+     * 外层 jar 的配置直接从 ZipFile 读；内嵌 jar（Fabric 的 jar-in-jar、
+     * Forge 的 jarjar）的配置从已读进内存的条目表读，两者的混入类也都在
+     * 同一来源里，保证"配置 + 混入类"成套解析。
+     */
+    private static final class ConfigSource {
+
+        /** 配置条目名，作为运行期登记名 */
+        final String configName;
+        /** 这份配置所属的模组 id */
+        final String modId;
+        /** 外层 jar，内嵌来源时用来兜底（内嵌配置偶尔引用外层资源） */
+        final ZipFile zip;
+        /** 内嵌条目表；外层配置时为 null */
+        final Map<String, byte[]> entries;
+
+        ConfigSource(String configName, String modId, ZipFile zip,
+                     Map<String, byte[]> entries) {
+            this.configName = configName;
+            this.modId = modId;
+            this.zip = zip;
+            this.entries = entries;
+        }
+
+        /**
+         * 读一个条目的字节
+         *
+         * @param name 条目名
+         * @return 字节；没有返回 null
+         */
+        byte[] bytes(String name) {
+            if (entries != null) {
+                byte[] bytes = entries.get(name);
+                if (bytes != null) {
+                    return bytes;
+                }
+            }
+            return readBytes(zip, name);
+        }
+
+        /**
+         * 读一个条目的文本
+         *
+         * @param name 条目名
+         * @return 文本；没有返回 null
+         */
+        String text(String name) {
+            byte[] bytes = bytes(name);
+            return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
+        }
+    }
+
+    /**
+     * 收集外层 jar 与内嵌 jar 里的全部 mixin 配置
+     *
+     * fabric-api 这类聚合 jar 的配置全住在 META-INF/jars 的子模块里，
+     * 只扫外层会把整家的目标漏掉（审批单里 Fabic 目标只剩个位数），
+     * 因此这里与 collectConfigNames 保持同一递归口径。
+     *
+     * @param zip     外层 jar
+     * @param outerId 外层模组 id
+     * @param loader  房间加载器键，用来剔除别的加载器变体
+     * @param stats   统计
+     * @return 配置来源列表，按外层 → 内嵌顺序，配置名去重
+     */
+    private static List<ConfigSource> collectSources(ZipFile zip, String outerId,
+                                                     String loader, Stats stats) {
+        List<ConfigSource> sources = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+
+        for (String name : collectConfigs(zip, loader, stats)) {
+            if (seen.add(name)) {
+                sources.add(new ConfigSource(name, outerId, zip, null));
+            }
+        }
+
+        NestedJars.Result nested;
+        try {
+            nested = NestedJars.load(zip);
+        } catch (IOException e) {
+            // 内嵌 jar 读不出来会导致这批模组的混入整份丢失，不能当作"没有"
+            throw new IllegalStateException(
+                    "读取内嵌 jar 失败: " + zip.getName() + "（" + e.getMessage() + "）", e);
+        }
+        for (NestedJars.NestedJar child : nested.jars) {
+            String childId = child.modId.isEmpty() ? outerId : child.modId;
+            for (String name : collectNestedConfigs(child, loader, stats)) {
+                if (seen.add(name)) {
+                    sources.add(new ConfigSource(name, childId, zip, child.entries));
+                }
+            }
+        }
+        return sources;
+    }
+
+    /**
+     * 收集一个内嵌 jar 里的 mixin 配置路径
+     *
+     * @param child  内嵌 jar
+     * @param loader 房间加载器键
+     * @param stats  统计
+     * @return 配置路径列表，已排序
+     */
+    private static List<String> collectNestedConfigs(NestedJars.NestedJar child,
+                                                     String loader, Stats stats) {
+        String platform = platformOf(child.entries);
+        if (!matchesRoom(loader, platform)) {
+            // 子模块是另一家的变体（如 Forge 房间里的 fabric 子 jar），
+            // 它的配置对本房间没有意义，剔除不影响功能
+            return List.of();
+        }
+        Set<String> configs = new LinkedHashSet<>();
+
+        // 1. 内嵌模组自己的 fabric.mod.json 声明的 mixins，
+        //    只在 Fabric 侧房间采用；Forge 房间里的同名声明属于另一家变体
+        byte[] manifestBytes = child.entries.get(FABRIC_MOD_JSON);
+        if (manifestBytes != null && acceptsFabricDeclaration(loader)) {
+            try {
+                Map<String, Object> root = Json.asObject(
+                        Json.parse(new String(manifestBytes, StandardCharsets.UTF_8)));
+                for (Object item : Json.array(root, "mixins")) {
+                    if (item instanceof String && !((String) item).isEmpty()
+                            && configs.add((String) item)) {
+                        stats.sourceFabric++;
+                    }
+                }
+            } catch (RuntimeException e) {
+                // 清单格式不对时靠文件名发现兜底，不影响功能
+                stats.sample("内嵌清单解析失败: " + child.path);
+            }
+        }
+
+        // 2. 内嵌 jar 内的配置文件名，与运行期登记口径一致；
+        //    文件名带另一家标记的（taczt.fabric.mixins.json）按房间剔除
+        for (String name : child.entries.keySet()) {
+            if (!isMixinConfigName(name) || isForeignVariant(loader, name)) {
+                continue;
+            }
+            if (configs.add(name)) {
+                stats.sourceFile++;
+            }
+        }
+
+        List<String> sorted = new ArrayList<>(configs);
+        Collections.sort(sorted);
+        return sorted;
     }
 
     /**
@@ -245,22 +399,38 @@ public final class TransformScanner {
      * @return 配置名列表，已排序去重
      */
     public static List<String> collectConfigNames(List<Path> jars) {
+        return collectConfigNames(jars, null);
+    }
+
+    /**
+     * 列出若干 jar 声明的 Mixin 配置名，并按房间剔除别的加载器变体
+     *
+     * 文档依据：11 号文档 3.3 节（配置来源四路合并）、2.6 节（路线甲兼容层）
+     *
+     * 为什么要按房间过滤：
+     *   · 通用 jar 里经常同时带 fabric / forge / neoforge 三份配置，
+     *     在 Forge 房间里登记 fabric 变体，Mixin 初始化必然失败
+     *   · 这些失败不影响本房间功能（那份配置本来就不该用），
+     *     但会掩盖真正的失败，所以从源头剔除而不是运行期吞掉
+     *
+     * @param jars   模组 jar
+     * @param loader 房间加载器键；为空表示不过滤
+     * @return 配置名列表，已排序去重
+     * @throws IllegalStateException jar 读不开（混入整份丢失，不能当作没有）
+     */
+    public static List<String> collectConfigNames(List<Path> jars, String loader) {
         Set<String> names = new LinkedHashSet<>();
         Stats ignored = new Stats();
         for (Path jar : jars) {
             try (ZipFile zip = new ZipFile(jar.toFile())) {
-                names.addAll(collectConfigs(zip, ignored));
+                names.addAll(collectConfigs(zip, loader, ignored));
                 NestedJars.Result nested = NestedJars.load(zip);
                 for (NestedJars.NestedJar child : nested.jars) {
-                    for (String entry : child.entries.keySet()) {
-                        String lower = entry.toLowerCase(Locale.ROOT);
-                        if (lower.endsWith(".mixins.json") || lower.endsWith(".mixin.json")) {
-                            names.add(entry);
-                        }
-                    }
+                    names.addAll(collectNestedConfigs(child, loader, ignored));
                 }
             } catch (IOException e) {
-                // 单个 jar 读失败由调用方的加载日志体现，这里不阻断
+                throw new IllegalStateException(
+                        "读取模组 jar 失败: " + jar.getFileName() + "（" + e.getMessage() + "）", e);
             }
         }
         List<String> sorted = new ArrayList<>(names);
@@ -269,13 +439,141 @@ public final class TransformScanner {
     }
 
     /**
+     * 条目名是否是 mixin 配置
+     *
+     * @param name 条目名
+     * @return 是返回 true
+     */
+    private static boolean isMixinConfigName(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".mixins.json") || lower.endsWith(".mixin.json");
+    }
+
+    /**
+     * 判断一个 jar 属于哪家
+     *
+     * @param zip 外层 jar
+     * @return fabric / forge / neoforge / mixed / unknown
+     */
+    private static String platformOf(ZipFile zip) {
+        return platformOf(zip.getEntry(FABRIC_MOD_JSON) != null,
+                zip.getEntry(NEOFORGE_TOML) != null,
+                zip.getEntry(FORGE_TOML) != null);
+    }
+
+    /**
+     * 判断一个内嵌 jar 属于哪家
+     *
+     * @param entries 内嵌条目表
+     * @return fabric / forge / neoforge / mixed / unknown
+     */
+    private static String platformOf(Map<String, byte[]> entries) {
+        return platformOf(entries.containsKey(FABRIC_MOD_JSON),
+                entries.containsKey(NEOFORGE_TOML),
+                entries.containsKey(FORGE_TOML));
+    }
+
+    /**
+     * 按清单文件判断平台
+     *
+     * @param fabric  有 fabric.mod.json
+     * @param neoforge 有 neoforge.mods.toml
+     * @param forge   有 mods.toml
+     * @return 平台键
+     */
+    private static String platformOf(boolean fabric, boolean neoforge, boolean forge) {
+        int kinds = (fabric ? 1 : 0) + (neoforge ? 1 : 0) + (forge ? 1 : 0);
+        if (kinds == 0) {
+            return "unknown";
+        }
+        if (kinds > 1) {
+            return "mixed";
+        }
+        return fabric ? "fabric" : neoforge ? "neoforge" : "forge";
+    }
+
+    /**
+     * jar 的平台是否属于这个房间
+     *
+     * @param loader   房间加载器键；为空不过滤
+     * @param platform jar 平台
+     * @return 属于返回 true
+     */
+    private static boolean matchesRoom(String loader, String platform) {
+        if (loader == null || "newfog".equalsIgnoreCase(loader)) {
+            return true;
+        }
+        if ("mixed".equals(platform) || "unknown".equals(platform)) {
+            return true;
+        }
+        return loader.equalsIgnoreCase(platform);
+    }
+
+    /**
+     * 这个房间是否采用 fabric.mod.json 的 mixins 声明
+     *
+     * @param loader 房间加载器键
+     * @return 采用返回 true
+     */
+    private static boolean acceptsFabricDeclaration(String loader) {
+        return loader == null || "fabric".equalsIgnoreCase(loader)
+                || "newfog".equalsIgnoreCase(loader);
+    }
+
+    /**
+     * 这个房间是否采用 Forge 系声明（mods.toml / 清单属性）
+     *
+     * @param loader 房间加载器键
+     * @return 采用返回 true
+     */
+    private static boolean acceptsForgeDeclaration(String loader) {
+        return loader == null || "forge".equalsIgnoreCase(loader)
+                || "neoforge".equalsIgnoreCase(loader)
+                || "newfog".equalsIgnoreCase(loader);
+    }
+
+    /**
+     * 配置名是否带另一家加载器的标记
+     *
+     * 用于剔除通用 jar 里的其它变体配置（taczt.fabric.mixins.json）。
+     *
+     * @param loader     房间加载器键；为空不过滤
+     * @param configName 配置名
+     * @return 是另一家的返回 true
+     */
+    private static boolean isForeignVariant(String loader, String configName) {
+        if (loader == null || "newfog".equalsIgnoreCase(loader)) {
+            return false;
+        }
+        String lower = configName.toLowerCase(Locale.ROOT);
+        if ("fabric".equalsIgnoreCase(loader)) {
+            return hasMarker(lower, "forge") || hasMarker(lower, "neoforge");
+        }
+        if ("neoforge".equalsIgnoreCase(loader)) {
+            return hasMarker(lower, "fabric") || hasMarker(lower, "forge");
+        }
+        return hasMarker(lower, "fabric") || hasMarker(lower, "neoforge");
+    }
+
+    /**
+     * 文件名里是否带某个加载器标记
+     *
+     * @param lower  小写文件名
+     * @param marker 标记，如 fabric
+     * @return 带返回 true
+     */
+    private static boolean hasMarker(String lower, String marker) {
+        return lower.matches(".*(^|[._/-])" + marker + "([._/-]|$).*")
+                || lower.startsWith(marker + ".") || lower.startsWith(marker + "-")
+                || lower.contains("." + marker + ".") || lower.contains("_" + marker + ".")
+                || lower.contains("-" + marker + ".");
+    }
+
+    /**
      * 扫描一份配置
      *
-     * @param zip         外层 jar
-     * @param jar         外层 jar 路径（日志用）
-     * @param modId       模组 id
+     * @param source      配置与条目读取来源（外层或内嵌 jar）
      * @param loader      加载器键
-     * @param configEntry 配置路径
      * @param mapper      名字翻译器
      * @param base        基线层级
      * @param modClasses  模组集合提供的类名
@@ -283,12 +581,13 @@ public final class TransformScanner {
      * @param injections  输出：方法级修改点
      * @param stats       统计
      */
-    private static void scanConfig(ZipFile zip, Path jar, String modId, String loader,
-                                   String configEntry, NameMapper mapper,
+    private static void scanConfig(ConfigSource source, String loader, NameMapper mapper,
                                    Map<String, ClassHierarchy.Node> base,
                                    Set<String> modClasses, List<TransformRequest> requests,
                                    List<MixinInjection> injections, Stats stats) {
-        String json = readText(zip, configEntry);
+        String configEntry = source.configName;
+        String modId = source.modId;
+        String json = source.text(configEntry);
         if (json == null) {
             stats.configsUnparsed++;
             stats.sample("配置读不到: " + modId + " " + configEntry);
@@ -307,7 +606,7 @@ public final class TransformScanner {
         for (String className : config.classes) {
             stats.mixinClasses++;
             String path = className.replace('.', '/') + ".class";
-            byte[] bytes = readBytes(zip, path);
+            byte[] bytes = source.bytes(path);
             if (bytes == null) {
                 stats.classesMissing++;
                 stats.sample("混入类缺失: " + modId + " " + className);
@@ -447,7 +746,9 @@ public final class TransformScanner {
                     }
                 }
             } catch (IOException e) {
-                // 单个 jar 读失败已在外层计数，这里只跳过
+                // 读不开 jar 会让"目标由模组提供"的判断失真，直接炸
+                throw new IllegalStateException(
+                        "读取模组 jar 失败: " + jar.getFileName() + "（" + e.getMessage() + "）", e);
             }
         }
         return classes;
@@ -456,26 +757,37 @@ public final class TransformScanner {
     /**
      * 收集一个 jar 里的 mixin 配置路径
      *
-     * @param zip   外层 jar
-     * @param stats 统计（按来源累加）
+     * 按房间剔除另一家的声明：Forge 房间不采用 fabric.mod.json 的 mixins
+     * （通用 jar 里那份属于 Fabric 变体），带 fabric / neoforge 标记的
+     * 文件名同样剔除。这些配置对本房间没有意义，剔除不影响功能。
+     *
+     * @param zip    外层 jar
+     * @param loader 房间加载器键；为空不过滤
+     * @param stats  统计（按来源累加）
      * @return 配置路径列表，已去重并按文件名排序
      */
-    private static List<String> collectConfigs(ZipFile zip, Stats stats) {
+    private static List<String> collectConfigs(ZipFile zip, String loader, Stats stats) {
+        String platform = platformOf(zip);
+        if (!matchesRoom(loader, platform)) {
+            return List.of();
+        }
         Set<String> configs = new LinkedHashSet<>();
 
         // 1. fabric.mod.json 的 mixins 字段
-        String fabricJson = readText(zip, FABRIC_MOD_JSON);
-        if (fabricJson != null) {
-            try {
-                Map<String, Object> root = Json.asObject(Json.parse(fabricJson));
-                for (Object item : Json.array(root, "mixins")) {
-                    if (item instanceof String && !((String) item).isEmpty()) {
-                        configs.add((String) item);
-                        stats.sourceFabric++;
+        if (acceptsFabricDeclaration(loader)) {
+            String fabricJson = readText(zip, FABRIC_MOD_JSON);
+            if (fabricJson != null) {
+                try {
+                    Map<String, Object> root = Json.asObject(Json.parse(fabricJson));
+                    for (Object item : Json.array(root, "mixins")) {
+                        if (item instanceof String && !((String) item).isEmpty()) {
+                            configs.add((String) item);
+                            stats.sourceFabric++;
+                        }
                     }
+                } catch (RuntimeException e) {
+                    // 清单格式不对时靠文件名发现兜底，不影响功能
                 }
-            } catch (RuntimeException e) {
-                // 清单格式不对由扫描阶段计数，这里不阻断
             }
         }
 
@@ -487,35 +799,46 @@ public final class TransformScanner {
                 continue;
             }
             String name = entry.getName();
-            String lower = name.toLowerCase(Locale.ROOT);
-            if (lower.endsWith(".mixins.json") || lower.endsWith(".mixin.json")) {
-                if (configs.add(name)) {
-                    stats.sourceFile++;
-                }
+            if (!isMixinConfigName(name) || isForeignVariant(loader, name)) {
+                continue;
+            }
+            if (configs.add(name)) {
+                stats.sourceFile++;
             }
         }
 
         // 3. Forge / NeoForge 的 [[mixins]] 配置
-        for (String toml : new String[]{FORGE_TOML, NEOFORGE_TOML}) {
-            String text = readText(zip, toml);
-            if (text == null) {
-                continue;
-            }
-            Matcher matcher = TOML_MIXIN_CONFIG.matcher(text);
-            while (matcher.find()) {
-                if (configs.add(matcher.group(1))) {
-                    stats.sourceToml++;
+        if (acceptsForgeDeclaration(loader)) {
+            for (String toml : new String[]{FORGE_TOML, NEOFORGE_TOML}) {
+                String text = readText(zip, toml);
+                if (text == null) {
+                    continue;
+                }
+                Matcher matcher = TOML_MIXIN_CONFIG.matcher(text);
+                while (matcher.find()) {
+                    String declared = matcher.group(1);
+                    // 通用 jar 的 mods.toml 会把三家变体一起声明（tacz 就是），
+                    // 别的加载器的变体不能进本房间，否则必然初始化失败
+                    if (isForeignVariant(loader, declared)) {
+                        continue;
+                    }
+                    if (configs.add(declared)) {
+                        stats.sourceToml++;
+                    }
                 }
             }
-        }
 
-        // 4. 清单属性 MixinConfigs，逗号分隔
-        String manifest = readManifestMixinConfigs(zip);
-        if (manifest != null) {
-            for (String part : manifest.split(",")) {
-                String name = part.trim();
-                if (!name.isEmpty() && configs.add(name)) {
-                    stats.sourceManifest++;
+            // 4. 清单属性 MixinConfigs，逗号分隔
+            String manifest = readManifestMixinConfigs(zip);
+            if (manifest != null) {
+                for (String part : manifest.split(",")) {
+                    String name = part.trim();
+                    if (name.isEmpty() || isForeignVariant(loader, name)) {
+                        continue;
+                    }
+                    if (configs.add(name)) {
+                        stats.sourceManifest++;
+                    }
                 }
             }
         }

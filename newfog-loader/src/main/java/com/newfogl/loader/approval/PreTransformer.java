@@ -6,8 +6,10 @@ import com.newfogl.loader.util.Json;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -178,8 +180,11 @@ public final class PreTransformer {
                                      NamespaceMapper mapper) throws IOException {
         Stats stats = new Stats();
 
+        // 先写临时文件再原子替换：Windows 下目标 jar 可能正被另一个进程读取，
+        // 直接覆盖会抛"文件被占用"，半截产物还会污染下一次启动
+        Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
         try (ZipFile zip = new ZipFile(source.toFile());
-             ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(target))) {
+             ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(tmp))) {
 
             // fabric.mod.json 的 jars 字段可以指向任意路径（Essential 就放在根目录），
             // 只认 META-INF/jars 会漏掉它们，SRG 链上就留下 intermediary 名
@@ -194,6 +199,12 @@ public final class PreTransformer {
                     continue;
                 }
 
+                // 签名文件与逐条目摘要必须一起去掉：字节被改写后摘要对不上，
+                // 任何带校验的读取（官方 fabric-loader 就是）都会抛 SecurityException
+                if (isSignatureEntry(entry.getName())) {
+                    continue;
+                }
+
                 byte[] data;
                 try (InputStream in = zip.getInputStream(entry)) {
                     data = in.readAllBytes();
@@ -202,7 +213,9 @@ public final class PreTransformer {
                 String name = entry.getName();
                 byte[] written = data;
 
-                if (isNestedJar(name) || declaredNested.contains(name)) {
+                if (name.equalsIgnoreCase("META-INF/MANIFEST.MF")) {
+                    written = stripManifestSections(data);
+                } else if (isNestedJar(name) || declaredNested.contains(name)) {
                     // fabric-api 这类聚合 jar 的模块全在 META-INF/jars 里，
                     // 不递归转换就会留下 intermediary 名，SRG 链上等于假兼容
                     written = transformNestedJar(data, remapper, mapper, stats, name);
@@ -223,6 +236,12 @@ public final class PreTransformer {
                 out.write(written);
                 out.closeEntry();
             }
+        }
+        try {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
         }
 
         return stats;
@@ -300,6 +319,60 @@ public final class PreTransformer {
     }
 
     /**
+     * 是否是 jar 签名文件
+     *
+     * 文档依据：JAR 规范（META-INF/*.SF 与同名的 *.RSA / *.DSA / *.EC）
+     *
+     * 说明：
+     *   · 预转换改写了字节，签名必然失效；保留签名只会让读取方抛 SecurityException
+     *   · 官方 fabric-loader 读内嵌 jar 时带校验，因此这里必须清掉
+     *
+     * @param name jar 内条目名
+     * @return 签名文件返回 true
+     */
+    private static boolean isSignatureEntry(String name) {
+        if (name == null) {
+            return false;
+        }
+        String upper = name.toUpperCase(java.util.Locale.ROOT);
+        if (!upper.startsWith("META-INF/")) {
+            return false;
+        }
+        String rest = upper.substring("META-INF/".length());
+        if (rest.indexOf('/') >= 0) {
+            return false;
+        }
+        return rest.endsWith(".SF") || rest.endsWith(".RSA")
+                || rest.endsWith(".DSA") || rest.endsWith(".EC");
+    }
+
+    /**
+     * 只保留清单的主体属性，丢掉逐条目摘要段
+     *
+     * 说明：
+     *   · 主体属性里有 Fabric-Loom / Fabric-Jar-Type 这类官方要读的字段
+     *   · 逐条目段是 SHA-256-Digest，改写后必然对不上，必须整段删除
+     *
+     * @param data 原始清单字节
+     * @return 只剩主体属性的清单字节
+     */
+    private static byte[] stripManifestSections(byte[] data) {
+        String text = new String(data, StandardCharsets.UTF_8);
+        StringBuilder out = new StringBuilder(text.length());
+        for (String line : text.split("\n", -1)) {
+            String bare = line.endsWith("\r")
+                    ? line.substring(0, line.length() - 1) : line;
+            if (bare.isEmpty()) {
+                // 主体属性结束，后面的具名段全部丢弃
+                break;
+            }
+            out.append(bare).append("\r\n");
+        }
+        out.append("\r\n");
+        return out.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
      * 递归转换一个内嵌 jar
      *
      * 文档依据：11 号文档 3.5 节（预转换）、3.8 节（命名空间统一）
@@ -325,6 +398,9 @@ public final class PreTransformer {
              ZipOutputStream out = new ZipOutputStream(buffer)) {
             ZipEntry entry;
             while ((entry = in.getNextEntry()) != null) {
+                if (isSignatureEntry(entry.getName())) {
+                    continue;
+                }
                 ZipEntry copy = new ZipEntry(entry.getName());
                 if (entry.getTime() != -1) {
                     copy.setTime(entry.getTime());
@@ -334,7 +410,9 @@ public final class PreTransformer {
                     byte[] data = in.readAllBytes();
                     byte[] written = data;
                     String name = entry.getName();
-                    if (name.endsWith(".class")) {
+                    if (name.equalsIgnoreCase("META-INF/MANIFEST.MF")) {
+                        written = stripManifestSections(data);
+                    } else if (name.endsWith(".class")) {
                         written = remapper.remap(data);
                         stats.nestedClasses++;
                         countResidue(written, stats, outerName + "!/" + name);

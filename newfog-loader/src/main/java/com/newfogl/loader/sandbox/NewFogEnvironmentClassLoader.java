@@ -13,6 +13,7 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.net.URLConnection;
 import java.net.URLStreamHandler;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -81,6 +82,17 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
     private final String environmentName;
     private final List<String> loadedClasses;
 
+    /** 房间加载器键；内嵌 jar 按它过滤掉别的加载器变体 */
+    private final String loaderKey;
+
+    /**
+     * Fabric 命名空间是否由本房间自己解析
+     *
+     * Fabric 房间跑官方 fabric-loader，net.fabricmc.api / loader.api 必须来自
+     * 房间自己的 jar；其余房间保持父优先，继续用系统类路径上的转接实现。
+     */
+    private final boolean fabricNamespaceLocal;
+
     private final Object decisionLock = new Object();
     private int decisionReported = 0;
 
@@ -131,8 +143,27 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
                                         URL[] urls,
                                         NewFogSharedClassLoader parent,
                                         NameMapper mapper) {
+        this(environmentName, urls, parent, mapper, null);
+    }
+
+    /**
+     * 带重映射与加载器键的环境加载器
+     *
+     * @param environmentName 日志名
+     * @param urls            本环境的模组与私有库路径
+     * @param parent          共享父加载器
+     * @param mapper          本房间的名字翻译表；null 表示不重映射
+     * @param loaderKey       房间加载器键（fabric / forge / neoforge）；为空不过滤内嵌变体
+     */
+    public NewFogEnvironmentClassLoader(String environmentName,
+                                        URL[] urls,
+                                        NewFogSharedClassLoader parent,
+                                        NameMapper mapper,
+                                        String loaderKey) {
         super(urls, parent);
         this.environmentName = environmentName;
+        this.loaderKey = loaderKey;
+        this.fabricNamespaceLocal = "fabric".equalsIgnoreCase(loaderKey);
         this.loadedClasses = Collections.synchronizedList(new ArrayList<>());
         this.remapper = mapper == null ? null : new NewFogClassRemapper(mapper);
         loadNestedJars(urls);
@@ -160,14 +191,21 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
                 if (result.jars.isEmpty()) {
                     continue;
                 }
-                nestedJarCount += result.jars.size();
+                int accepted = 0;
                 for (NestedJars.NestedJar nested : result.jars) {
+                    if (isForeignNested(nested)) {
+                        // 混合 jar 里另一家的内嵌模块：它的服务文件会污染本房间的 SPI，
+                        // 类也会和本平台实现重名，整份不接收
+                        continue;
+                    }
+                    accepted++;
                     nestedClassCount += nested.classCount();
                     for (Map.Entry<String, byte[]> entry : nested.entries.entrySet()) {
                         // 先到先得：外层 jar 顺序 → 内嵌 jar 声明顺序
                         nestedEntries.putIfAbsent(entry.getKey(), entry.getValue());
                     }
                 }
+                nestedJarCount += accepted;
                 for (String sample : result.samples) {
                     if (nestedSamples.size() < 5) {
                         nestedSamples.add(sample);
@@ -200,6 +238,33 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
     public String nestedSummary() {
         return "内嵌 jar " + nestedJarCount + " 个 / 类 " + nestedClassCount
                 + " 个 / 已定义 " + nestedDefinedClasses + " 个";
+    }
+
+    /**
+     * 内嵌 jar 是否属于别的加载器
+     *
+     * 文档依据：11 号文档 2.2 节（房间隔离）、3.8 节（命名空间一致）
+     *
+     * 混合 jar 常把 fabric / forge / neoforge 三份子模块放在一起；
+     * 本房间只接收本平台的子模块，否则服务文件与同名实现会互相污染。
+     *
+     * @param nested 内嵌 jar
+     * @return 属于别家返回 true
+     */
+    private boolean isForeignNested(NestedJars.NestedJar nested) {
+        if (loaderKey == null || "newfog".equalsIgnoreCase(loaderKey)) {
+            return false;
+        }
+        boolean fabric = nested.entries.containsKey("fabric.mod.json");
+        boolean neoforge = nested.entries.containsKey("META-INF/neoforge.mods.toml");
+        boolean forge = nested.entries.containsKey("META-INF/mods.toml");
+        int kinds = (fabric ? 1 : 0) + (neoforge ? 1 : 0) + (forge ? 1 : 0);
+        if (kinds != 1) {
+            // 没有清单或同时带多份：判不出来就不拦，交给类加载去暴露
+            return false;
+        }
+        String platform = fabric ? "fabric" : neoforge ? "neoforge" : "forge";
+        return !loaderKey.equalsIgnoreCase(platform);
     }
 
     /**
@@ -263,8 +328,16 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
                 return loaded;
             }
 
-            // 2. 共享类与 JDK 类 → 父优先，环境不能自己定义
-            if (NewFogSharedClassLoader.isParentFirst(name)) {
+            // 2. 共享类与 JDK 类 → 父优先，环境不能自己定义。
+            //    Fabric 房间例外：net.fabricmc.* 由官方 fabric-loader 提供，
+            //    必须本房间优先，否则官方加载器与模组会绑定到两份同名接口
+            boolean parentFirst = NewFogSharedClassLoader.isParentFirst(name)
+                    || isSharedByParent(name)
+                    || (!fabricNamespaceLocal
+                    && NewFogSharedClassLoader.isLegacyFabricInterface(name));
+            if (parentFirst
+                    && !(fabricNamespaceLocal
+                    && NewFogSharedClassLoader.isFabricNamespace(name))) {
                 return loadFromParentOrFallback(name, resolve);
             }
 
@@ -281,6 +354,25 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
                 return loadFromParent(name, resolve);
             }
         }
+    }
+
+    /**
+     * 这个类是否被共享父的精确白名单点名
+     *
+     * 文档依据：11 号文档 3.1 节（白名单按签名闭包展开）
+     *
+     * 说明：闭包结果是一批具体类名，不在静态前缀里；房间必须父优先，
+     * 否则同一份 Forge 类型会在房间和共享层各定义一次
+     *
+     * @param name 点分名
+     * @return 被点名返回 true
+     */
+    private boolean isSharedByParent(String name) {
+        ClassLoader parent = getParent();
+        if (parent instanceof NewFogSharedClassLoader) {
+            return ((NewFogSharedClassLoader) parent).isShared(name);
+        }
+        return false;
     }
 
     /**
@@ -380,7 +472,8 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
         }
 
         String entry = name.replace('.', '/') + ".class";
-        byte[] original = readOwnClassBytes(entry);
+        ClassSource own = readOwnClass(entry);
+        byte[] original = own == null ? null : own.bytes;
         boolean fromNested = false;
         if (original == null) {
             // 顶层 jar 没有才查内嵌 jar，保证"外层优先"
@@ -422,6 +515,12 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
             }
         }
 
+        if (own != null) {
+            // 带上来源 jar：官方 fabric-loader 需要从 CodeSource 定位自己的 jar
+            return defineClass(name, bytes, 0, bytes.length,
+                    new java.security.CodeSource(own.url,
+                            (java.security.cert.Certificate[]) null));
+        }
         return defineClass(name, bytes, 0, bytes.length);
     }
 
@@ -440,20 +539,64 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
     }
 
     /**
+     * 运行期往本房间追加一个 jar
+     *
+     * 文档依据：11 号文档 2.6 路线甲（兼容层提供另一家的接口）、
+     *           Fabric 规范里 FabricLauncher.addToClassPath 的语义
+     *
+     * 用途：CustomSkinLoader 这类引导 jar 会在 Mixin 插件里把公共 jar
+     * 释放到磁盘再登记进类路径，官方 Fabric 由 Knot 完成这一步。
+     *
+     * @param jar jar 路径
+     * @return 已加入返回 true；路径非法或不可读返回 false
+     */
+    public boolean addRuntimeJar(Path jar) {
+        if (jar == null || !Files.isRegularFile(jar)) {
+            // 模组释放出来的 jar 不存在 = 它接下来的功能全缺，直接炸
+            throw new IllegalStateException(environmentName
+                    + " 运行期 jar 不存在: " + jar);
+        }
+        try {
+            addURL(jar.toUri().toURL());
+        } catch (java.net.MalformedURLException e) {
+            throw new IllegalStateException(environmentName
+                    + " 运行期 jar 路径非法: " + jar, e);
+        }
+        try {
+            NestedJars.Result nested = NestedJars.load(jar);
+            for (NestedJars.NestedJar child : nested.jars) {
+                for (Map.Entry<String, byte[]> entry : child.entries.entrySet()) {
+                    nestedEntries.putIfAbsent(entry.getKey(), entry.getValue());
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            // 追加的 jar 读不开，后续类会缺，不能当作"加进来了"
+            throw new IllegalStateException(environmentName
+                    + " 运行期 jar 读取失败: " + jar.getFileName(), e);
+        }
+        System.out.println("[NewFog] " + environmentName
+                + " 运行期加入类路径: " + jar.getFileName());
+        return true;
+    }
+
+    /**
      * 只从本环境的 jar 里读类字节，不碰父加载器
      *
      * 用 getResourceAsStream 会把父加载器也搜进来，
      * 那样会把父已有的类在本环境再定义一份，反而破坏隔离
      *
+     * 同时带回来源 URL：官方 fabric-loader 会读类的 CodeSource
+     * 来定位自己所在的 jar，没有来源会让它直接 NPE
+     *
      * @param entry jar 内路径，形如 net/minecraft/class_1297.class
-     * @return 字节；本环境没有这个类时返回 null
+     * @return 字节与来源；本环境没有这个类时返回 null
      */
-    private byte[] readOwnClassBytes(String entry) {
+    private ClassSource readOwnClass(String entry) {
         for (URL url : getURLs()) {
             try {
                 URL target = new URL("jar:" + url.toExternalForm() + "!/" + entry);
                 try (InputStream in = target.openStream()) {
-                    return in.readAllBytes();
+                    return new ClassSource(in.readAllBytes(), url);
                 } catch (IOException ignored) {
                     // 这个 jar 里没有，继续下一个
                 }
@@ -462,6 +605,20 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
             }
         }
         return null;
+    }
+
+    /**
+     * 一次类读取的结果：字节 + 来源 jar
+     */
+    private static final class ClassSource {
+
+        final byte[] bytes;
+        final URL url;
+
+        ClassSource(byte[] bytes, URL url) {
+            this.bytes = bytes;
+            this.url = url;
+        }
     }
 
     /**

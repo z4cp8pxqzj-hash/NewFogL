@@ -234,6 +234,14 @@ public final class VersionPredicate {
         if (hasWildcard(value)) {
             return matchesWildcard(version, value);
         }
+
+        // 裸版本：语义按比较风格区分
+        //   · FABRIC：精确匹配（缺段按 0 补齐），1.2.3 只匹配 1.2.3
+        //   · MAVEN（Forge/NeoForge）：versionRange 裸版本表示"最低版本要求"，
+        //     即 [2.11.5,)，2.12.42 应满足 2.11.5
+        if (style == VersionStyle.MAVEN) {
+            return version.compareTo(parseVersion(value)) >= 0;
+        }
         return version.compareTo(parseVersion(value)) == 0;
     }
 
@@ -287,15 +295,35 @@ public final class VersionPredicate {
         String low = inner.substring(0, comma).trim();
         String high = inner.substring(comma + 1).trim();
 
-        if (!low.isEmpty()) {
+        // 通配边界 * 或 x 表示任意版本，视作无边（[*,) 即 >=0，*) 即无约束）
+        if (!low.isEmpty() && !isWildcardBound(low)) {
             int compare = version.compareTo(parseVersion(low));
             if (open == '[' ? compare < 0 : compare <= 0) {
                 return false;
             }
         }
-        if (!high.isEmpty()) {
+        if (!high.isEmpty() && !isWildcardBound(high)) {
             int compare = version.compareTo(parseVersion(high));
             if (close == ']' ? compare > 0 : compare >= 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 判断 Maven 区间边界是否是通配任意版本
+     *
+     * @param bound 边界文本
+     * @return 是通配返回 true
+     */
+    private static boolean isWildcardBound(String bound) {
+        if (bound.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < bound.length(); i++) {
+            char c = bound.charAt(i);
+            if (c != '*' && c != 'x' && c != 'X') {
                 return false;
             }
         }

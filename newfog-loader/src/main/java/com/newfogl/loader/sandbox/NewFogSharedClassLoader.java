@@ -64,12 +64,18 @@ public class NewFogSharedClassLoader extends ClassLoader {
             "net.fabricmc.fabric.api.transfer.v1.",
             "net.fabricmc.fabric.api.item.v1.",
             "net.fabricmc.fabric.api.lookup.v1.",
-            // 兼容层补充：FabricLoader 替身引用 EnvType 与入口接口，
-            // 这些类型必须全局唯一，不能让环境从模组 jar 里再定义一份。
-            // loader.api 必须一起父优先：房间类路径里的官方 fabric-loader
-            // 会提供同名接口，子优先会让模组绑定到未注册容器的官方实现
-            "net.fabricmc.api.",
-            "net.fabricmc.loader.api."
+            // net.fabricmc.api / net.fabricmc.loader.api 不再父优先：
+            // Fabric 房间跑的是官方 fabric-loader，这两个包必须由房间自己提供，
+            // 父优先会让官方实现与模组各自绑定到两份同名接口（官方版 + 转接版）
+            // 非 Fabric 房间仍按父优先解析，行为不变（见房间加载器的 fabricNamespaceLocal）
+            // 第三方公共库：Mixin 插件与模组都会碰，必须全局唯一，
+            // 否则与 app 加载器各有一份会在链接时触发 loader constraint violation
+            "org.objectweb.asm.",
+            "org.slf4j.",
+            "org.apache.logging.log4j.",
+            "com.google.gson.",
+            "com.google.common.",
+            "it.unimi.dsi.fastutil."
     };
 
     /** JDK 前缀：一律交给平台/父加载器，任何一方都不能自己定义 */
@@ -84,6 +90,9 @@ public class NewFogSharedClassLoader extends ClassLoader {
     private final String sharedName;
     private final URL[] sharedUrls;
     private final List<String> definedClasses;
+
+    /** 计划算出的精确白名单（点分名）；为空表示只按静态前缀判断 */
+    private final java.util.Set<String> whitelist;
 
     /** 运行期审批关卡；为 null 表示本次不启用审批 */
     private final RuntimeApprovalGate approvalGate;
@@ -100,7 +109,7 @@ public class NewFogSharedClassLoader extends ClassLoader {
     public NewFogSharedClassLoader(String sharedName,
                                    URL[] sharedUrls,
                                    ClassLoader parent) {
-        this(sharedName, sharedUrls, parent, null);
+        this(sharedName, sharedUrls, parent, null, null);
     }
 
     /**
@@ -115,11 +124,32 @@ public class NewFogSharedClassLoader extends ClassLoader {
                                    URL[] sharedUrls,
                                    ClassLoader parent,
                                    RuntimeApprovalGate approvalGate) {
+        this(sharedName, sharedUrls, parent, approvalGate, null);
+    }
+
+    /**
+     * 带审批与精确白名单的共享父
+     *
+     * 文档依据：11 号文档 3.1 节（白名单按签名闭包展开）
+     *
+     * @param sharedName   日志名
+     * @param sharedUrls   共享层类路径
+     * @param parent       父加载器
+     * @param approvalGate 审批关卡；null 表示不启用
+     * @param whitelist    计划算出的精确类名（点分）；null 表示只按静态前缀
+     */
+    public NewFogSharedClassLoader(String sharedName,
+                                   URL[] sharedUrls,
+                                   ClassLoader parent,
+                                   RuntimeApprovalGate approvalGate,
+                                   java.util.Set<String> whitelist) {
         super(parent);
         this.sharedName = sharedName;
         this.sharedUrls = sharedUrls == null ? new URL[0] : sharedUrls.clone();
         this.definedClasses = Collections.synchronizedList(new ArrayList<>());
         this.approvalGate = approvalGate;
+        this.whitelist = whitelist == null
+                ? java.util.Set.of() : java.util.Set.copyOf(whitelist);
     }
 
     /**
@@ -178,6 +208,23 @@ public class NewFogSharedClassLoader extends ClassLoader {
     }
 
     /**
+     * 本实例是否把某个类当作共享类
+     *
+     * 文档依据：11 号文档 3.1 节（白名单按签名闭包展开）
+     *
+     * 说明：
+     *   · 静态前缀是种子，精确白名单是闭包结果，两者取并集
+     *   · 房间加载器也通过这个方法判断"该不该父优先"
+     *
+     * @param className 点分名
+     * @return 属于共享层返回 true
+     */
+    public boolean isShared(String className) {
+        return isSharedClass(className)
+                || (className != null && whitelist.contains(className));
+    }
+
+    /**
      * 判断某个类是否属于 JDK 命名空间
      */
     public static boolean isPlatformClass(String className) {
@@ -212,10 +259,99 @@ public class NewFogSharedClassLoader extends ClassLoader {
     }
 
     /**
+     * 兼容层命名空间：非 Fabric 房间仍然父优先解析，取系统类路径上的转接实现
+     *
+     * Fabric 房间例外：它跑官方 fabric-loader，这两个包必须由房间自己提供。
+     */
+    private static final String[] LEGACY_FABRIC_API_PREFIXES = {
+            "net.fabricmc.api.",
+            "net.fabricmc.loader.api."
+    };
+
+    /** Fabric 命名空间的公共前缀 */
+    private static final String FABRIC_NAMESPACE = "net.fabricmc.";
+
+    /** 非 Fabric 房间是否父优先解析 Fabric 接口 */
+    public static boolean isLegacyFabricInterface(String className) {
+        if (className == null) {
+            return false;
+        }
+        for (String prefix : LEGACY_FABRIC_API_PREFIXES) {
+            if (className.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 是否 Fabric 命名空间
+     *
+     * @param className 类名
+     * @return net.fabricmc.* 返回 true
+     */
+    public static boolean isFabricNamespace(String className) {
+        return className != null && className.startsWith(FABRIC_NAMESPACE);
+    }
+
+    /**
      * 环境加载器的父优先范围：JDK 类加共享白名单
      */
     public static boolean isParentFirst(String className) {
         return isPlatformClass(className) || isSharedClass(className);
+    }
+
+    /** 房间加载器；共享父解析不到非原版类时按顺序问它们 */
+    private volatile java.util.List<ClassLoader> roomFallbacks = java.util.List.of();
+
+    /** Fabric 房间加载器；net.fabricmc.* 优先由它解析（官方 fabric-loader 在那里） */
+    private volatile ClassLoader fabricRoom;
+
+    /** Forge 变换件管线；仅 Forge 房间激活时注入，Fabric 房间保持 null */
+    private volatile newfogl.forgeroom.ForgeTransformPipeline forgePipeline;
+
+    /**
+     * 登记 Forge 变换件管线
+     *
+     * 文档依据：11 号文档 5.1.1 节（交付顺序第 2 项）
+     *
+     * 用途：共享父定义原版类时，在审批通过之后、Mixin 织入之前，
+     * 跑一遍官方变换件（AT→DistCleaner→coremod→launch plugin）。
+     * 只有 Forge 房间存在时由 GameBootstrap 注入；Fabric 房间不设。
+     *
+     * @param pipeline Forge 变换件管线；null 表示不启用
+     */
+    public void setForgePipeline(newfogl.forgeroom.ForgeTransformPipeline pipeline) {
+        this.forgePipeline = pipeline;
+    }    /**
+     * 登记 Fabric 房间加载器
+     *
+     * 用途：原版类由共享父定义，但混入进原版的代码会引用 net.fabricmc.*；
+     * 这些类型只能来自官方 fabric-loader，必须由 Fabric 房间回答，
+     * 否则同一份接口会出现两个定义
+     *
+     * @param room Fabric 房间加载器；可为空
+     */
+    public void setFabricRoom(ClassLoader room) {
+        this.fabricRoom = room;
+    }
+
+    /** 是否已在"共享父 → 房间"的回退链里，防止房间再回调形成死循环 */
+    private static final ThreadLocal<Boolean> IN_FALLBACK =
+            ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    /**
+     * 登记房间加载器作为非原版类的回退来源
+     *
+     * 文档依据：11 号文档 2.2 节（原版类唯一）、3.1 节（房间提供混入类）
+     *
+     * 用途：Mixin 把访问器注进原版类后，定义原版类时要能解析到房间里的
+     * 访问器接口，否则会 NoClassDefFoundError。
+     *
+     * @param rooms 房间加载器，按优先顺序
+     */
+    public void setRoomFallbacks(java.util.List<ClassLoader> rooms) {
+        this.roomFallbacks = rooms == null ? java.util.List.of() : java.util.List.copyOf(rooms);
     }
 
     @Override
@@ -233,8 +369,24 @@ public class NewFogSharedClassLoader extends ClassLoader {
                 return loaded;
             }
 
-            // 2. 共享类由本加载器定义
-            if (isSharedClass(name)) {
+            // 2. Fabric 命名空间优先问 Fabric 房间：官方 fabric-loader 在那里，
+            // 共享父自己不能定义，也不能让系统类路径上的转接实现抢在前面
+            if (isFabricNamespace(name) && !IN_FALLBACK.get()) {
+                ClassLoader room = fabricRoom;
+                if (room != null) {
+                    IN_FALLBACK.set(Boolean.TRUE);
+                    try {
+                        return room.loadClass(name);
+                    } catch (ClassNotFoundException ignored) {
+                        // 房间没有（例如没装对应 Fabric API 模块），继续常规路径
+                    } finally {
+                        IN_FALLBACK.set(Boolean.FALSE);
+                    }
+                }
+            }
+
+            // 3. 共享类由本加载器定义
+            if (isShared(name)) {
                 // 第一阶段共享层类路径为空，直接交给父加载器，
                 // 避免每加载一个原版类都先抛一次 ClassNotFoundException
                 if (sharedUrls.length == 0) {
@@ -253,8 +405,30 @@ public class NewFogSharedClassLoader extends ClassLoader {
                 }
             }
 
-            // 3. 非共享类不越权定义，直接交给父加载器
-            return loadFromParent(name, resolve);
+            // 3. 非共享类不越权定义：先交给父加载器，父链也没有时
+            // 再问房间（Mixin 注入到原版类里的访问器/辅助类住在房间里，
+            // 定义原版类时需要解析到它们，否则 NoClassDefFoundError）。
+            // 房间自己加载失败时会再回到本加载器，这里用线程标记切断回环
+            try {
+                return loadFromParent(name, resolve);
+            } catch (ClassNotFoundException e) {
+                if (isVanillaClass(name) || IN_FALLBACK.get()) {
+                    throw e;
+                }
+                IN_FALLBACK.set(Boolean.TRUE);
+                try {
+                    for (ClassLoader room : roomFallbacks) {
+                        try {
+                            return room.loadClass(name);
+                        } catch (ClassNotFoundException ignored) {
+                            // 换下一个房间
+                        }
+                    }
+                    throw e;
+                } finally {
+                    IN_FALLBACK.set(Boolean.FALSE);
+                }
+            }
         }
     }
 
@@ -278,7 +452,7 @@ public class NewFogSharedClassLoader extends ClassLoader {
     protected Class<?> findClass(String name) throws ClassNotFoundException {
         // 原版类与共享类由本加载器唯一定义（11 号文档 2.2 / 2.4 节）。
         // 非共享类不在这里定义，避免越权。
-        if (!isSharedClass(name)) {
+        if (!isShared(name)) {
             throw new ClassNotFoundException(name + "（不属于共享层）");
         }
 
@@ -299,8 +473,21 @@ public class NewFogSharedClassLoader extends ClassLoader {
 
         definePackageIfNeeded(name);
 
-        // 审批通过后再织入：审批校验的是基线字节，Mixin 不能先于审批。
-        // 原版类只在共享父定义一次，这里是"一针一线"真正落点
+        // 审批通过后、Mixin 织入前跑官方 Forge 变换件管线（位置 A）：
+        // 审批校验的是基线字节（在上面的审批关卡），管线跑的是审批通过的字节，
+        // Mixin 仍最后 —— 不违背"审批校验基线字节、Mixin 不能先于审批"。
+        // 仅 Forge 房间激活时注入管线；Fabric 房间 forgePipeline 为 null，原样返回。
+        newfogl.forgeroom.ForgeTransformPipeline pipeline = forgePipeline;
+        if (pipeline != null) {
+            try {
+                data = pipeline.transform(name.replace('.', '/'), data);
+            } catch (Throwable t) {
+                // 已通过审批的字节在官方变换件上失败，属接线问题（L4）
+                throw new IllegalStateException("共享父 Forge 变换件失败: " + name, t);
+            }
+        }
+
+        // 审批与官方管线之后再织入：Mixin 始终最后
         String internalName = name.replace('.', '/');
         if (MixinEngine.shouldTransform(internalName)) {
             try {

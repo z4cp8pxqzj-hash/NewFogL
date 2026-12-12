@@ -43,6 +43,7 @@ public class ModDescriptor {
     private List<String> conflicts;
     private String fileHash;
     private Set<String> bundledModIds;
+    private Set<String> aliasModIds;
 
     public ModDescriptor() {
         this.loaderType = LoaderTag.UNKNOWN;
@@ -51,6 +52,7 @@ public class ModDescriptor {
         this.softDeps = new ArrayList<>();
         this.conflicts = new ArrayList<>();
         this.bundledModIds = new HashSet<>();
+        this.aliasModIds = new HashSet<>();
     }
 
     public Path getJarPath() {
@@ -155,5 +157,13 @@ public class ModDescriptor {
 
     public void setBundledModIds(Set<String> bundledModIds) {
         this.bundledModIds = bundledModIds;
+    }
+
+    public Set<String> getAliasModIds() {
+        return aliasModIds;
+    }
+
+    public void setAliasModIds(Set<String> aliasModIds) {
+        this.aliasModIds = aliasModIds;
     }
 }

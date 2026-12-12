@@ -54,6 +54,12 @@ public class ForgeParser {
     private static final Pattern DEPS_BLOCK =
             Pattern.compile("\\[\\[dependencies\\.[^\\]]+\\]\\]([\\s\\S]*?)(?=\\[\\[|$)");
 
+    // 文件名兜底：name-version(-classifier).jar，如 kotlinforforge-4.13.0-all.jar
+    // 用于清单缺失的 Forge LIBRARY 包（kotlinforforge 只有 jarjar 元数据），
+    // 让依赖检查能把 kotlinforforge 依赖匹配到外层 ModDescriptor
+    private static final Pattern FILE_NAME_VERSION =
+            Pattern.compile("^(.+?)-(\\d[0-9A-Za-z.\\-_]*?)(?:-[A-Za-z0-9][A-Za-z0-9.\\-_]*)?\\.jar$");
+
     public static ModDescriptor parse(Path jarPath, LoaderTag loaderType) throws IOException {
         ModDescriptor mod = new ModDescriptor();
         mod.setJarFileName(jarPath.getFileName().toString());
@@ -87,9 +93,41 @@ public class ForgeParser {
             // 真正的 mod 全在 META-INF/jarjar 里，必须照样扫一遍，
             // 否则嵌套 modId 丢失，依赖检查会误报缺失
             mod.getBundledModIds().addAll(NestedJarScanner.scan(zip));
+
+            // 清单缺失时外层 modId 一直是 null，依赖检查会把它的依赖
+            // （如 braziliandelight → kotlinforforge）误报为缺失。
+            // 用文件名兜底提取 modId/version，保证依赖图有节点可匹配
+            if (mod.getModId() == null) {
+                applyFileNameFallback(mod);
+            }
         }
 
         return mod;
+    }
+
+    /**
+     * 清单缺失时从文件名提取 modId / version
+     *
+     * 只补外层 ModDescriptor 的兜底字段，不改动任何已解析出的值。
+     * 文件名解析失败时保持 null，交给后续阶段处理，不抛异常。
+     *
+     * @param mod 待补全的描述符
+     */
+    private static void applyFileNameFallback(ModDescriptor mod) {
+        String name = mod.getJarFileName();
+        if (name == null || name.isEmpty()) {
+            return;
+        }
+
+        Matcher m = FILE_NAME_VERSION.matcher(name);
+        if (!m.matches()) {
+            return;
+        }
+
+        mod.setModId(m.group(1));
+        if (mod.getVersion() == null) {
+            mod.setVersion(m.group(2));
+        }
     }
 
     /**
@@ -98,27 +136,48 @@ public class ForgeParser {
      */
     private static void parseModsBlock(String toml, ModDescriptor mod) {
         // 1. 优先匹配 [[mods]] 块（标准格式）
+        //    Forge 模组可声明多个 [[mods]] 块：主块 + 兼容别名块。
+        //    主块（第一个）填外层字段，其余别名块注册为 aliasModIds，
+        //    让依赖检查能识别"polymorph_plus 提供 polymorph 别名"这类场景。
         Matcher blockMatcher = MODS_BLOCK.matcher(toml);
-        if (blockMatcher.find()) {
-            parseKvInto(blockMatcher.group(1), mod);
+        boolean first = true;
+        while (blockMatcher.find()) {
+            if (first) {
+                parseKvInto(blockMatcher.group(1), mod, false);
+                first = false;
+            } else {
+                parseKvInto(blockMatcher.group(1), mod, true);
+            }
+        }
+        if (!first) {
             return;
         }
 
         // 2. 回退到内联数组格式（Modrinth 生成的 datapack 转 mod）
         Matcher inlineMatcher = MODS_INLINE.matcher(toml);
         if (inlineMatcher.find()) {
-            parseKvInto(inlineMatcher.group(1), mod);
+            parseKvInto(inlineMatcher.group(1), mod, false);
         }
     }
 
     /**
      * 从一段 TOML 文本里提取 modId / version / displayName
+     *
+     * @param block   TOML 片段
+     * @param mod     待填充的描述符
+     * @param alias   为 true 时只登记别名 modId，不覆盖主字段
      */
-    private static void parseKvInto(String block, ModDescriptor mod) {
+    private static void parseKvInto(String block, ModDescriptor mod, boolean alias) {
         Matcher kv = STRING_KV.matcher(block);
         while (kv.find()) {
             String key = kv.group(1);
             String value = kv.group(2);
+            if (alias) {
+                if ("modId".equals(key)) {
+                    mod.getAliasModIds().add(value);
+                }
+                continue;
+            }
             switch (key) {
                 case "modId":
                     mod.setModId(value);

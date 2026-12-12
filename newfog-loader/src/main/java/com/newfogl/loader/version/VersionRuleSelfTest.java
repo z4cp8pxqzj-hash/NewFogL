@@ -64,6 +64,14 @@ public final class VersionRuleSelfTest {
         // 通配任意
         check("1.0.0", "*", true);
 
+        // Maven 区间通配边界：* 表示任意版本，视作无边
+        // 回归：pineapple_delight 依赖 farmersdelight [*,)，本地 1.20.1-1.3.4 曾误判缺失
+        checkMaven("1.20.1-1.3.4", "[*,)", true);
+        checkMaven("0.0.1", "[*,)", true);
+        checkMaven("1.20.1-1.3.4", "[*,*)", true);
+        checkMaven("1.20.1-1.3.4", "[1.20.1,*)", true);
+        checkMaven("1.20.1-1.3.4", "(,1.20.1-1.3.4]", true);
+
         // 预发布低于同基线正式版
         check("1.0.0-beta", ">=1.0.0", false);
         check("1.0.0-beta", "<1.0.0", true);
@@ -78,8 +86,16 @@ public final class VersionRuleSelfTest {
         checkMaven("1.0.0-1", ">1.0.0", true);
         checkMaven("47.2.0", "[47,48)", true);
 
-        // 精确匹配按 0 补段
-        check("1.20.1", "1.20", true);
+        // Forge / NeoForge 语义：versionRange 裸版本是"最低版本要求"（[x,)），非精确相等
+        // 回归：enhancedvisuals 依赖 creativecore 2.11.5，本地 2.12.42 曾误判缺失
+        checkMaven("2.12.42", "2.11.5", true);
+        checkMaven("2.11.5", "2.11.5", true);
+        checkMaven("2.11.4", "2.11.5", false);
+        checkMaven("1.20.1-2.6.22", "1.20.1-2.4.32", true);
+
+        // FABRIC 语义：裸版本精确匹配，缺段按 0 补齐（1.20 == 1.20.0）
+        check("1.20.0", "1.20", true);
+        check("1.20.1", "1.20", false);
         check("1.2.4", "1.2.3", false);
         check("4.7.2", ">=4.4.9", true);
         check("4.8.3", ">=4.4.9", true);

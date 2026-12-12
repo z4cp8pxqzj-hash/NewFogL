@@ -45,6 +45,11 @@ public class DependencyChecker {
 
         for (ModDescriptor mod : mods) {
             byModId.put(mod.getModId(), mod);
+            // 兼容别名：同 jar 提供多个 modId（如 polymorph_plus 提供 polymorph 别名），
+            // 让依赖这些 alias 的模组能匹配到本描述符
+            for (String alias : mod.getAliasModIds()) {
+                byModId.put(alias, mod);
+            }
             bundledIds.addAll(mod.getBundledModIds());
         }
 

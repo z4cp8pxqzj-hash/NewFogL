@@ -37,11 +37,23 @@ public final class ConflictDetectorSelfTest {
                 injection("b", "Inject", "m()V", "HEAD", "h2")));
         check("Overwrite 与 Inject 混用应致命", r2.fatal.size() == 1);
 
-        // 致命 3：同一注入点多个 @Inject 且方法体相同（功能重复）
+        // 同一加载器房间内多个 @Inject 且方法体相同（功能重复）：
+        // 隔离房间内是 Forge 生态合法共存（原生 Forge 按 priority 织入可跑），
+        // 只提示（WARNING），不拒绝启动
         ConflictDetector.Result r3 = ConflictDetector.detect(List.of(
                 injection("a", "Inject", "m()V", "HEAD", "same"),
                 injection("b", "Inject", "m()V", "HEAD", "same")));
-        check("同一注入点相同 Inject 应致命", r3.fatal.size() == 1);
+        check("同房间相同 Inject 应仅警告", r3.fatal.isEmpty()
+                && r3.warnings.size() == 1
+                && r3.warnings.get(0).severity == ConflictDetector.Severity.WARNING);
+
+        // 跨加载器房间的修改：分组键按 loader 隔离，不同房间的 mod
+        // 互不混同组，绝不判定为冲突（隔离房间各自独立织入）
+        ConflictDetector.Result r3x = ConflictDetector.detect(List.of(
+                injectionLoader("forge", "a", "Inject", "m()V", "HEAD", "same"),
+                injectionLoader("fabric", "b", "Inject", "m()V", "HEAD", "same")));
+        check("跨房间相同 Inject 不应判冲突", r3x.fatal.isEmpty()
+                && r3x.warnings.isEmpty());
 
         // 高危：同一注入点多个 @Redirect
         ConflictDetector.Result r4 = ConflictDetector.detect(List.of(
@@ -92,6 +104,12 @@ public final class ConflictDetectorSelfTest {
                                             String at, String hash, int priority) {
         return new MixinInjection(modId, "fabric", "test/Mixin",
                 "net/minecraft/client/Minecraft", method, kind, at, hash, priority);
+    }
+
+    private static MixinInjection injectionLoader(String loader, String modId, String kind,
+                                                  String method, String at, String hash) {
+        return new MixinInjection(modId, loader, "test/Mixin",
+                "net/minecraft/client/Minecraft", method, kind, at, hash, 1000);
     }
 
     private static void check(String name, boolean ok) {

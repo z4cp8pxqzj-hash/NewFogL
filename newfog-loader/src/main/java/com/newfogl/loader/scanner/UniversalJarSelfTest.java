@@ -5,6 +5,7 @@ import com.newfogl.loader.model.Dependency;
 import com.newfogl.loader.model.LoaderTag;
 import com.newfogl.loader.model.ModDescriptor;
 import com.newfogl.loader.preflight.CrossLoaderChecker;
+import com.newfogl.loader.preflight.DependencyChecker;
 import com.newfogl.loader.preflight.DuplicateChecker;
 import com.newfogl.loader.preflight.FatalArbitrationError;
 
@@ -154,6 +155,43 @@ public final class UniversalJarSelfTest {
                 threw = true;
             }
             check("不同 jar 跨加载器同 modId 仍被拦截", threw);
+
+            // 兼容别名回归：Forge 模组可声明多个 [[mods]] 块，
+            // 第二块是别名（如 polymorph_plus 提供 polymorph），依赖别名的模组应能匹配
+            Path aliasDir = temp.resolve("alias-mods");
+            Files.createDirectories(aliasDir);
+            Path aliasJar = aliasDir.resolve("polymorph_plus.jar");
+            writeJar(aliasJar, "META-INF/mods.toml",
+                    "modLoader=\"javafml\"\nloaderVersion=\"[47,)\"\n"
+                            + "[[mods]]\nmodId=\"polymorph_plus\"\nversion=\"1.5.0+1.20.1\"\n"
+                            + "[[mods]]\nmodId=\"polymorph\"\nversion=\"0.49.99+1.20.1\"\n");
+            Path aliasDep = aliasDir.resolve("polymorphic_delight.jar");
+            writeJar(aliasDep, "META-INF/mods.toml",
+                    "modLoader=\"javafml\"\nloaderVersion=\"[47,)\"\n"
+                            + "[[mods]]\nmodId=\"polymorphic_delight\"\nversion=\"1.0.2\"\n"
+                            + "[[dependencies.polymorphic_delight]]\n"
+                            + "modId=\"polymorph\"\nmandatory=true\nversionRange=\"[0.49.10,)\"\n");
+
+            NewFogLogger aliasLogger = new NewFogLogger(temp.resolve("alias.log"));
+            List<ModDescriptor> aliasMods = new MetadataScanner(aliasLogger).scan(aliasDir);
+            aliasLogger.close();
+            ModDescriptor plus = aliasMods.stream()
+                    .filter(m -> "polymorph_plus".equals(m.getModId()))
+                    .findFirst()
+                    .orElse(null);
+            check("多 [[mods]] 块的第二块登记为别名",
+                    plus != null && plus.getAliasModIds().contains("polymorph"));
+
+            NewFogLogger aliasCheckLogger = new NewFogLogger(temp.resolve("alias-check.log"));
+            boolean aliasBlocked = false;
+            try {
+                DependencyChecker.check(aliasMods, aliasCheckLogger);
+            } catch (Exception e) {
+                aliasBlocked = true;
+            } finally {
+                aliasCheckLogger.close();
+            }
+            check("依赖兼容别名的模组不再被误拦", !aliasBlocked);
         } finally {
             deleteTree(temp);
         }

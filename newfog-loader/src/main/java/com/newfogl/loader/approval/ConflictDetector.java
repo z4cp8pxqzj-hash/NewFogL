@@ -176,10 +176,13 @@ public final class ConflictDetector {
                 List<String> pointModIds = new ArrayList<>(pointMods.keySet());
                 List<String> pointOrder = weaveOrder(pointMods.values());
 
-                // 致命 3：同一注入点多个 @Inject，且方法体完全相同（功能重复）
+                // 同注入点多个 @Inject 且方法体完全相同：同一加载器房间内的
+                // 相同 body 是 Forge 生态的合法共存（原生 Forge 按 priority 织入可跑），
+                // pointKey 已含 loader，跨加载器不会被分到同组。
+                // 因此这只做提示（WARNING），绝不拒绝启动——拒绝会误杀正常整合包。
                 if (injects >= 2 && sameInjectBody(pointMods.values())) {
-                    fatal.add(new Conflict(Severity.FATAL, pointEntry.getKey(),
-                            "多个模组在同一注入点写入相同逻辑（功能重复）",
+                    warnings.add(new Conflict(Severity.WARNING, pointEntry.getKey(),
+                            "多个模组在同一注入点写入相同逻辑（功能重复，Forge 内按 priority 共存）",
                             pointModIds, pointOrder));
                     continue;
                 }
@@ -211,7 +214,10 @@ public final class ConflictDetector {
      * @return 分组键
      */
     private static String methodKey(MixinInjection injection) {
-        return injection.targetClass + '#' + injection.targetMethod;
+        // 分组键必须带加载器：三加载器是隔离房间，同 loader 内多个 mod
+        // 对同注入点写入相同逻辑是 Forge 生态的合法共存（原生 Forge 可跑），
+        // 只有跨 loader 的修改才可能真正冲突，绝不能混在一起裁决
+        return injection.loader + '|' + injection.targetClass + '#' + injection.targetMethod;
     }
 
     /**

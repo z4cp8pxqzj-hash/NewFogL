@@ -41,18 +41,21 @@ public final class MixinConfig {
     public final int priority;
     /** refmap 路径，可为空串 */
     public final String refmap;
+    /** 插件类名，可为空串；插件在选中时运行，抛 Error 会打断整轮选择 */
+    public final String plugin;
     /** 配置是否必需；required 的配置缺类属于严重问题 */
     public final boolean required;
 
     private MixinConfig(String source, String packageName, List<String> classes,
                         List<String> serverClasses, int priority, String refmap,
-                        boolean required) {
+                        String plugin, boolean required) {
         this.source = source;
         this.packageName = packageName;
         this.classes = List.copyOf(classes);
         this.serverClasses = List.copyOf(serverClasses);
         this.priority = priority;
         this.refmap = refmap;
+        this.plugin = plugin;
         this.required = required;
     }
 
@@ -77,6 +80,7 @@ public final class MixinConfig {
         String packageName = Json.string(root, "package", "");
         int priority = Json.integer(root, "priority", 1000);
         String refmap = Json.string(root, "refmap", "");
+        String plugin = Json.string(root, "plugin", "");
         boolean required = Json.bool(root, "required", false);
 
         List<String> classes = new ArrayList<>();
@@ -85,7 +89,7 @@ public final class MixinConfig {
         List<String> serverClasses = qualifiedNames(root, "server", packageName);
 
         return new MixinConfig(source, packageName, classes, serverClasses,
-                priority, refmap, required);
+                priority, refmap, plugin, required);
     }
 
     /**

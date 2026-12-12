@@ -119,8 +119,9 @@ public final class LoaderProfile {
      * 判断这个房间能不能在我们的沙盒里跑
      *
      * SRG 基座模式下原版类由共享父按 SRG 定义，Fabric 模组已经预转换，
-     * Mixin 由 NewFog 自己的引擎接入（进程级引擎只能绑定一个房间），
-     * 因此该路径下 mixin 能力视为具备；单房间限制由调用方另行校验。
+     * Mixin 由 NewFog 自己的引擎绑定共享父统一织入（11 号文档 3.1 节，
+     * 共享层一份 Mixin 运行时支持多房间共存），因此该路径下 mixin 能力
+     * 视为具备；多房间配置由 GameBootstrap.prepareMixins 统一登记。
      *
      * @param needs   房间提出的要求；null 视为无要求
      * @param srgMode 是否处于 SRG 基座 + 预转换路径
@@ -133,10 +134,13 @@ public final class LoaderProfile {
         if (needs.mixin && !mixinReady && !srgMode) {
             return false;
         }
-        if (needs.coremod) {
-            // coremod 的字节码补丁还没有任何实现
+        if (needs.coremod && !srgMode) {
+            // 非 SRG 基座路径下没有 coremod 字节码补丁实现，直接判不可跑
             return false;
         }
+        // SRG 基座 + NewFog 自当宿主时，coremod 不阻断：
+        // 由共享层引擎统一尝试织入，未覆盖的 coremod 补丁在运行期告警，
+        // 但不把整个房间判死（强推 Forge 支持，11 号文档 2.6 路线甲）
         if (needs.annotationEntry && !annotationEntryReady) {
             return false;
         }

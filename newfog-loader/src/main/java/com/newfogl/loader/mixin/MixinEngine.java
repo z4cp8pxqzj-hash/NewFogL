@@ -55,6 +55,34 @@ public final class MixinEngine {
     /** 需要过 Mixin 的类（内部名）；为空表示不按名单过滤 */
     private static volatile java.util.Set<String> targets = java.util.Set.of();
 
+    /**
+     * 确保当前环境是客户端侧别
+     *
+     * 说明：
+     *   · 侧别是按环境对象保存的，阶段推进后新环境默认 UNKNOWN
+     *   · 不设的后果是 client 段混入被整批跳过，且只留一条 WARN
+     *   · 每次转换前都设一次，开销是一次字段写入，换来确定性
+     */
+    private static void ensureClientSide() {
+        try {
+            MixinEnvironment.getCurrentEnvironment().setSide(MixinEnvironment.Side.CLIENT);
+        } catch (Throwable t) {
+            // 环境切换由 Mixin 管理，这里读不到不是致命问题；
+            // 但必须报出来，否则侧别问题会再次静默消失
+            System.out.println("[NewFog] 警告: 无法设置 Mixin 侧别: " + t);
+        }
+    }
+
+    /**
+     * 是否正在做配置选择
+     *
+     * 选择过程中会回调插件，插件可能加载类；那些类一旦走进
+     * shouldTransform → couldTransform 就会触发第二轮选择。
+     * Mixin 自己的重入保护在这种嵌套下会让一部分配置停在"未访问"，
+     * 结果是它们永远不会生效。这里用显式状态把嵌套请求挡掉。
+     */
+    private static volatile boolean selecting;
+
     private MixinEngine() {
     }
 
@@ -101,6 +129,10 @@ public final class MixinEngine {
 
         MixinEnvironment environment = MixinEnvironment.getDefaultEnvironment();
         environment.setSide(MixinEnvironment.Side.CLIENT);
+        // MixinBootstrap.init() 会把当前线程推进到 PREINIT，选配置用的是"当前环境"。
+        // 只给 DEFAULT 环境设侧别，PREINIT 仍然是 UNKNOWN，client 段混入会在
+        // 选择阶段被当成"侧别未知"整批跳过（日志里的 unable to detect the current side）
+        MixinEnvironment.getCurrentEnvironment().setSide(MixinEnvironment.Side.CLIENT);
 
         // NewFog 的规则是"要么整条生效，要么拒绝"（11 号文档 3.3 / 3.5）。
         // 根因：Mixin 的 TargetSelectors.validate 只有在 DEBUG_INJECTORS 打开时
@@ -109,6 +141,28 @@ public final class MixinEngine {
         environment.setOption(MixinEnvironment.Option.DEBUG_INJECTORS, true);
         MixinEnvironment.getCurrentEnvironment()
                 .setOption(MixinEnvironment.Option.DEBUG_INJECTORS, true);
+
+        // 统一建材规格（你的坑 1/2）：显式把兼容级别钉在 JAVA_17（= 1.20.1 的
+        // 官方编译目标）。CompatibilityLevel 决定 transformer 用的 ASM API 版本；
+        // 不钉的话 ASM 取默认，JVM 17/21 上可能选错规格，出现
+        // "Unsupported class file major version" 一类的"装不下"。
+        // （注：Option.ASM 在本版本不存在，ASM 版本跟随 CompatibilityLevel。）
+        try {
+            MixinEnvironment.setCompatibilityLevel(MixinEnvironment.CompatibilityLevel.JAVA_17);
+        } catch (Throwable t) {
+            System.out.println("[NewFog] 警告: 显式设置 Mixin 兼容级别失败: " + t.getMessage());
+        }
+
+        // 能拆墙看管线（你的坑 11）：
+        //   DUMP_TARGET_ON_FAILURE - 目标类织入失败时把原始/变换后字节 dump 下来
+        //   DEBUG_EXPORT          - 织入成功的类也导出，方便对照"改前/改后"
+        // 两者都落到 <workDir>/mixin-out 一类确定目录，失败时不用反编译就能看全。
+        environment.setOption(MixinEnvironment.Option.DUMP_TARGET_ON_FAILURE, true);
+        environment.setOption(MixinEnvironment.Option.DEBUG_EXPORT, true);
+        MixinEnvironment.getCurrentEnvironment()
+                .setOption(MixinEnvironment.Option.DUMP_TARGET_ON_FAILURE, true);
+        MixinEnvironment.getCurrentEnvironment()
+                .setOption(MixinEnvironment.Option.DEBUG_EXPORT, true);
 
         Object active = environment.getActiveTransformer();
         if (active instanceof IMixinTransformer) {
@@ -162,24 +216,46 @@ public final class MixinEngine {
         }
         // 登记到当前环境：MixinBootstrap.init() 结束后当前线程是 PREINIT，
         // 静态 Mixins.addConfiguration 会挂到 DEFAULT，转换时选不中
-        MixinEnvironment.getCurrentEnvironment().addConfiguration(name);
-        CONFIGURATIONS.add(name);
+        try {
+            MixinEnvironment.getCurrentEnvironment().addConfiguration(name);
+            CONFIGURATIONS.add(name);
+        } catch (Throwable t) {
+            // 配置登记失败等于这个模组的混入整份不生效，属于功能缺失：
+            // 不静默跳过，直接炸（已按房间剔除别的加载器变体，留下的都是本房间该用的）
+            throw new IllegalStateException("mixin 配置无效: " + name, t);
+        }
     }
 
     /**
      * 这个类是否需要过 Mixin
      *
-     * 名单为空时返回 false：没有审批单或没有目标时，类加载路径完全不受影响。
-     *
      * 文档依据：11 号文档 3.6 节（运行期按审批单执行）
+     *
+     * 说明：
+     *   · 审批名单是"预检时就能解析出的目标"的快速通道
+     *   · 名单之外还要问一次 Mixin：引导型模组的插件会在选中配置时
+     *     动态登记混入（CustomSkinLoader 就是这种），这些目标不可能
+     *     出现在预检名单里；审批关卡仍在 defineClass 之前校验基线字节
+     *   · 引擎未初始化时返回 false，类加载路径完全不受影响
      *
      * @param internalName 类内部名
      * @return 需要处理返回 true
      */
     public static boolean shouldTransform(String internalName) {
-        return transformer != null && !targets.isEmpty()
-                && (targets.contains(internalName)
-                || targets.contains(internalName.replace('/', '.')));
+        if (transformer == null) {
+            return false;
+        }
+        // 选择期间插件会加载自己的类；此时不能反过来再问一次 Mixin，
+        // 否则会触发嵌套选择，把后面一半配置留在"未访问"
+        if (selecting) {
+            return false;
+        }
+        String dotted = internalName.replace('/', '.');
+        if (!targets.isEmpty()
+                && (targets.contains(internalName) || targets.contains(dotted))) {
+            return true;
+        }
+        return couldTransform(internalName);
     }
 
     /**
@@ -197,6 +273,7 @@ public final class MixinEngine {
         if (transformer == null) {
             throw new IllegalStateException("Mixin 引擎尚未初始化");
         }
+        ensureClientSide();
         // Mixin 的 transformClassBytes 以点分名匹配 @Mixin 目标
         String dotted = internalName.replace('/', '.');
         return transformer.transformClassBytes(dotted, dotted, bytes);
@@ -214,10 +291,21 @@ public final class MixinEngine {
         if (transformer == null) {
             return false;
         }
+        ensureClientSide();
         // 与 transform 一致：Mixin 内部按点分名登记目标
         String dotted = internalName.replace('/', '.');
-        return transformer.couldTransformClass(
-                MixinEnvironment.getCurrentEnvironment(), dotted);
+        final boolean outermost = !selecting;
+        if (outermost) {
+            selecting = true;
+        }
+        try {
+            return transformer.couldTransformClass(
+                    MixinEnvironment.getCurrentEnvironment(), dotted);
+        } finally {
+            if (outermost) {
+                selecting = false;
+            }
+        }
     }
 
     /**
@@ -227,6 +315,58 @@ public final class MixinEngine {
      */
     public static List<String> configurations() {
         return List.copyOf(CONFIGURATIONS);
+    }
+
+    /**
+     * 选择状态诊断
+     *
+     * 说明：
+     *   · 登记成功不等于会被选中，Mixin 只处理环境匹配、且未处理过的配置
+     *   · 这里把"还剩几份、其环境是否与当前环境同一实例"直接摊开，
+     *     避免再靠猜判断"某份配置为什么没生效"
+     *
+     * @return 一行诊断文本
+     */
+    public static String selectionState() {
+        if (transformer == null) {
+            return "引擎未初始化";
+        }
+        try {
+            java.util.Set<org.spongepowered.asm.mixin.transformer.Config> configs =
+                    org.spongepowered.asm.mixin.Mixins.getConfigs();
+            MixinEnvironment environment = MixinEnvironment.getCurrentEnvironment();
+            String sample = "";
+            int mismatched = 0;
+            int checked = 0;
+            java.lang.reflect.Field configField =
+                    org.spongepowered.asm.mixin.transformer.Config.class.getDeclaredField("config");
+            configField.setAccessible(true);
+            for (org.spongepowered.asm.mixin.transformer.Config config : configs) {
+                Object mixinConfig = configField.get(config);
+                if (mixinConfig == null) {
+                    continue;
+                }
+                java.lang.reflect.Field envField = mixinConfig.getClass().getDeclaredField("env");
+                envField.setAccessible(true);
+                Object env = envField.get(mixinConfig);
+                checked++;
+                if (env != environment) {
+                    mismatched++;
+                    if (sample.isEmpty()) {
+                        sample = "，样例 " + config.getName() + " 环境="
+                                + (env == null ? "null" : env.getClass().getSimpleName()
+                                + "@" + Integer.toHexString(System.identityHashCode(env)));
+                    }
+                }
+            }
+            return "剩余待选 " + configs.size() + " 份，未访问 "
+                    + org.spongepowered.asm.mixin.Mixins.getUnvisitedCount()
+                    + "，环境不一致 " + mismatched + "/" + checked
+                    + "，当前环境@" + Integer.toHexString(System.identityHashCode(environment))
+                    + sample;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return "诊断失败: " + e;
+        }
     }
 
     /**
