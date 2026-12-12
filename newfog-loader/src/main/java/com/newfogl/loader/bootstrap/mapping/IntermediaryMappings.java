@@ -341,8 +341,8 @@ public final class IntermediaryMappings implements NameMapper {
     // 自检用的只读入口（同包内可见，不对外暴露）
     // ------------------------------------------------------------------
 
-    /** intermediary 类名表，自检取样用 */
-    java.util.Map<String, String> classEntries() {
+    /** intermediary 类名表；自检取样与 MappingResolver 反查共用 */
+    public java.util.Map<String, String> classEntries() {
         return intermediaryToObfClass;
     }
 
