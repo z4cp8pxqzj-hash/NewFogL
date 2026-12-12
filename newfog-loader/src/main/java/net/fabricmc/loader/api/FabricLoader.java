@@ -1,6 +1,7 @@
 package net.fabricmc.loader.api;
 
 import net.fabricmc.api.EnvType;
+import net.fabricmc.loader.api.entrypoint.EntrypointContainer;
 
 import java.io.File;
 import java.nio.file.Path;
@@ -8,6 +9,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * FabricLoader - 加载器实例接口
@@ -60,6 +62,52 @@ public interface FabricLoader {
      * @return 目录
      */
     File getGameDirAsFile();
+
+    /**
+     * 游戏根目录（官方 0.15+ 名字）
+     *
+     * @return 目录
+     */
+    File getGameDirectory();
+
+    /**
+     * 配置目录（官方 0.15+ 名字）
+     *
+     * @return 目录
+     */
+    File getConfigDirectory();
+
+    /**
+     * 原始游戏版本字符串
+     *
+     * @return 例如 1.20.1
+     */
+    String getRawGameVersion();
+
+    /**
+     * 原始启动参数
+     *
+     * 说明：沙盒路径不保存原始启动参数，返回空数组；
+     * 这是明确的"没有"，不是猜出来的参数
+     *
+     * @param hideRealArgs 是否隐藏真实参数（官方语义）
+     * @return 参数数组
+     */
+    String[] getLaunchArguments(boolean hideRealArgs);
+
+    /**
+     * 共享对象表
+     *
+     * @return 进程内共享表
+     */
+    ObjectShare getObjectShare();
+
+    /**
+     * 名字空间映射查询
+     *
+     * @return 映射查询器
+     */
+    MappingResolver getMappingResolver();
 
     /**
      * 配置目录
@@ -147,6 +195,17 @@ public interface FabricLoader {
     <T> List<T> getEntrypoints(String key, Class<T> entrypointClass);
 
     /**
+     * 依次调用某个入口键的全部入口
+     *
+     * @param key             入口键
+     * @param entrypointClass 入口接口
+     * @param consumer        调用器
+     * @param <T>             入口类型
+     */
+    <T> void invokeEntrypoints(String key, Class<T> entrypointClass,
+                               Consumer<? super T> consumer);
+
+    /**
      * 登记一条入口点
      *
      * 由 GameBootstrap 在模组初始化前调用；入口实例由 ModDiscovery 创建后
@@ -181,4 +240,14 @@ public interface FabricLoader {
      * @param containers 已发现的模组容器
      */
     void newfoglRegister(Path gameDir, Collection<ModContainer> containers);
+
+    /**
+     * 安装名字空间映射查询器
+     *
+     * 由 GameBootstrap 在映射表载入后调用；未安装时查询器按
+     * "运行时即官方名"处理类名，成员名查询会明确抛错
+     *
+     * @param resolver 映射查询器
+     */
+    void newfoglRegisterMappingResolver(MappingResolver resolver);
 }

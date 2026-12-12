@@ -1,6 +1,7 @@
 package net.fabricmc.loader.api;
 
 import net.fabricmc.api.EnvType;
+import net.fabricmc.loader.api.entrypoint.EntrypointContainer;
 
 import java.io.File;
 import java.io.IOException;
@@ -15,7 +16,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /**
  * NewFogFabricLoader - FabricLoader 接口的进程内实现
@@ -56,6 +60,12 @@ final class NewFogFabricLoader implements FabricLoader {
     /** 已解析到的游戏实例；游戏构造完成后才有值 */
     private volatile Object gameInstance;
 
+    /** 共享对象表，进程内有效 */
+    private final ObjectShare objectShare = new SimpleObjectShare();
+
+    /** 名字空间映射查询器；未安装时按"运行时即官方名"处理类名 */
+    private volatile MappingResolver mappingResolver = new IdentityMappingResolver();
+
     private NewFogFabricLoader() {
     }
 
@@ -69,6 +79,56 @@ final class NewFogFabricLoader implements FabricLoader {
     @Override
     public File getGameDirAsFile() {
         return getGameDir().toFile();
+    }
+
+    @Override
+    public File getGameDirectory() {
+        return getGameDir().toFile();
+    }
+
+    @Override
+    public File getConfigDirectory() {
+        return getConfigDir().toFile();
+    }
+
+    @Override
+    public String getRawGameVersion() {
+        // 沙盒计划只跑一个游戏版本，运行时版本在部署阶段已确定
+        return "1.20.1";
+    }
+
+    @Override
+    public String[] getLaunchArguments(boolean hideRealArgs) {
+        // 沙盒路径不保存原始启动参数；返回空数组是明确的"没有"
+        return new String[0];
+    }
+
+    @Override
+    public ObjectShare getObjectShare() {
+        return objectShare;
+    }
+
+    @Override
+    public MappingResolver getMappingResolver() {
+        return mappingResolver;
+    }
+
+    @Override
+    public void newfoglRegisterMappingResolver(MappingResolver resolver) {
+        if (resolver != null) {
+            mappingResolver = resolver;
+        }
+    }
+
+    @Override
+    public <T> void invokeEntrypoints(String key, Class<T> entrypointClass,
+                                      Consumer<? super T> consumer) {
+        if (consumer == null) {
+            return;
+        }
+        for (T entrypoint : getEntrypoints(key, entrypointClass)) {
+            consumer.accept(entrypoint);
+        }
     }
 
     @Override
@@ -323,6 +383,147 @@ final class NewFogFabricLoader implements FabricLoader {
                 }
                 return instance;
             }
+        }
+    }
+
+    /**
+     * 共享对象表实现
+     *
+     * 写入时触发 whenAvailable 的等待者，触发后移除，保证只回调一次。
+     */
+    private static final class SimpleObjectShare implements ObjectShare {
+
+        private final Map<String, Object> values = new ConcurrentHashMap<>();
+        private final Map<String, List<BiConsumer<String, Object>>> waiters =
+                new ConcurrentHashMap<>();
+
+        @Override
+        public Object get(String key) {
+            return key == null ? null : values.get(key);
+        }
+
+        @Override
+        public void whenAvailable(String key, BiConsumer<String, Object> consumer) {
+            if (key == null || consumer == null) {
+                return;
+            }
+            Object existing = values.get(key);
+            if (existing != null) {
+                consumer.accept(key, existing);
+                return;
+            }
+            waiters.computeIfAbsent(key, ignored -> new CopyOnWriteArrayList<>())
+                    .add(consumer);
+            // 登记与写入并发时可能错过通知，这里再确认一次
+            Object raced = values.get(key);
+            if (raced != null) {
+                notifyWaiters(key, raced);
+            }
+        }
+
+        @Override
+        public Object put(String key, Object value) {
+            if (key == null) {
+                throw new IllegalArgumentException("ObjectShare 键不能为空");
+            }
+            Object previous = values.put(key, value);
+            notifyWaiters(key, value);
+            return previous;
+        }
+
+        @Override
+        public Object putIfAbsent(String key, Object value) {
+            if (key == null) {
+                throw new IllegalArgumentException("ObjectShare 键不能为空");
+            }
+            Object previous = values.putIfAbsent(key, value);
+            if (previous == null) {
+                notifyWaiters(key, value);
+            }
+            return previous;
+        }
+
+        @Override
+        public Object remove(String key) {
+            return key == null ? null : values.remove(key);
+        }
+
+        /**
+         * 触发某个键的等待者
+         *
+         * @param key   键
+         * @param value 值
+         */
+        private void notifyWaiters(String key, Object value) {
+            List<BiConsumer<String, Object>> list = waiters.remove(key);
+            if (list == null) {
+                return;
+            }
+            for (BiConsumer<String, Object> waiter : list) {
+                waiter.accept(key, value);
+            }
+        }
+    }
+
+    /**
+     * 未安装映射表时的查询器
+     *
+     * 类名：运行时就是官方名，所以官方/当前命名空间原样返回；
+     * intermediary 名字无法翻译时明确报错，不返回猜出来的名字。
+     * 成员名：当前命名空间原样返回，其它命名空间明确报错。
+     */
+    private static final class IdentityMappingResolver implements MappingResolver {
+
+        private static final String CURRENT = "srg";
+
+        @Override
+        public Collection<String> getNamespaces() {
+            return List.of(CURRENT, "official", "intermediary");
+        }
+
+        @Override
+        public String getCurrentRuntimeNamespace() {
+            return CURRENT;
+        }
+
+        @Override
+        public String mapClassName(String namespace, String className) {
+            if (namespace == null || CURRENT.equals(namespace) || "official".equals(namespace)
+                    || "mojang".equals(namespace)) {
+                return className;
+            }
+            throw new IllegalStateException(
+                    "映射表尚未载入，无法把 " + namespace + " 类名翻到运行时: " + className);
+        }
+
+        @Override
+        public String unmapClassName(String namespace, String className) {
+            if (namespace == null || CURRENT.equals(namespace) || "official".equals(namespace)
+                    || "mojang".equals(namespace)) {
+                return className;
+            }
+            throw new IllegalStateException(
+                    "映射表尚未载入，无法把运行时类名翻到 " + namespace + ": " + className);
+        }
+
+        @Override
+        public String mapFieldName(String namespace, String owner, String name,
+                                   String descriptor) {
+            if (namespace == null || CURRENT.equals(namespace)) {
+                return name;
+            }
+            throw new UnsupportedOperationException(
+                    "成员名映射暂不支持: " + namespace + " " + owner + "#" + name);
+        }
+
+        @Override
+        public String mapMethodName(String namespace, String owner, String name,
+                                    String descriptor) {
+            if (namespace == null || CURRENT.equals(namespace)) {
+                return name;
+            }
+            throw new UnsupportedOperationException(
+                    "成员名映射暂不支持: " + namespace + " " + owner + "#" + name);
         }
     }
 }

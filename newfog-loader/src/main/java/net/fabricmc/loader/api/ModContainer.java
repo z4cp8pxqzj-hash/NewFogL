@@ -1,8 +1,10 @@
 package net.fabricmc.loader.api;
 
 import net.fabricmc.loader.api.metadata.ModMetadata;
+import net.fabricmc.loader.api.metadata.ModOrigin;
 
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -50,4 +52,77 @@ public interface ModContainer {
      * @return 找到时返回绝对路径
      */
     Optional<Path> findPath(String path);
+
+    /**
+     * 模组根路径（官方 0.15+ 名字）
+     *
+     * @return 第一个根路径；没有根路径时抛错，不返回 null
+     */
+    default Path getRootPath() {
+        List<Path> roots = getRootPaths();
+        if (roots.isEmpty()) {
+            throw new IllegalStateException(
+                    "模组 " + getMetadata().getId() + " 没有根路径");
+        }
+        return roots.get(0);
+    }
+
+    /**
+     * 取模组内一个文件，找不到直接抛错
+     *
+     * @param path 相对路径
+     * @return 绝对路径
+     */
+    default Path getPath(String path) {
+        return findPath(path).orElseThrow(() -> new IllegalStateException(
+                "模组 " + getMetadata().getId() + " 里没有 " + path));
+    }
+
+    /**
+     * 模组来源
+     *
+     * @return 来源信息
+     */
+    default ModOrigin getOrigin() {
+        List<Path> roots = getRootPaths();
+        return new ModOrigin() {
+            @Override
+            public Kind getKind() {
+                return Kind.PATH;
+            }
+
+            @Override
+            public List<Path> getPaths() {
+                return roots;
+            }
+
+            @Override
+            public String getParentModId() {
+                return null;
+            }
+
+            @Override
+            public String getParentSubLocation() {
+                return null;
+            }
+        };
+    }
+
+    /**
+     * 所属父模组（内嵌 jar）
+     *
+     * @return 非内嵌返回空
+     */
+    default Optional<ModContainer> getContainingMod() {
+        return Optional.empty();
+    }
+
+    /**
+     * 包含的内嵌模组
+     *
+     * @return 没有返回空集合
+     */
+    default Collection<ModContainer> getContainedMods() {
+        return List.of();
+    }
 }

@@ -1,6 +1,6 @@
 package com.newfogl.loader.bootstrap;
 
-import net.fabricmc.loader.api.EntrypointContainer;
+import net.fabricmc.loader.api.entrypoint.EntrypointContainer;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
 
