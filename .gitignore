@@ -59,6 +59,10 @@ runtime-build/
 *.pfx
 *.p12
 
+# ============ 第三方编译期依赖 ============
+# 官方加载器编译期 jar（Forge/Fabric 库），本地/CI 各自下载，不进仓库
+newfog-loader/lib-compile/
+
 # ============ 内置运行环境 ============
 # 允许提交 jlink 生成的运行环境包，其余 zip 仍然忽略
 !newfogl-launcher/resources/runtime/*.zip

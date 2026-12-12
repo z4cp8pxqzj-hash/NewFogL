@@ -1,6 +1,6 @@
 @echo off
-chcp 936 >nul
-title NewFogL 加载器 + 启动器 编译打包
+chcp 437 >nul
+title NewFogL Build + Package Loader
 
 cd /d "%~dp0"
 
@@ -14,37 +14,37 @@ set "MAIN_CLASS=com.newfogl.loader.Main"
 cd /d "%~dp0"
 cls
 echo ========================================
-echo   NewFogL 加载器 + 启动器 编译打包
+echo   NewFogL Build + Package Loader
 echo ========================================
 echo.
 
-REM ============ 第一步：编译加载器 ============
+REM ============ Compile source ============
 echo.
-echo [步骤 1/3] 编译加载器
+echo [Step 1/3] Compile source
 echo.
-call "build.bat" nopause
+call "%~dp0build.bat" nopause
 if errorlevel 1 (
     echo.
-    echo [失败] 加载器编译失败，中止后续流程。
+    echo [ERROR] Compilation failed, cannot continue
     goto ASK
 )
 
-REM ============ 第二步：打包加载器 jar ============
+REM ============ Package jar ============
 if not defined JAVA_HOME (
-    echo [错误] 未设置 JAVA_HOME。
+    echo [ERROR] JAVA_HOME is not set
     goto ASK
 )
 if not exist "%JAVA_HOME%\bin\jar.exe" (
-    echo [错误] JAVA_HOME 下找不到 jar.exe: %JAVA_HOME%\bin\jar.exe
+    echo [ERROR] jar.exe not found under JAVA_HOME: %JAVA_HOME%\bin\jar.exe
     goto ASK
 )
 if not exist "%CLASSES%\com\newfogl\loader\Main.class" (
-    echo [错误] 找不到 Main.class，加载器可能没有编译成功。
+    echo [ERROR] Main.class not found, please compile source first
     goto ASK
 )
 
 echo.
-echo [步骤 2/3] 打包加载器 jar
+echo [Step 2/3] Package jar
 echo.
 if not exist "%JAR_EMBED_DIR%" mkdir "%JAR_EMBED_DIR%"
 if not exist "%JAR_OUT_DIR%" mkdir "%JAR_OUT_DIR%"
@@ -53,52 +53,49 @@ if exist "%JAR_EMBED_DIR%\%JAR_NAME%" del /f /q "%JAR_EMBED_DIR%\%JAR_NAME%"
 if exist "%JAR_OUT_DIR%\%JAR_NAME%" del /f /q "%JAR_OUT_DIR%\%JAR_NAME%"
 
 echo JDK:    %JAVA_HOME%
-echo 源目录: %CLASSES%
-echo 嵌入源: %JAR_EMBED_DIR%\%JAR_NAME%
-echo 输出:   %JAR_OUT_DIR%\%JAR_NAME%
+echo Input: %CLASSES%
+echo Embed: %JAR_EMBED_DIR%\%JAR_NAME%
+echo Output: %JAR_OUT_DIR%\%JAR_NAME%
 echo.
 
 "%JAVA_HOME%\bin\jar.exe" --create --file "%JAR_EMBED_DIR%\%JAR_NAME%" --main-class %MAIN_CLASS% -C "%CLASSES%" .
 if errorlevel 1 (
     echo.
-    echo [失败] 打包失败。
+    echo [ERROR] Packaging failed
     goto ASK
 )
 
-REM ============ 第三步：编译启动器 ============
+REM ============ Build executable ============
 echo.
-echo [步骤 3/3] 编译启动器（CMake 会把加载器 jar 嵌入 exe）
+echo [Step 3/3] Use CMake to pack jar into exe
 echo.
-call "buildNewFogL.bat" nopause
+call "%~dp0buildNewFogL.bat" nopause
 if errorlevel 1 (
     echo.
-    echo [失败] 启动器编译失败。
+    echo [ERROR] Build failed
     goto ASK
 )
 
-REM 启动器编译完成后 Release 目录已存在，再放一份 jar 便于直接核对
+REM Copy the packaged jar to the Release output dir
 copy /y "%JAR_EMBED_DIR%\%JAR_NAME%" "%JAR_OUT_DIR%\%JAR_NAME%" >nul
 
-REM ============ 结果 ============
+REM ============ Complete ============
 for %%A in ("%JAR_OUT_DIR%\%JAR_NAME%") do set "JAR_SIZE=%%~zA"
-set /a JAR_MB=%JAR_SIZE% / 1048576
-
 echo.
 echo ========================================
-echo   全部成功
+echo   Build complete
 echo ========================================
 echo.
-echo 加载器 jar: %JAR_OUT_DIR%\%JAR_NAME%
-echo jar 大小:   %JAR_SIZE% 字节（约 %JAR_MB% MB）
-echo 启动器 exe: newfogl-launcher\build\Release\NewFogL.exe
-echo 主类:       %MAIN_CLASS%
+echo jar size: %JAR_SIZE% bytes
+echo exe path: newfogl-launcher\build\Release\NewFogL.exe
+echo main class: %MAIN_CLASS%
 echo.
-echo 说明: %JAR_EMBED_DIR%\%JAR_NAME% 已被 CMake 嵌入 exe，
-echo       首次启动会自动释放到 ^<exe目录^>\NewFogL\core\newfog-loader.jar。
+echo Embed: %JAR_EMBED_DIR%\%JAR_NAME% packed into exe by CMake
+echo       Released to ^<exe dir^>\NewFogL\core\newfog-loader.jar on first launch
 
 :ASK
 echo.
-choice /c RQ /n /m "[R] 重新编译并打包    [Q] 退出 "
+choice /c RQ /n /m "[R] Rebuild again    [Q] Quit "
 if errorlevel 2 exit /b 0
 if errorlevel 1 goto START
 goto ASK

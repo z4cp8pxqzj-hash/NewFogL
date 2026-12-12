@@ -1,30 +1,30 @@
 @echo off
 setlocal enabledelayedexpansion
-chcp 936 >nul
-title NewFogL 启动器编译
+chcp 437 >nul
+title NewFogL Build
 
 echo ========================================
-echo   NewFogL 启动器编译
+echo   NewFogL Build
 echo ========================================
 echo.
 
-REM ============ 定位启动器项目目录 ============
+REM ============ Project path ============
 set "PROJECT_DIR=%~dp0newfogl-launcher\"
 
 if not exist "!PROJECT_DIR!CMakeLists.txt" (
-    echo [错误] 找不到 CMakeLists.txt
+    echo [ERROR] CMakeLists.txt not found
     echo.
-    echo 期望路径: !PROJECT_DIR!CMakeLists.txt
-    echo 请确认 newfogl-launcher\CMakeLists.txt 存在
+    echo Current path: !PROJECT_DIR!CMakeLists.txt
+    echo Please check newfogl-launcher\CMakeLists.txt
     echo.
     pause
     exit /b 1
 )
 
-echo [信息] 项目目录: !PROJECT_DIR!
+echo [INFO] Project dir: !PROJECT_DIR!
 echo.
 
-REM ============ 找 cmake ============
+REM ============ Find cmake ============
 set "CMAKE_EXE="
 set "VS_GENERATOR="
 set "VS_MAJOR="
@@ -55,17 +55,17 @@ if defined VSWHERE (
 
 :cmake_found
 if not defined CMAKE_EXE (
-    echo [错误] 找不到 cmake
+    echo [ERROR] cmake not found
     pause
     exit /b 1
 )
 if not exist "%CMAKE_EXE%" (
-    echo [错误] cmake 路径无效: %CMAKE_EXE%
+    echo [ERROR] Invalid cmake path: %CMAKE_EXE%
     pause
     exit /b 1
 )
 
-echo [信息] cmake: %CMAKE_EXE%
+echo [INFO] cmake: %CMAKE_EXE%
 
 if "%VS_MAJOR%"=="18" set "VS_GENERATOR=Visual Studio 18 2026"
 if "%VS_MAJOR%"=="17" set "VS_GENERATOR=Visual Studio 17 2022"
@@ -74,64 +74,64 @@ if "%VS_MAJOR%"=="15" set "VS_GENERATOR=Visual Studio 15 2017"
 
 cd /d "!PROJECT_DIR!"
 
-REM ============ 全量清理旧 build ============
+REM ============ Clean old build ============
 if exist "build" (
-    echo [信息] 全量清理编译缓存: build
+    echo [INFO] Cleaning old build dir: build
     rmdir /s /q build
 )
 if exist "build" (
-    echo [错误] 无法清空 build 目录，可能仍被占用
+    echo [ERROR] Failed to delete build dir
     pause
     exit /b 1
 )
 
-REM ============ 配置 ============
+REM ============ Configure ============
 echo.
-echo [步骤1] 配置 CMake 工程
+echo [Step 1] Configure CMake
 if defined VS_GENERATOR (
-    echo [信息] generator: !VS_GENERATOR!
+    echo [INFO] generator: !VS_GENERATOR!
     "%CMAKE_EXE%" -B build -G "!VS_GENERATOR!" -A x64
 ) else (
     "%CMAKE_EXE%" -B build
 )
 if errorlevel 1 (
     echo.
-    echo [失败] CMake 配置失败
+    echo [ERROR] CMake configuration failed
     pause
     exit /b 1
 )
 
-REM ============ 编译 ============
+REM ============ Build ============
 echo.
-echo [步骤2] 编译
+echo [Step 2] Build
 "%CMAKE_EXE%" --build build --config Release
 if errorlevel 1 (
     echo.
-    echo [失败] 编译失败
+    echo [ERROR] Build failed
     pause
     exit /b 1
 )
 
-REM ============ 代码签名 ============
-REM 证书缺失或签名失败只提示，不让整个构建失败：
-REM 干净克隆的机器上本来就没有证书，照样要能编出可用的 exe
+REM ============ Sign & publish ============
+REM Sign failure does not block publishing, only warns
+REM Unsigned exe still works normally
 echo.
-echo [步骤3] 代码签名
+echo [Step 3] Sign and publish
 set "NEWFOGL_SIGN_NOPAUSE=1"
 call "%~dp0sign.bat" "!PROJECT_DIR!build\Release\NewFogL.exe"
 if errorlevel 1 (
-    echo [警告] 签名未完成，exe 保持未签名状态
-    echo         先执行 sign.bat cert 生成证书，或放入正式证书后重试
+    echo [WARN] Signing exe failed, skipped
+    echo        Please check sign.bat certificate configuration
 ) else (
-    echo [完成] 已签名并通过校验
+    echo [INFO] Signing done
 )
 
 echo.
 echo ========================================
-echo   编译成功
+echo   Build complete
 echo ========================================
 echo.
-echo 输出: !PROJECT_DIR!build\Release\NewFogL.exe
+echo Output: !PROJECT_DIR!build\Release\NewFogL.exe
 echo.
 
 if not "%~1"=="nopause" pause
