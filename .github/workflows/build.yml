@@ -1,0 +1,97 @@
+name: Build Release
+
+# 触发：推送 v* 标签 或 手动触发
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      JAVA_HOME: ${{ github.workspace }}\jdk21
+    steps:
+      # 1) 拉取仓库（含 Qt 静态库 + lib-compile + 资源）
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      # 2) 安装 JDK21（编译 Java 加载器用，--release 17 产物兼容 JRE17）
+      - name: 安装 JDK21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # 3) 编译 Java 加载器（javac 直接编译，无 Maven/Gradle，按 build.bat 逻辑）
+      #    路径均以仓库根为基准：newfog-loader\src\main\java 等
+      - name: 编译 Java 加载器
+        shell: cmd
+        run: |
+          set "SRC_DIR=newfog-loader\src\main\java"
+          set "OUT_DIR=newfog-loader\build\classes"
+          set "LIB_DIR=newfog-loader\lib"
+          set "COMPILE_LIB_DIR=newfog-loader\lib-compile"
+          set "RES_DIR=newfog-loader\src\main\resources"
+          set "BUILD_DIR=newfog-loader\build"
+          if exist "%BUILD_DIR%" rmdir /s /q "%BUILD_DIR%"
+          mkdir "%OUT_DIR%"
+          del /f /q "%TEMP%\newfogl-sources.txt" 2>nul
+          dir /s /b "%SRC_DIR%\*.java" > "%TEMP%\newfogl-sources.txt"
+          if errorlevel 1 exit /b 1
+          rem 编译期 classpath：lib\*（+ lib-compile\* 仅编译期，不打进 jar）
+          set "COMPILE_CP=%LIB_DIR%\*"
+          if exist "%COMPILE_LIB_DIR%\*.jar" set "COMPILE_CP=%COMPILE_CP%;%COMPILE_LIB_DIR%\*"
+          javac --release 17 -encoding UTF-8 -proc:none -cp "%COMPILE_CP%" -d "%OUT_DIR%" @"%TEMP%\newfogl-sources.txt"
+          if errorlevel 1 exit /b 1
+          rem 解包运行期依赖（asm + sponge-mixin）到 build\classes，避免运行时 NoClassDefFoundError
+          pushd "%OUT_DIR%"
+          for %%J in ("%LIB_DIR%\*.jar") do jar xf "%%~fJ"
+          popd
+          rem 复制 src\main\resources 到 classes
+          if exist "%RES_DIR%" xcopy "%RES_DIR%\*" "%OUT_DIR%\" /E /I /Y >nul
+
+      # 4) 打包 loader jar 并放到 exe 内嵌资源位置
+      - name: 打包 newfog-loader.jar
+        shell: cmd
+        run: |
+          set "OUT=newfogl-launcher\resources\loader\newfog-loader.jar"
+          if exist "%OUT%" del "%OUT%"
+          jar --create --file "%OUT%" --main-class com.newfogl.loader.Main -C newfog-loader\build\classes .
+
+      # 5) 编译 C++ 启动器（Qt 静态库在仓库内，CMake 默认路径可命中）
+      - name: 配置 CMake
+        working-directory: newfogl-launcher
+        shell: cmd
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: 编译 Release exe
+        working-directory: newfogl-launcher
+        shell: cmd
+        run: cmake --build build --config Release
+
+      # 6) 打包发布（exe + 内置资源目录）
+      - name: 打包发布
+        shell: pwsh
+        run: |
+          $src = "newfogl-launcher\build\Release"
+          $stage = "${{ runner.temp }}\stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "$src\NewFogL.exe" $stage -Force
+          Copy-Item "newfogl-launcher\resources\*" $stage -Recurse -Force
+          Compress-Archive -Path "$stage\*" -DestinationPath "newfogl-release.zip" -Force
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: newfogl-release
+          path: newfogl-release.zip
+
+      # 7) 创建/更新 GitHub Release
+      - name: 发布 Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: newfogl-release.zip
+          generate_release_notes: true
