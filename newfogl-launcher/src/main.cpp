@@ -19,6 +19,7 @@
 #include "core/PathResolver.h"
 #include "core/RuntimeDeployer.h"
 #include "core/RuntimeCatalog.h"
+#include "app/Daemon.h"
 #include "java/JavaResolver.h"
 #include "ui/DisclaimerDialog.h"
 #include "ui/MainWindow.h"
@@ -57,6 +58,15 @@ Q_IMPORT_PLUGIN(QModernWindowsStylePlugin)
  * @since 1.0.0
  */
 int main(int argc, char *argv[]) {
+    // ===== 后台模式 =====
+    // 玩家点"启动"后，界面进程会用 DETACHED_PROCESS 拉起本 exe 的 --daemon 分支，
+    // 由它跑完整启动流程并看护游戏。界面可以立刻关闭，游戏不受影响。
+    // 必须放在单实例检测与 QApplication 之前：后台进程不建窗口，
+    // 也不能被界面的单实例锁挡住（两者会同时存在）。
+    if (NewFogL::Daemon::isDaemonMode(argc, argv)) {
+        return NewFogL::Daemon::run(argc, argv);
+    }
+
     // ===== 单实例检测 =====
     // 必须放在 QApplication 之前：静态 Qt 构造要加载平台插件，耗时几百毫秒，
     // 锁放在它后面的话，用户在这段时间再点一次 exe，第二个进程会先把 Qt

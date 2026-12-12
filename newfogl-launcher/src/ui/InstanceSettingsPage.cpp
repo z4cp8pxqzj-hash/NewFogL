@@ -398,8 +398,14 @@ void InstanceSettingsPage::setupUi() {
     });
 
     connect(browsePage_, &ModBrowserPage::backRequested, this, [this]() {
-        // 走导航行而不是直接 setCurrentWidget，让侧边底片也滑回“Mod 管理”
-        navList_->setCurrentRow(2);
+        // 进入下载页时用 setCurrentWidget 不改变导航行，currentRow 仍停在 2，
+        // 若再 setCurrentRow(2) 设相同值不会发射 currentRowChanged，返回按钮就失效。
+        // 所以导航行已停在 Mod 管理(2) 时直接切回该页 widget。
+        if (navList_->currentRow() == 2) {
+            pageStack_->setCurrentWidget(modPage_);
+        } else {
+            navList_->setCurrentRow(2);
+        }
     });
 
     connect(browsePage_, &ModBrowserPage::modDownloaded,

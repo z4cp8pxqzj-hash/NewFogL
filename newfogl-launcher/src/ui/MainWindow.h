@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FramelessWindow.h"
+#include <QByteArray>
 #include <QLabel>
 #include <QPushButton>
 #include <QStackedWidget>
@@ -148,6 +149,20 @@ private:
     void startGameDownload(const QString& instanceName);
 
     /**
+     * 开始跟随后台进程日志
+     *
+     * 说明：
+     *   · 启动流程已经交给 --daemon 进程，界面不再拿到输出回调
+     *   · 这里从日志文件末尾开始读增量，保证界面还能看到启动进度
+     */
+    void startDaemonLogFollow();
+
+    /**
+     * 读取后台日志的新增内容并追加到日志页
+     */
+    void pollDaemonLog();
+
+    /**
      * 返回当前"启动"分支的首页
      *
      * 条款未同意时是条款页，同意后是日志页
@@ -228,6 +243,10 @@ private:
     bool disclaimerAgreed_ = false;   // 本次运行是否已同意条款
     bool launching_ = false;          // 是否有启动或下载流程正在执行
 
+    QTimer *daemonLogTimer_ = nullptr;    // 跟随后台进程日志的定时器
+    qint64 daemonLogRead_ = 0;            // 已读到的字节位置
+    QByteArray daemonLogRest_;            // 最后一行未读完的字节
+
     QPixmap backgroundPixmap_;        // 当前背景原图，空表示无背景
     QPixmap backgroundSource_;        // 按模糊参数处理后的背景图
     QPixmap backgroundCache_;         // 按窗口尺寸缩放后的背景图
@@ -242,4 +261,6 @@ private:
 
     QTimer *memoryTimer_ = nullptr;   // 运行时内存复查定时器
     bool    memoryWarned_ = false;    // 是否已就低内存提醒过，避免反复弹窗
+    QTimer *runCheckTimer_ = nullptr; // 实例运行检测定时器（按实例锁，防重复启动）
+    bool    lastInstanceRunning_ = false; // 上次探测到的运行状态（驱动进度条切换）
 };

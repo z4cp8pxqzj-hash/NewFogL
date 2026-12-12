@@ -59,6 +59,10 @@ void Sidebar::updateButtonTexts() {
         btnLaunch_->setText("正在启动...");
         btnLaunch_->setEnabled(false);
         btnLaunch_->setToolTip(QString());
+    } else if (instanceRunning_) {
+        btnLaunch_->setText("游戏运行中");
+        btnLaunch_->setEnabled(false);
+        btnLaunch_->setToolTip("该实例已在运行，请勿重复启动");
     } else if (!launchAllowed_) {
         btnLaunch_->setText("请先阅读并同意声明");
         btnLaunch_->setEnabled(false);
@@ -83,6 +87,11 @@ void Sidebar::updateButtonTexts() {
 
 void Sidebar::setLaunching(bool launching) {
     launching_ = launching;
+    updateButtonTexts();
+}
+
+void Sidebar::setInstanceRunning(bool running) {
+    instanceRunning_ = running;
     updateButtonTexts();
 }
 

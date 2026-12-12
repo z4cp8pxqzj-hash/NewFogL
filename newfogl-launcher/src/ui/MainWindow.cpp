@@ -29,6 +29,8 @@
 #include <cmath>
 #include <memory>
 #include "app/LaunchFlow.h"
+#include "app/Daemon.h"
+#include "fs/InstanceRunLock.h"
 #include "resource/GameDownloader.h"
 #include "core/Config.h"
 #include "core/PathResolver.h"
@@ -88,7 +90,7 @@ double easeOutBack(double t) {
  * 职责：
  *   · 构建顶部渐变标题栏与左右分栏布局
  *   · 绑定标题栏按钮与侧边栏导航信号，调度页面切换
- *   · handleLaunch：未登录先引导登录，后台线程调用 LaunchFlow::run
+ *   · handleLaunch：未登录先引导登录，随后拉起脱离的后台启动进程（--daemon）
  *   · startGameDownload：后台下载游戏文件，进度同步到状态条
  *   · animatePageSwitch：幕布合上→背后切页→按 PCL 参数斜向掀开
  *   · 读取并回写窗口大小
@@ -153,6 +155,27 @@ MainWindow::MainWindow(QWidget *parent) : FramelessWindow(parent) {
     memoryTimer_->setTimerType(Qt::VeryCoarseTimer);
     connect(memoryTimer_, &QTimer::timeout, this, [this]() { checkMemoryRealtime(); });
     memoryTimer_->start(30000);
+
+    // 实例运行检测：按实例加锁，防止重复启动第二个实例，并驱动进度条。
+    // 后台启动进程（--daemon）在看护游戏期间持有一个命名互斥体：
+    //   · 游戏运行中 → 置灰"启动"按钮，进度条保持忙碌动画
+    //   · 游戏退出   → 恢复按钮，进度条隐藏
+    // 探测很快（只查内核对象），1 秒一次足够及时，又不增加可见负担。
+    // 进度条只在状态翻转时切换（running 变/不变），避免每秒重置提示轮换。
+    runCheckTimer_ = new QTimer(this);
+    connect(runCheckTimer_, &QTimer::timeout, this, [this]() {
+        const QString name = sidebar_ ? sidebar_->currentInstance() : QString();
+        const bool running = !name.isEmpty()
+            && NewFogL::InstanceRunLock::isRunning(name.toStdString());
+        if (sidebar_) sidebar_->setInstanceRunning(running);
+
+        if (running != lastInstanceRunning_) {
+            lastInstanceRunning_ = running;
+            // 游戏启动/运行期间显示忙碌进度条；游戏退出后隐藏
+            logPanel_->setLaunching(running, name);
+        }
+    });
+    runCheckTimer_->start(1000);
 }
 
 void MainWindow::showEvent(QShowEvent *event) {
@@ -592,6 +615,12 @@ void MainWindow::handleLaunch(const QString& instanceName) {
         logPanel_->appendLog("已有启动流程在进行中，请等待当前流程结束。");
         return;
     }
+
+    // 按实例锁：当前实例已在后台运行时，禁止再次拉起，杜绝第二个实例
+    if (NewFogL::InstanceRunLock::isRunning(instanceName.toStdString())) {
+        logPanel_->appendLog("实例 [" + instanceName + "] 已在运行，请勿重复启动。");
+        return;
+    }
     launching_ = true;
     sidebar_->setLaunching(true);
 
@@ -610,134 +639,97 @@ void MainWindow::handleLaunch(const QString& instanceName) {
 
     logPanel_->appendLog("准备启动实例: " + instanceName);
 
-    // 线程持弱引用：窗口提前销毁时不再访问已释放对象
-    QPointer<MainWindow> self(this);
+    // 从这里开始不再在界面进程里跑启动流程：
+    // 界面只负责拉起一个脱离的后台进程，游戏与加载器都归它看护。
+    // 界面进程退出（玩家关窗）不会带走游戏，这正是"可以随时关闭"的前提。
+    std::string spawnError;
+    if (!NewFogL::Daemon::spawnDetached(instanceName.toStdString(), spawnError)) {
+        launching_ = false;
+        sidebar_->setLaunching(false);
+        logPanel_->setLaunching(false);
+        logPanel_->appendLog("[错误] 未能拉起后台启动进程: "
+                             + QString::fromStdString(spawnError));
 
-    QThread *thread = QThread::create([self, instanceName, hideOnLaunch, minimizeOnLaunch]() {
-        // 加载器写出的多版本报告路径；保存到线程结束再交给 UI 线程
-        std::string multiVersionReport;
+        NFDialog dialog("启动失败",
+                        QString::fromStdString(spawnError)
+                            + "\n\n请检查启动器日志 logs\\launcher.log。",
+                        false, this, "知道了", "");
+        dialog.exec();
+        return;
+    }
 
-        // 超时弹窗选择"强制关闭"时置 true，LaunchFlow 的守护线程负责终止进程树
-        auto abortFlag = std::make_shared<std::atomic<bool>>(false);
+    logPanel_->appendLog("后台启动进程已拉起，正在启动实例: " + instanceName);
+    logPanel_->appendLog("游戏由后台进程看护，启动器可以随时关闭。");
+    logPanel_->appendLog("后台日志: "
+                         + QString::fromStdString(NewFogL::Daemon::logFilePath()));
 
-        try {
-            NewFogL::LaunchFlow::run(instanceName.toStdString(), [self](const std::string& msg) {
-                if (!self) return;
-                const QString qmsg = QString::fromStdString(msg);
-                QMetaObject::invokeMethod(self, [self, qmsg]() {
-                    if (!self) return;
-                    self->logPanel_->appendLog(qmsg);
-                }, Qt::QueuedConnection);
-            }, [self, instanceName](const std::string& reason) {
-                // 运行环境缺失：切回 UI 线程弹窗，并直达实例的 Java 设置
-                // 文档依据：04 号文档 13.8 节
-                if (!self) return;
+    // 进度不再来自进程回调，改为跟随守护进程写出的日志文件。
+    // 进度条由实例运行锁驱动：游戏运行期间保持忙碌动画，游戏退出后隐藏
+    startDaemonLogFollow();
 
-                const QString detail = QString::fromStdString(reason).trimmed();
-                QMetaObject::invokeMethod(self, [self, instanceName, detail]() {
-                    if (!self) return;
+    launching_ = false;
+    sidebar_->setLaunching(false);
 
-                    QString shown = detail.isEmpty()
-                        ? QStringLiteral("未找到模块完整的 Java 17 / 21。")
-                        : detail;
+    // 启动后隐藏的方案在没有托盘的情况下会让玩家找不到窗口，
+    // 这里统一退化为最小化，保证随时能关掉启动器
+    if (hideOnLaunch || minimizeOnLaunch) {
+        showMinimized();
+    }
+}
 
-                    // 完整路径可能很长，弹窗只显示前 300 个字符，
-                    // 完整原因已经写进 launcher.log
-                    if (shown.size() > 300) {
-                        shown = shown.left(300)
-                              + QStringLiteral("\n（完整内容见 launcher.log）");
-                    }
+void MainWindow::startDaemonLogFollow() {
+    const QString path = QString::fromStdString(NewFogL::Daemon::logFilePath());
 
-                    self->logPanel_->appendLog(
-                        QStringLiteral("[环境] 运行环境缺失：") + shown);
+    // 从文件末尾开始：上一次会话的日志不该一次性灌进面板
+    const QFileInfo info(path);
+    daemonLogRead_ = info.exists() ? info.size() : 0;
+    daemonLogRest_.clear();
 
-                    QString message = QStringLiteral(
-                        "当前 Java 环境没有通过模块体检，游戏无法启动。\n\n"
-                        "原因：\n");
-                    message += shown;
-                    message += QStringLiteral(
-                        "\n\n可以这样处理：\n"
-                        "1. 打开“实例设置 → Java”，为当前实例选择 Java 17 "
-                        "或填入可用的 java.exe；\n"
-                        "2. 或打开“设置 → Java 运行环境”，检查内置 "
-                        "JRE 17 / 21 是否完整；\n"
-                        "3. 也可以安装完整 JDK 17（Temurin）后重新选择。");
+    if (daemonLogTimer_ == nullptr) {
+        daemonLogTimer_ = new QTimer(this);
+        daemonLogTimer_->setInterval(500);
+        connect(daemonLogTimer_, &QTimer::timeout, this, &MainWindow::pollDaemonLog);
+    }
+    daemonLogTimer_->start();
+}
 
-                    NFDialog dialog(
-                        "运行环境缺失", message,
-                        false, self, "实例设置", "知道了");
-                    if (dialog.exec() == QDialog::Accepted) {
-                        self->sidebar_->hide();
-                        self->instanceSettingsPage_->setInstanceName(instanceName);
-                        self->contentArea_->layout()->activate();
-                        self->animatePageSwitch(self->instanceSettingsPage_);
-                        self->selectNav(false);
-                    }
-                }, Qt::QueuedConnection);
-            }, [&multiVersionReport](const std::string& path) {
-                // 报告解析与弹窗都放到 UI 线程，这里只记录路径
-                multiVersionReport = path;
-            }, [self](int percent, const std::string& stage) {
-                // 加载器阶段与 PROGRESS 行驱动进度条；回调来自读取线程，
-                // 必须切回 UI 线程再碰控件
-                if (!self) return;
-                const QString qstage = QString::fromStdString(stage);
-                QMetaObject::invokeMethod(self, [self, percent, qstage]() {
-                    if (!self) return;
-                    self->logPanel_->setLaunchProgress(percent, qstage);
-                }, Qt::QueuedConnection);
-            }, [self, abortFlag]() {
-                // 超时弹窗：继续等待不打断流程，强制关闭交给守护线程处理
-                if (!self) return;
-                QMetaObject::invokeMethod(self, [self, abortFlag]() {
-                    if (!self) return;
-                    NFDialog dialog(
-                        "启动时间异常",
-                        "当前启动时间异常过长，可能发生死锁。\n\n"
-                        "建议先检查日志，或直接强制关闭游戏。\n\n"
-                        "是否继续等待？",
-                        false, self, "强制关闭", "继续等待");
-                    if (dialog.exec() == QDialog::Accepted) {
-                        abortFlag->store(true);
-                        self->logPanel_->appendLog(
-                            "[警告] 已请求强制关闭，等待进程退出...");
-                    }
-                }, Qt::QueuedConnection);
-            }, abortFlag);
-        } catch (...) {
-            QMetaObject::invokeMethod(self, [self]() {
-                if (self) {
-                    self->logPanel_->appendLog("[严重错误] 启动线程发生未知异常，已被拦截。");
-                }
-            }, Qt::QueuedConnection);
+void MainWindow::pollDaemonLog() {
+    QFile file(QString::fromStdString(NewFogL::Daemon::logFilePath()));
+    if (!file.open(QIODevice::ReadOnly)) {
+        return;
+    }
+
+    // 文件比已读位置还短：守护进程开了新会话重写了日志，从头再来
+    if (file.size() < daemonLogRead_) {
+        daemonLogRead_ = 0;
+        daemonLogRest_.clear();
+    }
+    if (!file.seek(daemonLogRead_)) {
+        return;
+    }
+
+    const QByteArray chunk = file.readAll();
+    daemonLogRead_ = file.pos();
+    if (chunk.isEmpty()) {
+        return;
+    }
+
+    // 只解码"完整行"：按字节找换行，避免多字节中文被切成两半
+    QByteArray buffer = daemonLogRest_ + chunk;
+    const int cut = buffer.lastIndexOf('\n');
+    if (cut < 0) {
+        daemonLogRest_ = buffer;
+        return;
+    }
+    daemonLogRest_ = buffer.mid(cut + 1);
+
+    const QStringList lines =
+        QString::fromUtf8(buffer.left(cut)).split('\n', Qt::SkipEmptyParts);
+    for (const QString& line : lines) {
+        if (!line.trimmed().isEmpty()) {
+            logPanel_->appendLog(line);
         }
-
-        QMetaObject::invokeMethod(self, [self, instanceName, multiVersionReport,
-                                          hideOnLaunch, minimizeOnLaunch]() {
-            if (!self) return;
-            self->launching_ = false;
-            self->sidebar_->setLaunching(false);
-            self->logPanel_->setLaunching(false);
-            self->logPanel_->appendLog("流程结束。");
-
-            // 启动期间隐藏或最小化的窗口在这里恢复
-            if (hideOnLaunch || minimizeOnLaunch) {
-                self->showNormal();
-                self->raise();
-                self->activateWindow();
-            }
-
-            // 预检发现重复版本：进程已经退出，这里再弹选择框
-            if (!multiVersionReport.empty()) {
-                self->showMultiVersionDialog(
-                    instanceName,
-                    QString::fromStdString(multiVersionReport));
-            }
-        }, Qt::QueuedConnection);
-    });
-
-    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    }
 }
 
 void MainWindow::startGameDownload(const QString& instanceName) {

@@ -72,6 +72,16 @@ public:
     void setLaunching(bool launching);
 
     /**
+     * 设置当前实例是否正在运行
+     *
+     * 实例在后台运行期间锁死启动按钮，杜绝重复启动第二个实例。
+     * 由 MainWindow 周期性探测（fs/InstanceRunLock）后调用。
+     *
+     * @param running true 表示当前实例正在运行
+     */
+    void setInstanceRunning(bool running);
+
+    /**
      * 重新读取全局配置，刷新登录徽标、玩家名与头像
      *
      * 登录成功或退出登录后由 Sidebar 自身或 MainWindow 调用
@@ -100,6 +110,7 @@ private:
     QString currentInstanceName_;   // 当前选中实例名
     bool    launchAllowed_ = true;  // 是否允许启动（条款未同意时锁定）
     bool    launching_ = false;     // 是否有启动流程正在进行
+    bool    instanceRunning_ = false; // 当前实例是否正在后台运行（按实例锁）
 
     NFButton*    btnLogin_       = nullptr;  // "正版登录"/"未登录" 入口
     QLabel*      userNameLabel_  = nullptr;  // 玩家名显示

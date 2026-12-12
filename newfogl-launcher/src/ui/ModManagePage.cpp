@@ -993,9 +993,12 @@ void ModManagePage::openLocation(const QListWidgetItem* item) {
     if (!item) return;
     const QString path = item->data(kRoleFilePath).toString();
     if (!QFileInfo::exists(path)) return;
-    // 资源管理器 /select 直接定位并高亮文件本身
-    QProcess::startDetached("explorer.exe",
-                            QStringList() << QString("/select,\"%1\"").arg(path));
+    // "打开所在位置"应打开该 mod 所在目录，而不是 /select 定位单个文件：
+    // 文件被禁用/重命名时 /select 定位会失败并回退打开随机目录。
+    const QFileInfo info(path);
+    const QString dirPath = info.absolutePath();
+    if (!QDir(dirPath).exists()) return;
+    QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
 }
 
 void ModManagePage::handleRowAction(const QString& action, QListWidgetItem* item) {

@@ -32,6 +32,8 @@ set(SOURCES
     src/core/PathResolver.cpp
     src/core/RuntimeDeployer.h
     src/core/RuntimeDeployer.cpp
+    src/core/RuntimeCatalog.h
+    src/core/RuntimeCatalog.cpp
     src/core/Config.h
     src/core/Config.cpp
     src/core/Sha1.h
@@ -66,6 +68,8 @@ set(SOURCES
     src/fs/FileLock.cpp
     src/fs/Junction.h
     src/fs/Junction.cpp
+    src/fs/InstanceRunLock.h
+    src/fs/InstanceRunLock.cpp
 
     src/process/ProcessKiller.h
     src/process/ProcessKiller.cpp
@@ -116,6 +120,8 @@ set(SOURCES
 
     src/app/LaunchFlow.h
     src/app/LaunchFlow.cpp
+    src/app/Daemon.h
+    src/app/Daemon.cpp
 
     src/ui/NFTheme.h
     src/ui/NFTheme.cpp
@@ -171,7 +177,8 @@ set(SOURCES
 
 add_executable(NewFogL ${SOURCES})
 
-# 内置运行环境：压缩包存在才嵌入，避免开发时因缺文件配置失败
+# 内置运行环境：纯 zip，启动时由 RuntimeDeployer 解压到 runtime。
+# 不写注册表、不改环境变量，来源是官方安装包解包后用 jlink 生成的干净运行时。
 set(NF_RUNTIME_ZIPS "")
 foreach(zip_name jre-17.zip jre-21.zip)
     set(zip_path "${CMAKE_CURRENT_SOURCE_DIR}/resources/runtime/${zip_name}")
@@ -247,6 +254,7 @@ target_link_libraries(NewFogL PRIVATE
     advapi32
     winhttp
     crypt32
+    psapi
 )
 
 if(MSVC)
