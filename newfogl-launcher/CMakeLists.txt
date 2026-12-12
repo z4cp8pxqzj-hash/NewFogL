@@ -20,6 +20,9 @@ if(MSVC)
     add_compile_options(/utf-8)
     add_compile_options($<$<CONFIG:Release>:/GL>)
     add_link_options($<$<CONFIG:Release>:/LTCG>)
+    # 内嵌的 runtime jre 资源会生成超大的 qrc_nfruntime.cpp C 数组，
+    # 提升 cl 内存分配上限，避免 CI 编译时 C1060 编译器堆空间不足。
+    add_compile_options($<$<CONFIG:Release>:/Zm2000>)
 endif()
 
 set(SOURCES
