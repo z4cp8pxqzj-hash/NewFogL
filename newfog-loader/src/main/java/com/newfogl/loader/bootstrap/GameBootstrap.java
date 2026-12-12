@@ -4,15 +4,19 @@ import com.newfogl.loader.approval.ApprovalPlan;
 import com.newfogl.loader.approval.ApprovalPlanReader;
 import com.newfogl.loader.approval.TransformScanner;
 import com.newfogl.loader.bootstrap.mapping.IntermediaryMappings;
+import com.newfogl.loader.bootstrap.mapping.IMappingProvider;
+import com.newfogl.loader.bootstrap.mapping.MappingProviders;
 import com.newfogl.loader.bootstrap.mapping.IntermediaryToOfficialMappings;
 import com.newfogl.loader.bootstrap.mapping.MojangSrgMappings;
 import com.newfogl.loader.bootstrap.mapping.NameMapper;
+import com.newfogl.loader.bootstrap.mapping.RuntimeMappingFile;
 import com.newfogl.loader.mixin.MixinEngine;
 import com.newfogl.loader.mixin.NewFogMixinService;
 import com.newfogl.loader.sandbox.NewFogEnvironmentClassLoader;
 import com.newfogl.loader.sandbox.NewFogSharedClassLoader;
 import com.newfogl.loader.sandbox.RuntimeApprovalGate;
 import com.newfogl.loader.util.Json;
+import com.newfogl.loader.version.RuntimeCatalog;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
 
@@ -25,6 +29,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -211,17 +217,39 @@ public final class GameBootstrap {
         final Path approvalPlan;
         /** 房间列表 */
         final List<Room> rooms;
+        /** 游戏版本；官方加载器要它做内置模组版本判断 */
+        final String gameVersion;
+        /** intermediary→srg 映射文件；官方加载器的 MappingResolver 用它查名字 */
+        final Path fabricMappings;
+        /** 计划算出的共享层精确白名单（点分名） */
+        final Set<String> sharedWhitelist;
 
         Plan(Path librariesDir, List<Path> sharedLibs, List<Room> rooms) {
-            this(librariesDir, sharedLibs, null, rooms);
+            this(librariesDir, sharedLibs, null, rooms, null, null, null);
         }
 
         Plan(Path librariesDir, List<Path> sharedLibs, Path approvalPlan,
              List<Room> rooms) {
+            this(librariesDir, sharedLibs, approvalPlan, rooms, null, null, null);
+        }
+
+        Plan(Path librariesDir, List<Path> sharedLibs, Path approvalPlan,
+             List<Room> rooms, String gameVersion, Path fabricMappings) {
+            this(librariesDir, sharedLibs, approvalPlan, rooms, gameVersion,
+                    fabricMappings, null);
+        }
+
+        Plan(Path librariesDir, List<Path> sharedLibs, Path approvalPlan,
+             List<Room> rooms, String gameVersion, Path fabricMappings,
+             Set<String> sharedWhitelist) {
             this.librariesDir = librariesDir;
             this.sharedLibs = sharedLibs;
             this.approvalPlan = approvalPlan;
             this.rooms = rooms;
+            this.gameVersion = gameVersion;
+            this.fabricMappings = fabricMappings;
+            this.sharedWhitelist = sharedWhitelist == null
+                    ? Set.of() : Set.copyOf(sharedWhitelist);
         }
 
         boolean isEmpty() {
@@ -257,7 +285,15 @@ public final class GameBootstrap {
         // B 路线地基：先把 intermediaries 与 SRG 两张映射表读进来。
         // B2/B3 靠 intermediary 翻 Fabric 模组，B5 靠 SRG 翻 Forge / NeoForge 模组
         prepareMappings(plan.librariesDir);
-        prepareSrgMappings(plan.librariesDir);
+
+        // Fabric 兼容层：把映射查询器交给 FabricLoader 桩（路线甲"接口翻译"）。
+        // 模组用 MappingResolver 动态查名字时拿到的就是真实映射链，不是猜的
+        FabricLoader.getInstance().newfoglRegisterMappingResolver(
+                new FabricMappingResolver(mappings, srgMappings));
+
+        // Forge 房间化：Forge 房间不再走"整条官方 launch"，统一在共享父之后、
+        // 由官方 TransformingClassLoader 接管（见下方 r5 接线）。
+        Room forgeRoom = forgeRoomOf(plan.rooms);
 
         // 无模组且无共享层时保持系统类加载器；
         // 只要计划里有共享层类路径（SRG 基座），就必须建共享父来定义原版类
@@ -280,7 +316,7 @@ public final class GameBootstrap {
             // 加载器与游戏自身的合成容器：模组常用
             // getModContainer("fabricloader").getMetadata().getVersion() 做版本门槛判断
             addSyntheticContainer(containers, containersById,
-                    ShimMods.container("fabricloader", "0.20.1",
+                    ShimMods.container("fabricloader", fabricLoaderVersion(),
                             "Fabric Loader", null));
             addSyntheticContainer(containers, containersById,
                     ShimMods.container("minecraft", "1.20.1",
@@ -291,6 +327,13 @@ public final class GameBootstrap {
                             "Java", null));
 
             for (Room room : plan.rooms) {
+                if (isOfficialFabric(room)) {
+                    // Fabric 房间的模组发现、依赖解析、容器建立全部交给官方
+                    // FabricLoaderImpl：这里扫出来的清单不再参与任何判断，
+                    // 否则就是第二套加载器逻辑，和官方结果打架
+                    discovered.add(new ArrayList<>());
+                    continue;
+                }
                 List<ModDiscovery.DiscoveredMod> mods =
                         ModDiscovery.scan(room.mods, room.key);
                 discovered.add(mods);
@@ -322,40 +365,96 @@ public final class GameBootstrap {
                     ? null : new RuntimeApprovalGate(approval);
             NewFogSharedClassLoader shared = new NewFogSharedClassLoader(
                     "NewFogSharedClassLoader-1", toUrls(plan.sharedLibs),
-                    gameLoader, gate);
+                    gameLoader, gate, plan.sharedWhitelist);
             gameLoader = shared;
 
             System.out.println(PREFIX + "共享父已建立，房间 " + plan.rooms.size()
-                    + " 个，共享层 jar " + plan.sharedLibs.size() + " 个");
+                    + " 个，共享层 jar " + plan.sharedLibs.size()
+                    + " 个，精确白名单 " + plan.sharedWhitelist.size() + " 个类");
             reportApprovalOnExit(shared);
 
-            // 模组的 main 入口会直接访问注册表（例如 fabric-registry-sync），
-            // 官方 Fabric 也是在原版 Bootstrap 之后才调用 main 入口。
-            // 必须先完成原版引导，再实例化模组；Main.main 里的 bootstrap 是幂等的
-            if (!plan.sharedLibs.isEmpty()) {
-                bootstrapVanilla(shared);
-            }
+            // 现阶段先保证启动器能起来：Forge 房间走 NewFog 通用环境，不接官方 FML。
+            // 官方 room-scoped 需要 BOOT ModuleLayer（经 Bootstraplauncher 才有），
+            // 反射 new Launcher() 在纯 classpath 下必然 getLayer(BOOT) 为空而崩，
+            // 详见启动日志诊断。此处不调用 startRoom，后续再决定走 Bootstraplauncher。
+            int forgeScopedIndex = -1;
+            Object forgeScopedCtx = null;
+            ClassLoader forgeScopedLoader = null;
 
+            // 原版引导挪到 Mixin 登记与官方加载器就绪之后：
+            // 引导期加载的类同样要被审批与织入，否则这些类永远拿不到混入；
+            // Main.main 里的 bootstrap 是幂等的，这里只需保证注册表先可用
             List<NewFogEnvironmentClassLoader> environments = new ArrayList<>();
-            for (Room room : plan.rooms) {
+            for (int i = 0; i < plan.rooms.size(); i++) {
+                Room room = plan.rooms.get(i);
+                // 房间化：Forge 房间由官方 TransformingClassLoader 接管，不再建环境层
+                if (i == forgeScopedIndex) {
+                    environments.add(null);
+                    System.out.println(PREFIX + "沙盒 " + room.name
+                            + " 由官方 TransformingClassLoader 接管，跳过环境层");
+                    continue;
+                }
                 // 每家一个环境，parent 都是共享父，彼此不可见；
                 // 名字空间各用各的：Fabric 房间走 pretransform 后的 SRG，
                 // Forge / NeoForge 的 Mojang + SRG 映射在 B5 阶段接
                 NewFogEnvironmentClassLoader environment =
                         new NewFogEnvironmentClassLoader(
                                 room.name, toUrls(room.classpath()), shared,
-                                mapperFor(room.remap));
+                                mapperFor(room.remap), room.key);
                 environments.add(environment);
+
+                // 房间自带 fabric-loader 时补一个最小 FabricLauncher：
+                // 引导型 Fabric 模组（如 CustomSkinLoader）会在 Mixin 插件里
+                // 调 FabricLauncherBase.getLauncher().addToClassPath(...)，
+                // 官方 Fabric 由 Knot 提供，沙盒里没有就会 NPE（路线甲兼容层）
+                // Fabric 房间不走这里：它的启动器由官方 FabricLoaderImpl 驱动，
+                // 提前挂代理会触发官方 "Duplicate setLauncher call!"
+                if (!isOfficialFabric(room)
+                        && FabricLauncherCompat.available(environment)
+                        && FabricLauncherCompat.install(environment, room.classpath(),
+                        "fabric".equalsIgnoreCase(room.key))) {
+                    System.out.println(PREFIX + "沙盒 " + room.name
+                            + " 已挂载 Fabric 启动器兼容层");
+                }
 
                 System.out.println(PREFIX + "沙盒 " + room.name
                         + " 装载 " + room.mods.size() + " 个模组、"
                         + room.libs.size() + " 个加载器库");
             }
 
-            // 入口点登记：容器与房间类加载器都就绪后、任何入口实例化之前完成。
-            // 模组或 Fabric API 调 getEntrypointContainers 时返回的就是这一批
+            // Mixin 注入到原版类里的访问器/辅助类住在房间；定义原版类时
+            // 共享父需要能解析到它们，否则 NoClassDefFoundError
+            List<ClassLoader> roomFallbacks = new ArrayList<ClassLoader>(environments);
+            if (forgeScopedIndex >= 0 && forgeScopedLoader != null) {
+                roomFallbacks.set(forgeScopedIndex, forgeScopedLoader);
+            }
+            shared.setRoomFallbacks(roomFallbacks);
+
+            // Fabric 房间负责 net.fabricmc.* 的解析：官方 fabric-loader 就在它这里，
+            // 共享父定义原版类时若解析到别处的同名类型，模组会链接到另一份实现
             for (int i = 0; i < plan.rooms.size(); i++) {
+                if (isOfficialFabric(plan.rooms.get(i))) {
+                    shared.setFabricRoom(environments.get(i));
+                    break;
+                }
+            }
+
+            // Forge 房间补上 FML 的路径部分：插件的 onLoad 会直接读
+            // FMLPaths.CONFIGDIR，未初始化时是 null，抛的是 Error，
+            // Mixin 只兜 Exception，整轮配置选择会被打断（其余配置全部失效）
+            prepareForgePaths(environments, gameDirOf(gameArgs));
+
+            // 入口点登记：容器与房间类加载器都就绪后、任何入口实例化之前完成。
+            // 模组或 Fabric API 调 getEntrypointContainers 时返回的就是这一批。
+            // Fabric 房间不在这里登记：官方 EntrypointStorage 自己管入口表
+            for (int i = 0; i < plan.rooms.size(); i++) {
+                if (isOfficialFabric(plan.rooms.get(i))) {
+                    continue;
+                }
                 NewFogEnvironmentClassLoader environment = environments.get(i);
+                if (environment == null) {
+                    continue;
+                }
                 for (ModDiscovery.DiscoveredMod mod : discovered.get(i)) {
                     ModContainer provider = containersById.get(mod.modId);
                     if (provider == null) {
@@ -369,13 +468,66 @@ public final class GameBootstrap {
                 }
             }
 
+            // Fabric 房间：交给官方加载器发现模组、解析依赖、建立入口表。
+            // 必须早于 Mixin 登记，后面给 Mixin 类加载器挂兼容层时
+            // 才能看到已经就绪的官方启动器，而不是先挂一个代理再被官方拒绝
+            Path fabricModsDir = null;
+            ClassLoader fabricEnv = null;
+            Path runtimeMappings = runtimeMappingsFile(plan, planFile);
+            for (int i = 0; i < plan.rooms.size(); i++) {
+                Room room = plan.rooms.get(i);
+                if (!isOfficialFabric(room)) {
+                    continue;
+                }
+                fabricModsDir = officialFabricModsDir(room);
+                fabricEnv = environments.get(i);
+                FabricRoomBridge.prepare(fabricEnv,
+                        officialFabricParams(room, fabricModsDir, runtimeMappings,
+                                gameDirOf(gameArgs), gameArgs));
+            }
+
             // 所有房间的配置一次性登记到同一个引擎，再开始初始化模组；
             // 原版类只由共享父定义，织入点也在共享父
-            prepareMixins(plan, approval, shared, environments);
+            prepareMixins(plan, approval, shared, environments, forgeScopedIndex);
+
+            // Forge 房间：@Mod 构造必须早于 Bootstrap（官方语义，文档 4.5）。
+            // 官方 ModLoader 在此完成 gather/load/finish，之后再 Bootstrap。
+            if (forgeScopedCtx != null) {
+                ClassLoader prevForge = Thread.currentThread().getContextClassLoader();
+                Thread.currentThread().setContextClassLoader(forgeScopedLoader);
+                try {
+                    ForgeRoomBridge.initMods(forgeScopedCtx);
+                } finally {
+                    Thread.currentThread().setContextClassLoader(prevForge);
+                }
+            }
+
+            // 原版引导：注册表必须先可用，模组 main 入口才能直接用
+            if (!plan.sharedLibs.isEmpty()) {
+                bootstrapVanilla(shared);
+            }
+
+            // Fabric 的 preLaunch 在官方语义里早于游戏主类与其他入口
+            if (fabricModsDir != null) {
+                FabricRoomBridge.invoke("preLaunch");
+            }
 
             for (int i = 0; i < plan.rooms.size(); i++) {
                 Room room = plan.rooms.get(i);
                 NewFogEnvironmentClassLoader environment = environments.get(i);
+
+                if (isOfficialFabric(room)) {
+                    // 入口由官方加载器按 preLaunch → main → client 顺序调用
+                    continue;
+                }
+
+                // 房间化：Forge 房间已由官方 TCL + ModLoader 在 Bootstrap 之前初始化
+                if (i == forgeScopedIndex) {
+                    continue;
+                }
+                if (environment == null) {
+                    continue;
+                }
 
                 // 模组静态代码可能用上下文类加载器找资源，初始化前切到本环境
                 ClassLoader previous = environment.applyContextClassLoader();
@@ -392,6 +544,18 @@ public final class GameBootstrap {
                 String mixin = environment.mixinSummary();
                 if (!mixin.isEmpty()) {
                     System.out.println(PREFIX + "沙盒 " + room.name + " " + mixin);
+                }
+            }
+
+            if (fabricModsDir != null) {
+                // 主入口用房间类加载器做上下文，模组在 onInitialize 里找资源才落到房间
+                ClassLoader previous = Thread.currentThread().getContextClassLoader();
+                Thread.currentThread().setContextClassLoader(fabricEnv);
+                try {
+                    FabricRoomBridge.invoke("main");
+                    FabricRoomBridge.invoke("client");
+                } finally {
+                    Thread.currentThread().setContextClassLoader(previous);
                 }
             }
 
@@ -591,7 +755,11 @@ public final class GameBootstrap {
         }
 
         prepareMappings(plan.librariesDir);
-        prepareSrgMappings(plan.librariesDir);
+
+        // Fabric 兼容层：把映射查询器交给 FabricLoader 桩（路线甲"接口翻译"）。
+        // 模组用 MappingResolver 动态查名字时拿到的就是真实映射链，不是猜的
+        FabricLoader.getInstance().newfoglRegisterMappingResolver(
+                new FabricMappingResolver(mappings, srgMappings));
 
         // 父加载器用系统类加载器：宿主进程的原版类与加载器库都在系统类路径上
         NewFogSharedClassLoader shared = new NewFogSharedClassLoader(
@@ -703,7 +871,7 @@ public final class GameBootstrap {
         }
     }
 
-    /** Mixin 引擎是进程级单例，只能绑定一个房间的类加载器 */
+    /** Mixin 引擎是进程级单例，绑定共享父；多房间配置统一登记（3.1 节） */
     private static boolean mixinReady;
     /** 已绑定 Mixin 的房间名，供重复绑定时报错 */
     private static String mixinRoom;
@@ -727,13 +895,18 @@ public final class GameBootstrap {
      */
     private static void prepareMixins(Plan plan, ApprovalPlan approval,
                                       NewFogSharedClassLoader shared,
-                                      List<NewFogEnvironmentClassLoader> environments) {
+                                      List<NewFogEnvironmentClassLoader> environments,
+                                      int skipIndex) {
         Set<String> allTargets = new HashSet<>();
         List<String> allConfigs = new ArrayList<>();
         StringBuilder detail = new StringBuilder();
 
         for (int i = 0; i < plan.rooms.size(); i++) {
             Room room = plan.rooms.get(i);
+            if (i == skipIndex) {
+                // Forge 房间化：其 Mixin 由官方 TCL 处理，不并入 NewFog 引擎
+                continue;
+            }
             Set<String> targets = approval == null
                     ? Set.of() : approval.collectMixinTargets(room.key);
             if (targets.isEmpty()) {
@@ -746,7 +919,7 @@ public final class GameBootstrap {
                         + room.remap + " 映射；需要同时开启预转换与 SRG 基座");
             }
 
-            List<String> configs = TransformScanner.collectConfigNames(room.mods);
+            List<String> configs = TransformScanner.collectConfigNames(room.mods, room.key);
             if (configs.isEmpty()) {
                 throw new IllegalStateException(
                         room.name + " 有 " + targets.size() + " 个 Mixin 目标却没有配置");
@@ -760,20 +933,49 @@ public final class GameBootstrap {
             }
             detail.append(room.name).append("：目标 ").append(targets.size())
                     .append("，配置 ").append(configs.size()).append("；");
+            if ("fabric".equalsIgnoreCase(room.key)) {
+                // Fabric 侧配置是"完整路线"的关键，逐份列出来便于核对
+                System.out.println(PREFIX + "Fabric 房间配置: " + String.join(", ", configs));
+            }
         }
 
         if (allTargets.isEmpty()) {
             return;
         }
 
+        // Mixin 用这个加载器定义插件类，插件看到的 FabricLauncherBase 是这里的副本；
+        // 引导型模组（CustomSkinLoader）在插件里调用它，必须在这个加载器上挂兼容层，
+        // 而 addToClassPath 仍然要落到真正的 Fabric 房间
+        ClassLoader fabricRoom = null;
+        List<Path> fabricJars = List.of();
+        for (int i = 0; i < plan.rooms.size(); i++) {
+            if ("fabric".equalsIgnoreCase(plan.rooms.get(i).key)) {
+                fabricRoom = environments.get(i);
+                fabricJars = plan.rooms.get(i).classpath();
+                break;
+            }
+        }
+        List<ClassLoader> nonNullEnvs = new ArrayList<>();
+        for (ClassLoader e : environments) {
+            if (e != null) {
+                nonNullEnvs.add(e);
+            }
+        }
         MixinClassLoader mixinLoader = new MixinClassLoader(
-                shared, new ArrayList<>(environments));
+                shared, nonNullEnvs, fabricRoom);
+        if (fabricRoom != null
+                && FabricLauncherCompat.install(mixinLoader, fabricRoom, fabricJars, false)) {
+            System.out.println(PREFIX + "Mixin 加载器已挂载 Fabric 启动器兼容层");
+        }
         NewFogMixinService.ByteSource source = name -> {
             byte[] bytes = shared.bytesOf(name);
             if (bytes != null) {
                 return bytes;
             }
             for (ClassLoader environment : environments) {
+                if (environment == null) {
+                    continue;
+                }
                 byte[] candidate = readRoomClassBytes(environment, name);
                 if (candidate != null) {
                     return candidate;
@@ -782,17 +984,439 @@ public final class GameBootstrap {
             return null;
         };
 
+        // 先做配置预校验：此时引擎还没初始化，加载混入类不会触发 Mixin 选择，
+        // 否则第一次类定义会把选择锁在一个无关类上，主类之后就选不中了
+        List<String> usableConfigs = new ArrayList<>();
+        for (String config : allConfigs) {
+            if (validateConfig(config, mixinLoader)) {
+                usableConfigs.add(config);
+            }
+        }
+
         // 引擎只初始化一次，绑定共享父；所有房间的配置在模组初始化前登记完
         MixinEngine.initialize(mixinLoader, source, allTargets);
-        for (String config : allConfigs) {
+        for (String config : usableConfigs) {
             MixinEngine.addConfiguration(config);
         }
+        System.out.println(PREFIX + "Mixin 配置登记: 计划 " + allConfigs.size()
+                + " 份，实际 " + MixinEngine.configurations().size()
+                + " 份（拦截 " + (allConfigs.size() - usableConfigs.size()) + " 份）");
+
+        // 提前为原版主类做一次配置选择：引导型模组的插件（CustomSkinLoader）
+        // 只在"以 Main 为目标"时被 Mixin 选中，等真正加载 Main 就太晚了。
+        // 插件里常用 ServiceLoader（无参 load 走 TCCL），这里把 TCCL 换成
+        // Mixin 聚合加载器，保证接口与实现是同一份类
+        ClassLoader previousContext = Thread.currentThread().getContextClassLoader();
+        Thread.currentThread().setContextClassLoader(mixinLoader);
+        boolean mainSelectable = false;
+        try {
+            mainSelectable = MixinEngine.couldTransform("net/minecraft/client/main/Main");
+        } catch (Throwable t) {
+            // 正常情况下不会走到这里：带插件的配置都套了 PluginGuard，
+            // 插件抛的 Error 已被转成 Exception，由 Mixin 只跳过那一份。
+            // 真出现说明是指纹之外的异常，明确报出来，不重试、不猜
+            System.out.println(PREFIX + "主类 Mixin 预选择失败（不属于单份配置的插件问题）: "
+                    + mixinFailureSummary(t));
+            t.printStackTrace(System.out);
+        } finally {
+            Thread.currentThread().setContextClassLoader(previousContext);
+        }
+        System.out.println(PREFIX + "主类 Mixin 预选择: " + mainSelectable);
+        System.out.println(PREFIX + "Mixin 选择状态: " + MixinEngine.selectionState());
+        reportUnselected(allConfigs);
 
         mixinReady = true;
         mixinRoom = "all";
         System.out.println(PREFIX + "[Weave] " + detail);
         System.out.println(PREFIX + "[Weave] 合计目标 " + allTargets.size()
                 + " 个，配置 " + allConfigs.size() + " 份");
+    }
+
+    /**
+     * 报告没被 Mixin 选中的配置
+     *
+     * 说明：
+     *   · 登记成功不等于生效：Mixin 只选环境匹配、且没被自身判废的配置，
+     *     没选中的配置不会调插件、也不会注入，必须显式暴露出来
+     *   · 名字取自 Mixin 的全局待选集合，选中一份就少一份
+     *
+     * @param registered 我们登记过的配置名
+     */
+    private static void reportUnselected(List<String> registered) {
+        Set<String> remaining = new HashSet<>();
+        try {
+            for (org.spongepowered.asm.mixin.transformer.Config config
+                    : org.spongepowered.asm.mixin.Mixins.getConfigs()) {
+                remaining.add(config.getName());
+            }
+        } catch (Throwable t) {
+            System.out.println(PREFIX + "读取 Mixin 待选配置失败: " + t);
+            return;
+        }
+        List<String> missed = new ArrayList<>();
+        for (String name : registered) {
+            if (remaining.contains(name)) {
+                missed.add(name);
+            }
+        }
+        if (missed.isEmpty()) {
+            return;
+        }
+        System.out.println(PREFIX + "Mixin 未选中配置 " + missed.size() + " 份: "
+                + String.join(", ", missed));
+    }
+
+    /**
+     * 把一次 Mixin 选择失败压缩成一行
+     *
+     * 说明：
+     *   · 抛出的往往是 Error，Mixin 自己的日志不会承接，这里必须自己报清
+     *   · 定位信息取第一个"不属于 Mixin / JDK / 本加载器"的栈帧，
+     *     那就是出问题的模组插件，便于判断该拦截谁
+     *
+     * @param t 失败原因
+     * @return 形如 "ServiceConfigurationError: ... ← NPE: ...（模组类.方法）"
+     */
+    private static String mixinFailureSummary(Throwable t) {
+        Throwable root = t;
+        while (root.getCause() != null && root.getCause() != root) {
+            root = root.getCause();
+        }
+        String where = "";
+        for (StackTraceElement frame : t.getStackTrace()) {
+            String cls = frame.getClassName();
+            if (cls.startsWith("org.spongepowered.")
+                    || cls.startsWith("java.")
+                    || cls.startsWith("jdk.")
+                    || cls.startsWith("com.newfogl.")) {
+                continue;
+            }
+            where = "（" + cls + "." + frame.getMethodName() + "）";
+            break;
+        }
+        String base = root == t ? t.toString() : t + " ← " + root;
+        return base + where;
+    }
+
+    /**
+     * 初始化 Forge 房间里的 FML 路径
+     *
+     * 文档依据：11 号文档 2.6 节路线甲（另一家做兼容层）
+     *
+     * 说明：
+     *   · 官方 Forge 由 ModLauncher 调 FMLPaths.loadAbsolutePaths 完成这一步
+     *   · 沙盒里没有 ModLauncher，FMLPaths 的 absolutePath 全是 null，
+     *     任何在 Mixin 插件 onLoad 里读配置目录的模组都会抛 NPE → EIIE，
+     *     而 Mixin 的选择循环只兜 Exception，会把后续全部配置一起带走
+     *   · 只做"纯路径"这一块，不冒充 FML 的加载流程
+     *
+     * @param environments 房间环境
+     * @param gameDir      游戏目录
+     */
+    private static void prepareForgePaths(List<NewFogEnvironmentClassLoader> environments,
+                                          Path gameDir) {
+        for (ClassLoader environment : environments) {
+            try {
+                Class<?> fmlPaths = Class.forName(
+                        "net.minecraftforge.fml.loading.FMLPaths", true, environment);
+                Method load = fmlPaths.getMethod("loadAbsolutePaths", Path.class);
+                load.invoke(null, gameDir);
+                System.out.println(PREFIX + "FML 路径已初始化（" + environment
+                        + "）：" + gameDir);
+            } catch (ClassNotFoundException e) {
+                // 没装 Forge 的房间本来就没有这个类
+            } catch (ReflectiveOperationException e) {
+                // 有类却初始化失败，属于接线缺口：模组会因此拿不到配置目录
+                throw new IllegalStateException("FML 路径初始化失败: " + environment, e);
+            }
+        }
+    }
+
+    /**
+     * 预校验一份 mixin 配置
+     *
+     * 文档依据：11 号文档 3.3 节（配置解析失败要计数不阻断）、
+     *           用户策略（多加载器同源做适配，其余拦截并明确报错）
+     *
+     * 缺混入类的配置（MCreator 残包常见）会让 Mixin 在 PREPARE 阶段
+     * 整批失败；这里提前拦下并打 ERROR，一个坏配置不拖垮整个启动。
+     *
+     * @param config      配置名
+     * @param mixinLoader Mixin 聚合加载器
+     * @return 配置可用返回 true
+     */
+    private static boolean validateConfig(String config, ClassLoader mixinLoader) {
+        try (java.io.InputStream in = mixinLoader.getResourceAsStream(config)) {
+            if (in == null) {
+                System.out.println(PREFIX + "拦截 mixin 配置（读不到资源）: " + config);
+                return false;
+            }
+            String json = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            com.newfogl.loader.approval.MixinConfig parsed =
+                    com.newfogl.loader.approval.MixinConfig.parse(config, json);
+            if (parsed == null) {
+                System.out.println(PREFIX + "拦截 mixin 配置（JSON 解析失败）: " + config);
+                return false;
+            }
+            // 注解里的目标名是模组编译期的名字（Fabric 是 Yarn），真正应用时
+            // Mixin 会按配置的 refmap 换成运行期名字；预校验也必须走同一张表，
+            // 否则会把本来能用的配置误判成"目标类缺失"
+            Map<String, String> refmapClasses = readRefmapClasses(parsed.refmap, mixinLoader);
+            for (String className : parsed.classes) {
+                try {
+                    Class.forName(className, false, mixinLoader);
+                    // 目标类不存在时 Mixin 会在 PREPARE 阶段整批失败（可选前置没装），
+                    // 这里提前拦下，别让它拖垮启动
+                    byte[] bytes;
+                    try (java.io.InputStream classIn = mixinLoader.getResourceAsStream(
+                            className.replace('.', '/') + ".class")) {
+                        bytes = classIn == null ? null : classIn.readAllBytes();
+                    }
+                    if (bytes == null) {
+                        System.out.println(PREFIX + "拦截 mixin 配置（读不到混入类 " + className
+                                + "）: " + config);
+                        return false;
+                    }
+                    // 混入类在 PREPARE 阶段就会触发自身的类初始化。引用 FML 运行时
+                    // 的混入（FMLLoader.getLoadingModList 之类）在 Forge 运行时
+                    // 尚未接管时会抛 NPE，而 Mixin 只兜 Exception，Error 会把
+                    // 整轮配置选择带走。这里是静态判定，不靠试
+                    String forgeRef = forgeRuntimeReference(bytes);
+                    if (forgeRef != null) {
+                        System.out.println(PREFIX + "拦截 mixin 配置（" + className
+                                + " 依赖 Forge 运行时 " + forgeRef + "）: " + config);
+                        return false;
+                    }
+                    com.newfogl.loader.approval.MixinTargetReader.Result targets =
+                            com.newfogl.loader.approval.MixinTargetReader.read(bytes);
+                    for (String target : targets.targets) {
+                        // refmap 只登记"需要换名"的目标，没登记的按原样校验
+                        String mappedTarget = refmapClasses.getOrDefault(target, target);
+                        String targetName = mappedTarget.replace('/', '.');
+                        try {
+                            Class.forName(targetName, false, mixinLoader);
+                        } catch (ClassNotFoundException e) {
+                            System.out.println(PREFIX + "拦截 mixin 配置（目标类缺失 "
+                                    + targetName + "）: " + config);
+                            return false;
+                        } catch (Throwable t) {
+                            System.out.println(PREFIX + "拦截 mixin 配置（目标类加载失败 "
+                                    + targetName + "）: " + config + "，" + t);
+                            return false;
+                        }
+                    }
+                } catch (ClassNotFoundException e) {
+                    System.out.println(PREFIX + "拦截 mixin 配置（缺混入类 " + className
+                            + "）: " + config);
+                    return false;
+                } catch (Throwable t) {
+                    System.out.println(PREFIX + "拦截 mixin 配置（混入类加载失败 " + className
+                            + "）: " + config + "，" + t);
+                    return false;
+                }
+            }
+            guardPlugin(config, json, parsed, mixinLoader);
+            return true;
+        } catch (java.io.IOException | RuntimeException e) {
+            System.out.println(PREFIX + "拦截 mixin 配置（读取异常）: " + config + "，" + e);
+            return false;
+        }
+    }
+
+    /**
+     * 给带插件的配置套一层守卫
+     *
+     * 文档依据：11 号文档 3.3 节（一份坏配置只拦截它自己）、
+     *           用户策略（能适配的适配，其余的拦截并明确报错）
+     *
+     * 说明：
+     *   · 插件在 onLoad 里抛 Error（EIIE / ServiceConfigurationError）时，
+     *     Mixin 只兜 Exception，整轮配置选择会被打断，后面全部配置作废
+     *   · 这里把插件替换成 PluginGuard：守卫调用真插件，失败时转成 Exception，
+     *     Mixin 就会只跳过这一份配置
+     *   · 插件类本身加载不出来时不替换，留给 Mixin 自己报"companion plugin"，
+     *     那份配置仍会生效（比整份拦掉更接近原行为）
+     *
+     * @param config      配置名
+     * @param json        配置原文
+     * @param parsed      解析结果
+     * @param mixinLoader Mixin 聚合加载器
+     */
+    private static void guardPlugin(String config, String json,
+                                    com.newfogl.loader.approval.MixinConfig parsed,
+                                    ClassLoader mixinLoader) {
+        if (parsed.plugin == null || parsed.plugin.isEmpty()) {
+            return;
+        }
+        Object instance;
+        try {
+            Class<?> pluginClass = Class.forName(parsed.plugin, true, mixinLoader);
+            instance = pluginClass.getDeclaredConstructor().newInstance();
+        } catch (Throwable t) {
+            // 插件类都建不出来：Mixin 自己会打 companion plugin 错误并继续，不替换
+            System.out.println(PREFIX + "提示: 插件 " + parsed.plugin + " 无法实例化（"
+                    + t + "），该配置不套守卫: " + config);
+            return;
+        }
+        if (!(instance instanceof org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin)) {
+            System.out.println(PREFIX + "提示: " + parsed.plugin
+                    + " 不是 IMixinConfigPlugin，该配置不套守卫: " + config);
+            return;
+        }
+        if (!com.newfogl.loader.mixin.PluginGuard.register(parsed.packageName,
+                (org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin) instance)) {
+            System.out.println(PREFIX + "提示: 混入包 " + parsed.packageName
+                    + " 已被别的配置占用，该配置不套守卫: " + config);
+            return;
+        }
+        String rewritten = json.replaceAll(
+                "(\"plugin\"\\s*:\\s*\")[^\"]+(\")",
+                "$1" + com.newfogl.loader.mixin.PluginGuard.class.getName().replace("$", "\\$")
+                        + "$2");
+        com.newfogl.loader.mixin.NewFogMixinService.putOverlay(config,
+                rewritten.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /**
+     * 检查混入类是否在"类初始化路径"上引用 Forge 运行时
+     *
+     * 说明：
+     *   · 只有 {@code <clinit>} 与构造器会在 PREPARE 阶段被执行，
+     *     它们里面碰 FML 才会抛 NPE 并击穿配置选择
+     *   · 方法体里的 Forge 引用不算：那些注入方法要到真正织入时才跑，
+     *     现在拦掉会误伤本来能用的配置（Fabric API 的 screen 混入就是这种）
+     *
+     * @param bytes 混入类字节
+     * @return 命中的内部名；没有命中返回 null
+     */
+    private static String forgeRuntimeReference(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            return null;
+        }
+        final String[] hit = new String[1];
+        try {
+            org.objectweb.asm.ClassReader reader = new org.objectweb.asm.ClassReader(bytes);
+            reader.accept(new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                @Override
+                public org.objectweb.asm.MethodVisitor visitMethod(int access, String name,
+                                                                   String descriptor,
+                                                                   String signature,
+                                                                   String[] exceptions) {
+                    if (!"<clinit>".equals(name) && !"<init>".equals(name)) {
+                        return null;
+                    }
+                    return new org.objectweb.asm.MethodVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                        private void check(String internalName) {
+                            if (hit[0] == null && isForgeRuntimeClass(internalName)) {
+                                hit[0] = internalName;
+                            }
+                        }
+
+                        @Override
+                        public void visitTypeInsn(int opcode, String type) {
+                            check(type);
+                        }
+
+                        @Override
+                        public void visitFieldInsn(int opcode, String owner, String field,
+                                                   String fieldDescriptor) {
+                            check(owner);
+                        }
+
+                        @Override
+                        public void visitMethodInsn(int opcode, String owner, String method,
+                                                    String methodDescriptor, boolean itf) {
+                            check(owner);
+                        }
+                    };
+                }
+            }, org.objectweb.asm.ClassReader.SKIP_DEBUG
+                    | org.objectweb.asm.ClassReader.SKIP_FRAMES);
+        } catch (RuntimeException e) {
+            // 读不懂字节时不拦：宁可交给 Mixin 自己报错，也不要误判
+            return null;
+        }
+        return hit[0];
+    }
+
+    /**
+     * 是否是 Forge 运行时里"没有就 NPE"的入口类
+     *
+     * @param internalName 内部名
+     * @return 是返回 true
+     */
+    private static boolean isForgeRuntimeClass(String internalName) {
+        if (internalName == null) {
+            return false;
+        }
+        return internalName.startsWith("net/minecraftforge/fml/loading/")
+                || internalName.startsWith("net/minecraftforge/fml/javafmlmod/")
+                || internalName.startsWith("net/minecraftforge/eventbus/")
+                || internalName.startsWith("net/minecraftforge/fml/ModLoadingContext")
+                || internalName.startsWith("net/minecraftforge/fml/ModList");
+    }
+
+    /**
+     * 读一份 refmap 里的类名对照
+     *
+     * 文档依据：11 号文档 3.5 节（refmap 的文本改写）
+     *
+     * 说明：
+     *   · 只收"键和值都是类名"的条目，成员条目（值形如 Lowner;name(desc)）与
+     *     本方法无关，预校验只看类能否解析
+     *   · refmap 缺失或读不懂不阻断：按原样校验，最坏结果和以前一样
+     *
+     * @param refmap      配置里声明的 refmap 路径，可为空
+     * @param mixinLoader Mixin 聚合加载器
+     * @return 目标类内部名 → 运行期类内部名；没有 refmap 时为空 Map
+     */
+    private static Map<String, String> readRefmapClasses(String refmap, ClassLoader mixinLoader) {
+        if (refmap == null || refmap.isEmpty()) {
+            return Map.of();
+        }
+        try (java.io.InputStream in = mixinLoader.getResourceAsStream(refmap)) {
+            if (in == null) {
+                System.out.println(PREFIX + "警告: 配置声明的 refmap 读不到，目标按原样校验: " + refmap);
+                return Map.of();
+            }
+            Map<String, Object> root = com.newfogl.loader.util.Json.asObject(
+                    com.newfogl.loader.util.Json.parse(
+                            new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)));
+            Map<String, Object> mappings = com.newfogl.loader.util.Json.object(root, "mappings");
+            Map<String, String> result = new LinkedHashMap<>();
+            for (Object section : mappings.values()) {
+                for (Map.Entry<String, Object> entry
+                        : com.newfogl.loader.util.Json.asObject(section).entrySet()) {
+                    if (!(entry.getValue() instanceof String)) {
+                        continue;
+                    }
+                    String key = entry.getKey();
+                    String value = (String) entry.getValue();
+                    if (isInternalClassName(key) && isInternalClassName(value)) {
+                        result.put(key, value);
+                    }
+                }
+            }
+            return result;
+        } catch (IOException | RuntimeException e) {
+            System.out.println(PREFIX + "警告: refmap 解析失败，目标按原样校验: " + refmap + "，" + e);
+            return Map.of();
+        }
+    }
+
+    /**
+     * 判断文本是不是一个内部类名
+     *
+     * 成员条目的值形如 Lowner;name(desc)，带分号或括号，直接排除。
+     *
+     * @param text 文本
+     * @return 是内部类名返回 true
+     */
+    private static boolean isInternalClassName(String text) {
+        return text != null && !text.isEmpty()
+                && text.indexOf('/') >= 0
+                && text.indexOf(';') < 0 && text.indexOf('(') < 0
+                && !text.contains(":");
     }
 
     /**
@@ -823,24 +1447,53 @@ public final class GameBootstrap {
     private static final class MixinClassLoader extends ClassLoader {
 
         private final List<ClassLoader> sources;
+        /** Fabric 房间；net.fabricmc.* 必须优先从这里取，避免拿到 Forge 房间的旧版库 */
+        private final ClassLoader fabricSource;
 
         MixinClassLoader(ClassLoader parent, List<ClassLoader> sources) {
+            this(parent, sources, null);
+        }
+
+        MixinClassLoader(ClassLoader parent, List<ClassLoader> sources,
+                         ClassLoader fabricSource) {
             super(parent);
             this.sources = new ArrayList<>(sources);
+            this.fabricSource = fabricSource;
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            // 父优先会先落到共享父，而共享父的非原版回退按房间顺序取，
+            // 拿到的是 Forge 房间里的旧 fabric-loader（没有 setLauncher）。
+            // Fabric 命名空间必须先问 Fabric 房间，保证插件看到的加载器
+            // 与引导模组自身是同一份类
+            if (fabricSource != null && isFabricNamespace(name)) {
+                try {
+                    return fabricSource.loadClass(name);
+                } catch (ClassNotFoundException ignored) {
+                    // Fabric 房间没有，交给正常父链
+                }
+            }
+            return super.loadClass(name, resolve);
         }
 
         @Override
         protected Class<?> findClass(String name) throws ClassNotFoundException {
-            String path = name.replace('.', '/') + ".class";
-            for (ClassLoader source : sources) {
-                try (java.io.InputStream in = source.getResourceAsStream(path)) {
-                    if (in == null) {
-                        continue;
-                    }
-                    byte[] bytes = in.readAllBytes();
-                    return defineClass(name, bytes, 0, bytes.length);
-                } catch (IOException ignored) {
-                    // 换下一个来源
+            // 先让房间自己定义：类身份必须和模组代码看到的完全一致。
+            // 这里如果自己 defineClass，会和房间里的同名类变成两个 Class，
+            // ServiceLoader 加载的提供者就会"不是接口的子类型"（happy_ghasts 就是这样炸的）
+            if (fabricSource != null && isFabricNamespace(name)) {
+                try {
+                    return fabricSource.loadClass(name);
+                } catch (ClassNotFoundException ignored) {
+                    // 落到下面的房间顺序
+                }
+            }
+            for (ClassLoader candidate : sources) {
+                try {
+                    return candidate.loadClass(name);
+                } catch (ClassNotFoundException ignored) {
+                    // 换下一个房间
                 }
             }
             throw new ClassNotFoundException(name);
@@ -850,6 +1503,12 @@ public final class GameBootstrap {
         protected URL findResource(String name) {
             // Mixin 读 *.mixins.json 走的就是这里；不委托给房间，
             // 配置会被判为 invalid or could not be read
+            if (fabricSource != null && isFabricNamespace(name)) {
+                URL preferred = fabricSource.getResource(name);
+                if (preferred != null) {
+                    return preferred;
+                }
+            }
             for (ClassLoader source : sources) {
                 URL candidate = source.getResource(name);
                 if (candidate != null) {
@@ -857,6 +1516,57 @@ public final class GameBootstrap {
                 }
             }
             return null;
+        }
+
+        /**
+         * 汇总各房间的同名资源
+         *
+         * ServiceLoader 走的是 getResources（复数），默认实现只会查父链，
+         * 模组 jar 里的 META-INF/services 完全看不见。Mixin 插件、
+         * CustomSkinLoader 的规则提供者都靠它加载，索引为空会让插件直接失败。
+         *
+         * @param name 资源名
+         * @return 去重后的资源枚举
+         */
+        @Override
+        protected java.util.Enumeration<URL> findResources(String name) throws IOException {
+            List<URL> result = new ArrayList<>();
+            if (fabricSource != null && isFabricNamespace(name)) {
+                collectResources(fabricSource, name, result);
+            }
+            for (ClassLoader source : sources) {
+                collectResources(source, name, result);
+            }
+            return java.util.Collections.enumeration(result);
+        }
+
+        /**
+         * 把一个房间的同名资源去重后追加到结果
+         *
+         * @param source 房间加载器
+         * @param name   资源名
+         * @param result 结果列表
+         * @throws IOException 读取失败
+         */
+        private static void collectResources(ClassLoader source, String name,
+                                             List<URL> result) throws IOException {
+            java.util.Enumeration<URL> urls = source.getResources(name);
+            while (urls.hasMoreElements()) {
+                URL url = urls.nextElement();
+                if (!result.contains(url)) {
+                    result.add(url);
+                }
+            }
+        }
+
+        /**
+         * 是否 Fabric 命名空间的类或资源
+         *
+         * @param name 类名或资源名
+         * @return 是返回 true
+         */
+        private static boolean isFabricNamespace(String name) {
+            return name.startsWith("net.fabricmc.");
         }
     }
 
@@ -928,6 +1638,9 @@ public final class GameBootstrap {
         }
     }
 
+    /** Fabric 加载器版本；来自运行时清单，避免写死在代码里 */
+    private static String fabricLoaderVersion;
+
     private static IntermediaryMappings mappings;
 
     /**
@@ -947,6 +1660,16 @@ public final class GameBootstrap {
      *
      * @param librariesDir libraries 目录，可为空
      */
+    /**
+     * Fabric 加载器版本
+     *
+     * @return 清单里的版本；清单缺失时用内置默认
+     */
+    private static String fabricLoaderVersion() {
+        return fabricLoaderVersion == null || fabricLoaderVersion.isEmpty()
+                ? "0.20.1" : fabricLoaderVersion;
+    }
+
     private static void prepareMappings(Path librariesDir) {
         if (librariesDir == null) {
             System.out.println(PREFIX + "计划里没有 libraries 目录，跳过映射表加载");
@@ -980,15 +1703,19 @@ public final class GameBootstrap {
 
         try {
             long startedAt = System.nanoTime();
-            mappings = IntermediaryMappings.load(jar);
+            // 只依赖 IMappingProvider：1.20.x 拿 SRG，未来换 Mojmap 只换提供者
+            RuntimeCatalog catalog = RuntimeCatalog.load(librariesDir.getParent());
+            IMappingProvider provider = MappingProviders.forGame(catalog.gameVersion());
+            fabricLoaderVersion = catalog.fabricVersion();
+            IMappingProvider.LoadedMappings loaded = provider.load(librariesDir, jar);
+            mappings = loaded.intermediary;
+            srgMappings = loaded.srg;
             long millis = (System.nanoTime() - startedAt) / 1_000_000L;
-            System.out.println(PREFIX + "映射表已载入: 类 " + mappings.classCount()
-                    + " / 字段 " + mappings.fieldCount()
-                    + " / 方法 " + mappings.methodCount()
-                    + "，耗时 " + millis + " ms（" + jar.getFileName() + "）");
+            System.out.println(PREFIX + "映射链已载入（" + provider.id() + "）: "
+                    + loaded.summary() + "，耗时 " + millis + " ms（" + jar.getFileName() + "）");
         } catch (IOException | RuntimeException e) {
             // 映射表存在却解析失败，说明解析器或产物有缺口（L4）
-            throw new IllegalStateException("intermediary 映射表解析失败", e);
+            throw new IllegalStateException("映射链载入失败（" + jar.getFileName() + "）", e);
         }
     }
 
@@ -1128,12 +1855,39 @@ public final class GameBootstrap {
 
             System.out.println(PREFIX + "读取沙盒计划 " + file.getFileName()
                     + "：房间 " + rooms.size() + " 个");
-            return new Plan(librariesDir, sharedLibs, approvalPlan, rooms);
+            String gameVersion = Json.string(root, "gameVersion", "");
+            String mappingsText = Json.string(root, "fabricMappings", "");
+            Path fabricMappings = mappingsText.isEmpty() ? null : Path.of(mappingsText);
+            Set<String> sharedWhitelist = readStrings(Json.array(root, "sharedWhitelist"));
+            return new Plan(librariesDir, sharedLibs, approvalPlan, rooms,
+                    gameVersion.isEmpty() ? null : gameVersion, fabricMappings,
+                    sharedWhitelist);
 
         } catch (IOException | RuntimeException e) {
             // 计划由我们自己写出，解析失败说明读写两侧有缺口（L4）
             throw new IllegalStateException("读取沙盒计划失败: " + planFile, e);
         }
+    }
+
+    /**
+     * JSON 字符串数组转字符串集合
+     *
+     * 与 readPaths 的区别：不做文件存在性过滤，白名单是一个纯名字表
+     *
+     * @param array JSON 数组
+     * @return 字符串集合
+     */
+    private static Set<String> readStrings(List<Object> array) {
+        Set<String> result = new LinkedHashSet<>();
+        if (array == null) {
+            return result;
+        }
+        for (Object item : array) {
+            if (item instanceof String && !((String) item).isEmpty()) {
+                result.add((String) item);
+            }
+        }
+        return result;
     }
 
     /**
@@ -1176,6 +1930,224 @@ public final class GameBootstrap {
                     List.of(), entry.getValue()));
         }
         return new Plan(null, List.of(), rooms);
+    }
+
+    /**
+     * 这个房间是否用官方 fabric-loader
+     *
+     * 官方加载器只负责 Fabric；Forge / NeoForge 的官方宿主是 ModLauncher + FML，
+     * 还没接，仍走 NewFog 自己的发现与入口调用。
+     *
+     * @param room 房间
+     * @return Fabric 房间返回 true
+     */
+    private static boolean isOfficialFabric(Room room) {
+        return room != null && "fabric".equalsIgnoreCase(room.key);
+    }
+
+    /**
+     * 找到 Forge 房间（若有）
+     *
+     * @param rooms 房间列表
+     * @return Forge 房间；没有返回 null
+     */
+    private static Room forgeRoomOf(List<Room> rooms) {
+        for (Room room : rooms) {
+            if ("forge".equalsIgnoreCase(room.key)) {
+                return room;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 交给官方 ModLauncher 转接层的参数
+     *
+     * 键名与 newfogl.forgeroom.ForgeRoomLoader 的常量一致；
+     * 这里刻意用字面量，避免系统类加载器链接到带 forge 依赖的类。
+     *
+     * @param room      Forge 房间
+     * @param baseJars  共享层（含官方补丁基座，其中的基座 jar 作原版加入 GAME 层）
+     * @param supportJars 需追加到系统类加载器的支持 jar
+     * @param gameArgs  游戏参数
+     * @return 参数表
+     */
+    private static Map<String, Object> officialForgeParams(Room room,
+                                                           List<Path> baseJars,
+                                                           List<Path> supportJars,
+                                                           List<String> gameArgs,
+                                                           Path librariesDir) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("forgeVersion", "47.4.28");
+        params.put("mcVersion", "1.20.1");
+        params.put("vanillaJar", baseJars.isEmpty()
+                ? "" : baseJars.get(0).toAbsolutePath().normalize().toString());
+        params.put("modsDir", officialForgeModsDir(room).toString());
+        params.put("gameDir", findGameDir(room));
+        params.put("librariesDir", librariesDir == null
+                ? null : librariesDir.toAbsolutePath().normalize().toString());
+        // FML 的 arguments 注册了必填的 forgeVersion / mcVersion / mcpVersion，
+        // 启动目标必须是 forgeclient；这里保证它们都在参数里
+        List<String> fmlArgs = new ArrayList<>(gameArgs);
+        fmlArgs.add("--launchTarget=forgeclient");
+        fmlArgs.add("--forgeVersion=47.4.28");
+        fmlArgs.add("--mcVersion=1.20.1");
+        fmlArgs.add("--mcpVersion=20230612.082706");
+        params.put("args", fmlArgs.toArray(new String[0]));
+        return params;
+    }
+
+    /**
+     * 官方 ModLauncher 只从一个模组目录发现模组
+     *
+     * 与 Fabric 一致：所有模组必须落在同一目录，否则官方会漏读。
+     *
+     * @param room Forge 房间
+     * @return 模组目录
+     */
+    private static Path officialForgeModsDir(Room room) {
+        Path dir = null;
+        for (Path mod : room.mods) {
+            Path parent = mod.toAbsolutePath().normalize().getParent();
+            if (parent == null) {
+                throw new IllegalStateException("Forge 模组路径没有父目录: " + mod);
+            }
+            if (dir == null) {
+                dir = parent;
+            } else if (!dir.equals(parent)) {
+                throw new IllegalStateException("Forge 模组分散在多个目录（"
+                        + dir + " / " + parent + "），官方加载器只扫一个目录");
+            }
+        }
+        if (dir == null) {
+            throw new IllegalStateException("Forge 房间没有模组，无法交给官方加载器");
+        }
+        return dir;
+    }
+
+    /**
+     * 找游戏目录：优先取 room 模组目录的上级若干层
+     */
+    private static String findGameDir(Room room) {
+        for (Path mod : room.mods) {
+            Path p = mod.toAbsolutePath().normalize().getParent();
+            if (p == null) {
+                continue;
+            }
+            // 模组目录通常是 <gameDir>/mods/<...>/mods 或 <gameDir>/mods
+            Path candidate = p.getParent() != null ? p.getParent() : p;
+            return candidate.toString();
+        }
+        return System.getProperty("user.dir");
+    }
+
+
+    /**
+     * 需追加到系统类加载器的 Forge 支持 jar
+     *
+     * = 房间自带的加载器库 + 共享层基座。官方 ModLauncher 的 BOOT 层 SPI
+     * 要能发现启动插件与转换服务，这些 jar 必须在系统类路径上。
+     *
+     * @param room     Forge 房间
+     * @param baseJars 共享层（含官方补丁基座）
+     * @return 支持 jar 列表
+     */
+    private static List<Path> forgeSupportJars(Room room, List<Path> baseJars) {
+        List<Path> support = new ArrayList<>(room.libs);
+        for (Path base : baseJars) {
+            if (!support.contains(base)) {
+                support.add(base);
+            }
+        }
+        return support;
+    }
+
+    /**
+     * 官方加载器只从"一个模组目录"发现模组
+     *
+     * 计划里的模组必须都落在同一个目录下；分散部署时官方会漏读，
+     * 这属于部署侧接线问题（L4），直接失败而不是静默少加载。
+     *
+     * @param room Fabric 房间
+     * @return 模组目录
+     */
+    private static Path officialFabricModsDir(Room room) {
+        Path dir = null;
+        for (Path mod : room.mods) {
+            Path parent = mod.toAbsolutePath().normalize().getParent();
+            if (parent == null) {
+                throw new IllegalStateException("Fabric 模组路径没有父目录: " + mod);
+            }
+            if (dir == null) {
+                dir = parent;
+            } else if (!dir.equals(parent)) {
+                throw new IllegalStateException("Fabric 模组分散在多个目录（"
+                        + dir + " / " + parent + "），官方加载器只扫一个目录");
+            }
+        }
+        if (dir == null) {
+            throw new IllegalStateException("Fabric 房间没有模组，无法交给官方加载器");
+        }
+        return dir;
+    }
+
+    /**
+     * 交给官方加载器转接层的参数
+     *
+     * 键名与 newfogl.fabricroom.FabricRoomLoader 的常量一致；
+     * 这里刻意用字面量，避免系统类加载器链接到带 fabric-loader 依赖的类。
+     *
+     * @param plan      沙盒计划
+     * @param room      Fabric 房间
+     * @param modsDir   模组目录
+     * @param gameDir   游戏目录
+     * @param gameArgs  游戏参数
+     * @return 参数表
+     */
+    private static Map<String, Object> officialFabricParams(Room room, Path modsDir,
+                                                            Path mappings, Path gameDir,
+                                                            List<String> gameArgs) {
+        List<String> libs = new ArrayList<>();
+        for (Path lib : room.libs) {
+            libs.add(lib.toAbsolutePath().normalize().toString());
+        }
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("gameDir", gameDir.toString());
+        params.put("modsDir", modsDir.toString());
+        params.put("libs", libs);
+        params.put("mappingPath", mappings == null ? null : mappings.toString());
+        params.put("args", gameArgs.toArray(new String[0]));
+        params.put("entrypoint", MAIN_CLASS);
+        params.put("gameVersion", "1.20.1");
+        return params;
+    }
+
+    /**
+     * 运行期映射文件：官方加载器查名字要用
+     *
+     * 计划里给了就用计划的；否则用已载入的两张表现场生成一份放在计划文件旁边。
+     * 任一张表缺失时返回 null，官方会打印 "Mappings not present!"，不影响加载。
+     *
+     * @param plan     沙盒计划
+     * @param planFile 计划文件路径，可为空
+     * @return 映射文件路径；不可用时返回 null
+     */
+    private static Path runtimeMappingsFile(Plan plan, String planFile) {
+        if (plan.fabricMappings != null) {
+            return plan.fabricMappings;
+        }
+        if (mappings == null || srgMappings == null || planFile == null) {
+            return null;
+        }
+        Path dir = Path.of(planFile).toAbsolutePath().getParent();
+        if (dir == null) {
+            return null;
+        }
+        try {
+            return RuntimeMappingFile.writeIfMissing(mappings, srgMappings, dir);
+        } catch (IOException e) {
+            throw new IllegalStateException("运行期映射文件生成失败: " + dir, e);
+        }
     }
 
     /**

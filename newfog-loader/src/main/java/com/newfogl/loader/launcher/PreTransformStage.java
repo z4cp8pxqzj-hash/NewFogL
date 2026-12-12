@@ -13,22 +13,32 @@ import com.newfogl.loader.approval.PreTransformer;
 import com.newfogl.loader.approval.TransformRequest;
 import com.newfogl.loader.approval.TransformScanner;
 import com.newfogl.loader.bootstrap.mapping.IntermediaryToOfficialMappings;
+import com.newfogl.loader.bootstrap.mapping.MappingProviders;
 import com.newfogl.loader.bootstrap.mapping.NewFogClassRemapper;
 import com.newfogl.loader.installer.LoaderKind;
 import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.version.RuntimeCatalog;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
 
 /**
  * PreTransformStage - 预转换阶段（PRE_TRANSFORMED 模式）
@@ -204,8 +214,9 @@ public final class PreTransformStage {
 
             long mappingStart = System.nanoTime();
             try {
-                chain = IntermediaryToOfficialMappings.load(
-                        intermediaryJar, context.paths.librariesDir);
+                // 只依赖 IMappingProvider：换版本只换提供者，流程不动
+                chain = MappingProviders.forGame(gameVersionOf(context))
+                        .load(context.paths.librariesDir, intermediaryJar).chain;
             } catch (IOException | RuntimeException e) {
                 throw new IllegalStateException("预转换映射链载入失败", e);
             }
@@ -319,9 +330,11 @@ public final class PreTransformStage {
                         "冲突检测：找不到 intermediary 映射表，Fabric 目标按原样判定");
             } else {
                 try {
-                    chain = IntermediaryToOfficialMappings.load(
-                            intermediaryJar, context.paths.librariesDir);
+                    chain = MappingProviders.forGame(gameVersionOf(context))
+                            .load(context.paths.librariesDir, intermediaryJar).chain;
                 } catch (IOException | RuntimeException e) {
+                    // 红线：映射链载入失败属于预转换核心能力缺失，
+                    // 明确失败（崩溃），不静默降级，避免"没能力判定"伪装成"通过"
                     throw new IllegalStateException("冲突检测映射链载入失败", e);
                 }
             }
@@ -486,6 +499,216 @@ public final class PreTransformStage {
      * @param chain     名字翻译链
      * @param hierarchy 基线类层级，可为空
      */
+    /** 合成后的 Forge 基座文件名 */
+    private static final String FORGE_BASE_NAME = "client-srg-forge.jar";
+
+    /** AT 之后的 Forge 基座文件名 */
+    private static final String FORGE_AT_BASE_NAME = "client-srg-forge-at.jar";
+
+    /**
+     * 在合成基座上应用 Forge 的 accesstransformer
+     *
+     * 文档依据：11 号文档 3.9 节（Access Transformer 优先于 Mixin 与 coremod）
+     *
+     * @param context 上下文
+     * @param baseJar 合成后的基座
+     * @return AT 之后的基座；没有规则或失败时返回 null
+     */
+    private static Path applyForgeAccessTransformers(LoaderContext context, Path baseJar) {
+        if (baseJar == null || !Files.isRegularFile(baseJar)) {
+            return null;
+        }
+        Path universal = findForgeJar(context.paths.librariesDir, "-universal.jar");
+        if (universal == null) {
+            return null;
+        }
+        try {
+            List<String> rules = ForgeAccessTransformer.readRules(universal);
+            if (rules.isEmpty()) {
+                return null;
+            }
+            Path out = baseJar.getParent().resolve(FORGE_AT_BASE_NAME);
+            ForgeAccessTransformer.Stats stats = ForgeAccessTransformer.apply(baseJar, out, rules);
+            context.logger.info(LogModule.Deploy,
+                    "Forge AT 已应用: " + out.getFileName() + "（类规则 " + stats.classRules
+                            + "，改动 " + stats.changed + " 个类，跳过 "
+                            + stats.skipped + " 条成员规则）");
+            return out;
+        } catch (IOException e) {
+            context.logger.warn(LogModule.Deploy,
+                    "Forge AT 应用失败，沿用未 AT 基座: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 取本次运行的游戏版本
+     *
+     * @param context 上下文
+     * @return 游戏版本；配置缺失时返回默认值
+     */
+    private static String gameVersionOf(LoaderContext context) {
+        return RuntimeCatalog.load(context.paths.mcDir).gameVersion();
+    }
+
+    /**
+     * 原子替换文件
+     *
+     * @param tmp    临时文件
+     * @param target 目标
+     * @throws IOException 移动失败
+     */
+    private static void moveInto(Path tmp, Path target) throws IOException {
+        try {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /**
+     * 找 Forge 官方产物
+     *
+     * @param librariesDir libraries 目录，可为空
+     * @param suffix       文件名后缀
+     * @return 找到的 jar；没有返回 null
+     */
+    private static Path findForgeJar(Path librariesDir, String suffix) {
+        if (librariesDir == null) {
+            return null;
+        }
+        Path root = librariesDir.resolve("net").resolve("minecraftforge").resolve("forge");
+        if (!Files.isDirectory(root)) {
+            return null;
+        }
+        try (Stream<Path> stream = Files.walk(root, 2)) {
+            return stream
+                    .filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString().endsWith(suffix))
+                    .sorted()
+                    .findFirst()
+                    .orElse(null);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 合成 Forge 基座：官方补丁产物覆盖原 base
+     *
+     * 文档依据：11 号文档 2.6 节（共享层基线取 Forge 补丁结果）、
+     *           3.1 节（补丁后的类进共享层）
+     *
+     * 说明：
+     *   · forge-client 只含被补丁改过的类与补丁新增的内部类，不是完整原版，
+     *     所以必须叠加：先写覆盖 jar 的类，再写 base 里剩下的类
+     *   · 产物按输入修改时间缓存，源 jar 没变就不重复合成
+     *
+     * @param context 上下文
+     * @param baseJar 原 SRG 基座
+     * @return 合成后的 jar；失败或没有 Forge 时返回 null
+     */
+    private static Path composeForgeBase(LoaderContext context, Path baseJar) {
+        if (baseJar == null || !Files.isRegularFile(baseJar)) {
+            return null;
+        }
+        Path forgeClient = findForgeClient(context.paths.librariesDir);
+        if (forgeClient == null) {
+            return null;
+        }
+        Path outDir = context.paths.cacheDir.resolve(OUTPUT_DIR).resolve("base");
+        Path out = outDir.resolve(FORGE_BASE_NAME);
+        try {
+            if (Files.isRegularFile(out)
+                    && Files.getLastModifiedTime(out).toMillis()
+                    >= Math.max(Files.getLastModifiedTime(baseJar).toMillis(),
+                    Files.getLastModifiedTime(forgeClient).toMillis())) {
+                return out;
+            }
+            Files.createDirectories(outDir);
+
+            Set<String> written = new HashSet<>();
+            int overlaid;
+            int total;
+            // 先写临时文件再原子替换，避免玩家在部署时改动库目录把写入打断
+            Path tmp = out.resolveSibling(out.getFileName() + ".tmp");
+            try (ZipFile base = new ZipFile(baseJar.toFile());
+                 ZipFile overlay = new ZipFile(forgeClient.toFile());
+                 ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(tmp))) {
+                overlaid = copyClasses(overlay, zos, written);
+                total = overlaid + copyClasses(base, zos, written);
+            }
+            moveInto(tmp, out);
+            context.logger.info(LogModule.Deploy,
+                    "Forge 基座已合成: " + out.getFileName() + "（覆盖 " + overlaid
+                            + " 个类，合计 " + total + " 个类）");
+            return out;
+        } catch (IOException e) {
+            context.logger.warn(LogModule.Deploy,
+                    "Forge 基座合成失败，沿用原 base: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 把一个 jar 里的类条目写进输出流
+     *
+     * @param source   来源 jar
+     * @param out      输出流
+     * @param written  已写过的条目名
+     * @return 本次写入的类数
+     * @throws IOException 读写失败
+     */
+    private static int copyClasses(ZipFile source, ZipOutputStream out,
+                                   Set<String> written) throws IOException {
+        int count = 0;
+        Enumeration<? extends ZipEntry> entries = source.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry entry = entries.nextElement();
+            String name = entry.getName();
+            if (entry.isDirectory() || !name.endsWith(".class")) {
+                continue;
+            }
+            if (!written.add(name)) {
+                continue;
+            }
+            out.putNextEntry(new ZipEntry(name));
+            try (InputStream in = source.getInputStream(entry)) {
+                out.write(in.readAllBytes());
+            }
+            out.closeEntry();
+            count++;
+        }
+        return count;
+    }
+
+    /**
+     * 找官方 Forge 补丁产物
+     *
+     * @param librariesDir libraries 目录，可为空
+     * @return forge-*-client.jar；找不到返回 null
+     */
+    private static Path findForgeClient(Path librariesDir) {
+        if (librariesDir == null) {
+            return null;
+        }
+        Path root = librariesDir.resolve("net").resolve("minecraftforge").resolve("forge");
+        if (!Files.isDirectory(root)) {
+            return null;
+        }
+        try (Stream<Path> stream = Files.walk(root, 2)) {
+            return stream
+                    .filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString().endsWith("-client.jar"))
+                    .sorted()
+                    .findFirst()
+                    .orElse(null);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
     private static void writeApprovalPlan(LoaderContext context,
                                           IntermediaryToOfficialMappings chain,
                                           Map<String, ClassHierarchy.Node> hierarchy) {
@@ -498,6 +721,22 @@ public final class PreTransformStage {
             context.logger.warn(LogModule.Deploy,
                     "找不到基线 jar，审批单跳过（未装 Forge 时会这样）");
             return;
+        }
+
+        // 官方补丁产物覆盖原 base：审批与共享层必须用同一份字节，
+        // 否则运行期哈希必然对不上（HASH_MISMATCH）。
+        // 无 Forge 时 composeForgeBase / applyForgeAccessTransformers 均返回 null，
+        // base 保持不变，对纯 Fabric 实例无副作用（无需开关）。
+        Path forgeBase = composeForgeBase(context, baseJar);
+        if (forgeBase != null) {
+            baseJar = forgeBase;
+        }
+        // Forge 的 accesstransformer 必须在基座上应用：官方客户端里
+        // ExtraCodecs$EitherCodec 这类包私有类是被 AT 提为 public 的，
+        // 不应用就会在 Bootstrap 阶段 IllegalAccessError
+        Path atBase = applyForgeAccessTransformers(context, baseJar);
+        if (atBase != null) {
+            baseJar = atBase;
         }
 
         List<TransformRequest> requests = new ArrayList<>();

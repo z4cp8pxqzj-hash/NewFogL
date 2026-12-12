@@ -101,7 +101,7 @@ public class ScriptGenerator {
 
         sb.append("if errorlevel 1 (").append(nl);
         sb.append("    echo.").append(nl);
-        sb.append("    echo [NewFogL] 启动失败，退出码: %errorlevel%").append(nl);
+        sb.append("    echo [NewFogL] Launch failed, exit code: %errorlevel%").append(nl);
         sb.append("    pause").append(nl);
         sb.append(")").append(nl);
 

@@ -4,6 +4,7 @@ import com.newfogl.loader.deploy.CacheValidator;
 import com.newfogl.loader.deploy.DeployManifestWriter;
 import com.newfogl.loader.deploy.FingerprintGenerator;
 import com.newfogl.loader.deploy.ModDeployer;
+import com.newfogl.loader.deploy.ModIniWriter;
 import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.model.ModDescriptor;
 import com.newfogl.loader.sandbox.SandboxPlanner;
@@ -112,6 +113,9 @@ public final class DeployStage {
                 DeployManifestWriter.write(cacheDir, result.getMappings(), context.logger);
                 CacheValidator.writeFingerprint(cacheDir, fingerprint);
             }
+
+            // 纯存表单：以源目录为准写 mod.ini（NewFogL/{实例}/mod.ini），无人调用
+            ModIniWriter.write(context.paths.modsDir, mods, context.logger);
 
             return new Deployed(countFiles(deployedDir));
              } catch (RuntimeException e) {

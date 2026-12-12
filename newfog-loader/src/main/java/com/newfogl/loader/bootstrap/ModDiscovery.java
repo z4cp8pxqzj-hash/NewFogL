@@ -586,7 +586,7 @@ public final class ModDiscovery {
             String jarName = jar.getFileName().toString();
             try (ZipFile zip = new ZipFile(jar.toFile())) {
                 DiscoveredMod top = readOne(new ZipAccess(zip), jarName, roomKey);
-                if (top != null) {
+                if (top != null && !blockCrossLoaderEmbedder(top)) {
                     deduper.add(top);
                 }
 
@@ -597,7 +597,9 @@ public final class ModDiscovery {
                             jarName + "!/" + child.path, roomKey);
                     if (mod != null) {
                         nestedFound++;
-                        deduper.add(mod);
+                        if (!blockCrossLoaderEmbedder(mod)) {
+                            deduper.add(mod);
+                        }
                     }
                 }
             } catch (IOException e) {
@@ -620,6 +622,36 @@ public final class ModDiscovery {
 
         return new ScanResult(deduper.mods, nestedJars, nestedKept,
                 deduper.nestedSkipped, deduper.duplicates, deduper.samples);
+    }
+
+    /**
+     * 拦截跨加载器嵌入型模组
+     *
+     * 文档依据：11 号文档 2.6 节路线甲（只做入口/事件/接口翻译，
+     *           不在一个房间里再装一套另一家的加载器）
+     *
+     * 多加载器同源 jar（Architectury 那类一份代码适配多家）照常加载；
+     * Sinytra Connector（NeoForge 里装 Fabric）、Kilt（Fabric 里装 Forge）
+     * 这类会再引入一整套加载器实现，直接拦截并明确记录。
+     *
+     * @param mod 发现的模组
+     * @return 命中拦截返回 true
+     */
+    private static boolean blockCrossLoaderEmbedder(DiscoveredMod mod) {
+        if (mod == null) {
+            return false;
+        }
+        String id = mod.modId == null ? "" : mod.modId.toLowerCase(java.util.Locale.ROOT);
+        String jar = mod.jarName == null ? "" : mod.jarName.toLowerCase(java.util.Locale.ROOT);
+        boolean embedder = id.equals("connectormod") || id.equals("sinytraconnector")
+                || id.equals("sinytra") || id.equals("kilt")
+                || jar.contains("sinytra-connector") || jar.contains("kilt")
+                || jar.contains("connector-mod");
+        if (embedder) {
+            System.out.println(PREFIX + "拦截跨加载器嵌入模组: " + mod.modId
+                    + "（" + mod.jarName + "）");
+        }
+        return embedder;
     }
 
     /**

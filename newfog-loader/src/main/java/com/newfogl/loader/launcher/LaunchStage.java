@@ -120,6 +120,27 @@ public final class LaunchStage {
 
         // 分流统一走能力矩阵：房间要求什么（RoomRequirements 按规范扫描 jar）
         // 对档案已具备什么（LoaderProfile），有官方兜底的就交出去
+
+        // 纯单加载器：只有一家有模组，就让它官方宿主直接接管（11 号文档 2.6
+        // 路线甲）。单加载器没有"两家都要改原版类"的冲突，原生路径兼容性最好，
+        // 没必要再走 NewFog 沙盒把原版类重定义一遍。
+        if (install != null) {
+            List<LoaderKind> active = activeLoaderKinds(context);
+            if (active.size() == 1) {
+                LoaderKind solo = active.get(0);
+                InstallStage.Installed installed = install.rooms.get(solo);
+                if (installed != null) {
+                    context.logger.info(LogModule.Game,
+                            "纯单加载器: " + solo.getLabel() + " 做宿主，走官方加载器路径");
+                    List<SandboxPlanWriter.Room> rooms =
+                            buildRooms(context, install, sandbox,
+                                    solo.getKey(), false);
+                    return launchWithExternalLoader(context, javaPath, memoryArgs,
+                            installed, scriptPath, rooms);
+                }
+            }
+        }
+
         // SRG 基座优先：产物齐备时不再把宿主让给官方加载器
         if (SrgBase.enabled()) {
             SrgBase.Base base = SrgBase.find(
@@ -160,15 +181,16 @@ public final class LaunchStage {
     }
 
     /**
-     * 校验 SRG 基座下只有一个房间需要 Mixin
+     * 汇总 SRG 基座下需要 Mixin 的房间，供日志观察
      *
-     * 文档依据：11 号文档 3.1 节（房间隔离）、5.1 节（Mixin 引擎限制）
+     * 文档依据：11 号文档 3.1 节（Mixin 运行时放共享层）、2.6 路线甲
+     * （宿主 + 兼容层）。多房间的 Mixin 配置在游戏 JVM 里由同一个引擎
+     * 绑定共享父统一织入（见 GameBootstrap.prepareMixins），因此这里只
+     * 汇总、不拦截。
      *
      * @param context 上下文
-     * @throws LaunchException 多个房间同时需要 Mixin
      */
-    private static void validateSingleMixinRoom(LoaderContext context)
-            throws LaunchException {
+    private static void reportMixinRooms(LoaderContext context) {
         List<String> mixinRooms = new ArrayList<>();
         for (LoaderKind kind : LoaderKind.values()) {
             RoomStatus status = assessRoom(context, kind, true);
@@ -177,19 +199,33 @@ public final class LaunchStage {
             }
         }
 
-        if (mixinRooms.size() > 1) {
-            throw new LaunchException(
-                    "Mixin 引擎只能绑定一个房间，当前同时需要 Mixin 的房间: "
-                            + String.join(", ", mixinRooms)
-                            + "。请把模组拆到不同实例后分别启动");
-        }
-        if (mixinRooms.size() == 1) {
-            context.logger.info(LogModule.Game,
-                    "SRG 基座模式: Mixin 房间 " + mixinRooms.get(0));
-        } else {
+        if (mixinRooms.isEmpty()) {
             context.logger.info(LogModule.Game,
                     "SRG 基座模式: 没有房间需要 Mixin");
+        } else {
+            context.logger.info(LogModule.Game,
+                    "SRG 基座模式: 共享层统一织入 Mixin，房间 "
+                            + String.join(", ", mixinRooms));
         }
+    }
+
+    /**
+     * 找出有模组的加载器房间
+     *
+     * 纯单加载器判断用：只有一家有模组，才适合让它官方宿主直接接管
+     *
+     * @param context 上下文
+     * @return 有模组的加载器列表
+     */
+    private static List<LoaderKind> activeLoaderKinds(LoaderContext context) {
+        List<LoaderKind> active = new ArrayList<>();
+        for (LoaderKind kind : LoaderKind.values()) {
+            RoomStatus status = assessRoom(context, kind);
+            if (status.hasMods()) {
+                active.add(kind);
+            }
+        }
+        return active;
     }
 
     /**
@@ -275,15 +311,16 @@ public final class LaunchStage {
                     install == null ? null : install.rooms.get(kind);
             List<Path> libs = installed == null ? List.of() : installed.libraries;
 
-            // 跑不了的房间不把模组放进计划：放进去只会在缺类里刷屏，
-            // 结论应该是"这个房间暂时不支持"并明说原因
-            List<Path> mods = status.runnable ? status.mods : List.of();
+            // 跑不了的房间整体剔除：只留库不装模组会造出"空房间"，
+            // 游戏启动时审批里的 Mixin 目标找不到配置会直接崩
             if (!status.runnable && status.hasMods()) {
                 context.logger.warn(LogModule.Arbiter,
                         "跳过 " + kind.getLabel() + " 房间的 " + status.mods.size()
                                 + " 个模组：要求 " + status.needs
                                 + "，档案 " + status.profile.summary());
+                continue;
             }
+            List<Path> mods = status.mods;
 
             String name = names.get(kind.name());
             if (name == null) {
@@ -354,18 +391,21 @@ public final class LaunchStage {
     }
 
     /**
-     * 官方加载器启动路径（当前用作 Fabric 宿主）
+     * 官方加载器启动路径（宿主模式）
      *
-     * 说明：Fabric 模组引用的是 intermediary 名，只有 Knot 能把它映射回混淆名，
-     * 所以房间里有 Fabric 模组时必须走这条路径。Forge / NeoForge 房间将来
-     * 以兼容层的形式挂到这个宿主上，而不是各自再拉一个官方主类。
+     * 说明：合并版本 json 里该加载器的官方主类，直接拉起这家做宿主。
+     *   · 纯单加载器：该加载器做宿主，其余房间为空，天然原生兼容
+     *   · 混合模式：Forge / NeoForge / Fabric 房间以兼容层的形式挂到宿主上，
+     *     由 HostAgent 代理在 premain 里挂载，而不是各自再拉一个官方主类
+     *   · Fabric 模组引用 intermediary 名，只有 Knot 能映射回混淆名，所以
+     *     Fabric 做宿主时必须走这条路径
      *
      * @param context     上下文
      * @param javaPath    游戏 Java
      * @param memoryArgs  内存参数
-     * @param installed   Fabric 的安装结果
+     * @param installed   宿主加载器的安装结果
      * @param scriptPath  启动脚本路径
-     * @param rooms       三个房间的计划，用于挂载宿主之外的房间；可为空
+     * @param rooms       三个房间的计划，用于挂载宿主之外的兼容层；可为空
      * @return 启动结果
      * @throws LaunchException 拉起失败
      */
@@ -434,12 +474,12 @@ public final class LaunchStage {
                 merged, env, clientJar);
         command.jvmArgs.addAll(0, memoryArgs);
 
-        // 宿主是 Fabric 时，Forge / NeoForge / NewFog 房间要挂进同一个游戏进程：
-        // 先写计划文件，再生成带 Premain 的代理 jar，由 HostAgent 在主类接管前挂载。
-        // 没有额外房间时不加代理，避免白改一个 jar 上去
+        // 除了宿主自己负责的房间，其余有模组的房间（兼容层）要挂进同一个游戏
+        // 进程：先写计划文件，再生成带 Premain 的代理 jar，由 HostAgent 在主类
+        // 接管前挂载。没有额外房间时不加代理，避免白改一个 jar 上去
         boolean hasExtraRoom = false;
         for (SandboxPlanWriter.Room room : rooms) {
-            if (!"fabric".equalsIgnoreCase(room.loader) && !room.mods.isEmpty()) {
+            if (!room.hostOwned && !room.mods.isEmpty()) {
                 hasExtraRoom = true;
                 break;
             }
@@ -467,10 +507,15 @@ public final class LaunchStage {
 
         // Fabric 只扫 gameDir\mods 这一层，不看子目录。共存模式下部署区按加载器
         // 分子目录、实例 mods 目录链到的是部署区根，于是子目录里的 jar 一个都
-        // 扫不到 —— 这里显式把 fabric 房间目录声明成额外的模组源
+        // 扫不到 —— 这里显式把 fabric 房间目录声明成额外的模组源。
+        // 纯单加载器宿主（Forge / NeoForge）时 Fabric 房间多半是空的，只有真
+        // 有 Fabric 模组且 Fabric 又不是宿主时才需要补这个源
         Path deployedFabric = context.paths.deployedModsDir.resolve(LoaderKind.FABRIC.getKey());
         Path modsDir = context.paths.gameDir.resolve("mods");
-        if (Files.isDirectory(deployedFabric) && !isSameDirectory(modsDir, deployedFabric)) {
+        boolean fabricRoomHasMods = !listJars(deployedFabric).isEmpty();
+        if (fabricRoomHasMods
+                && !"fabric".equalsIgnoreCase(installed.kind.getKey())
+                && !isSameDirectory(modsDir, deployedFabric)) {
             command.jvmArgs.add("-Dfabric.addMods="
                     + deployedFabric.toAbsolutePath().toString());
             context.logger.info(LogModule.Game,
@@ -538,9 +583,9 @@ public final class LaunchStage {
         }
 
         if (srgMode) {
-            // Mixin 是进程级引擎，只能绑定一个房间；先在这里把不可行的组合拦掉，
-            // 不要等游戏进程里第二个房间接入时才抛错
-            validateSingleMixinRoom(context);
+            // 共享层统一织入 Mixin（11 号文档 3.1 节），多房间配置在游戏
+            // JVM 里由同一引擎绑定共享父执行；这里只汇总，不拦截。
+            reportMixinRooms(context);
         }
 
         List<SandboxPlanWriter.Room> rooms = buildRooms(

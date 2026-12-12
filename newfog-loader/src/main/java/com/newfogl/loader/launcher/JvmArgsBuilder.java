@@ -65,6 +65,14 @@ public class JvmArgsBuilder {
         // 2. GC
         args.add("-XX:+UseG1GC");
 
+        // 2.1 模块开放：Forge 官方启动链把支持 jar 追加到系统类加载器时，
+        //    用反射调 java.net.URLClassLoader.addURL（bootstraplauncher 同款做法）。
+        //    没有 --add-opens 时 setAccessible 会被模块系统拦截，而 JDK 21 的
+        //    AppClassLoader 继承 BuiltinClassLoader，其 findClass 不走 URLClassPath，
+        //    所以改 ucp.path 无效（实测拿不到追加 jar 里的类）。必须开 java.net。
+        args.add("--add-opens=java.base/java.net=ALL-UNNAMED");
+        args.add("--add-opens=java.base/java.lang=ALL-UNNAMED");
+
         // 3. 编码
         args.add("-Dfile.encoding=UTF-8");
 

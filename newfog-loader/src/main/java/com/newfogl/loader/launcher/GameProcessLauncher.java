@@ -2,6 +2,7 @@ package com.newfogl.loader.launcher;
 
 import com.newfogl.loader.log.LogModule;
 import com.newfogl.loader.log.NewFogLogger;
+import com.newfogl.loader.util.Json;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -12,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -232,6 +234,12 @@ public class GameProcessLauncher {
             for (Path jar : libJars) {
                 cp.append(";").append(toSlash(jar));
             }
+
+            // Forge 房间化：官方 ModLauncher 从系统
+            // 类加载器启动，BOOT 层 SPI 只认系统 classpath。运行期往系统类加载器
+            // 追加 jar（addURL/Unsafe 改 ucp.path）在 JDK21 无效，必须发车前就把
+            // Forge 官方 jar 预置进游戏进程 -cp，让 AppClassLoader 启动即含。
+            appendForgeOfficialCp(sandboxPlanFile, cp, logger);
 
             String loaderClasspath = System.getProperty("java.class.path", "");
             if (loaderClasspath.isEmpty()) {
@@ -466,6 +474,128 @@ public class GameProcessLauncher {
                     .toString().replace('\\', '/'));
         }
         return sb.toString();
+    }
+
+    /**
+     * 把 Forge 官方化需要的 jar 预置进游戏进程 classpath
+     *
+     * 文档依据：11 号文档 2.6 节（官方 ModLauncher 驱动）
+     *
+     * Forge 房间化下，官方 ModLauncher 从系统
+     * 类加载器加载，BOOT/PLUGIN/GAME 层的 SPI（LaunchPluginHandler、FML 服务等）
+     * 只认系统 classpath。运行期追加（addURL / Unsafe 改 ucp.path）在 JDK21
+     * 无效——AppClassLoader 继承 BuiltinClassLoader，其 findClass 不走
+     * URLClassPath。因此必须在发车前把 Forge 官方 jar 加进 -cp。
+     *
+     * 集合与 GameBootstrap.forgeSupportJars 保持一致：共享层（含官方补丁基座）
+     * + Forge/NeoForge 房间的加载器库，去重后追加。
+     *
+     * @param planFile   沙盒计划文件，可为空
+     * @param cp         已拼到一半的 classpath
+     * @param logger     日志器
+     */
+    private static void appendForgeOfficialCp(Path planFile, StringBuilder cp, NewFogLogger logger) {
+        if (planFile == null || !Files.isRegularFile(planFile)) {
+            logger.warn(LogModule.Game,
+                    "Forge 官方化已开但计划文件缺失，跳过预置官方 jar: " + planFile);
+            return;
+        }
+
+        try {
+            Map<String, Object> root = Json.parseObject(planFile);
+            List<Path> forgeJars = forgeSupportJarsFromPlan(root, planFile.toAbsolutePath().normalize().getParent());
+
+            int appended = 0;
+            for (Path jar : forgeJars) {
+                if (jar == null || !Files.isRegularFile(jar)) {
+                    continue;
+                }
+                String entry = toSlash(jar);
+                if (containsEntry(cp, entry)) {
+                    continue;
+                }
+                cp.append(";").append(entry);
+                appended++;
+            }
+            if (appended > 0) {
+                logger.info(LogModule.Game,
+                        "Forge 官方 jar 已预置进游戏进程 classpath: " + appended + " 个");
+            }
+        } catch (IOException e) {
+            logger.warn(LogModule.Game,
+                    "读取 Forge 官方化计划失败，跳过预置官方 jar: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 从计划 JSON 提取 Forge 官方化需要的支持 jar
+     *
+     * 与 GameBootstrap.forgeSupportJars 同逻辑：共享层 + Forge/NeoForge 房间库，
+     * 去重。仅当 Forge 官方化分支开启时调用。
+     *
+     * @param root  计划根对象
+     * @return 去重后的 Forge 官方 jar 列表
+     */
+    private static List<Path> forgeSupportJarsFromPlan(Map<String, Object> root, Path baseDir) {
+        List<Path> support = new ArrayList<>();
+
+        for (Object item : Json.array(root, "sharedLibs")) {
+            addPlanPath(support, item, baseDir);
+        }
+
+        for (Object item : Json.array(root, "rooms")) {
+            Map<String, Object> node = Json.asObject(item);
+            if (node.isEmpty()) {
+                continue;
+            }
+            String loader = Json.string(node, "loader", "");
+            if (!"forge".equalsIgnoreCase(loader)
+                    && !"neoforge".equalsIgnoreCase(loader)) {
+                continue;
+            }
+            for (Object lib : Json.array(node, "libs")) {
+                addPlanPath(support, lib, baseDir);
+            }
+        }
+        return support;
+    }
+
+    /**
+     * 把计划里的路径字符串加入支持 jar 列表（过滤不存在与已存在）
+     *
+     * @param target 目标列表
+     * @param item   JSON 数组元素，应为路径字符串
+     * @param baseDir 相对路径的基准目录，可为空
+     */
+    private static void addPlanPath(List<Path> target, Object item, Path baseDir) {
+        if (!(item instanceof String)) {
+            return;
+        }
+        String text = ((String) item).trim();
+        if (text.isEmpty()) {
+            return;
+        }
+        Path path = Path.of(text);
+        if (!path.isAbsolute() && baseDir != null) {
+            path = baseDir.resolve(path);
+        }
+        Path abs = path.toAbsolutePath().normalize();
+        if (Files.isRegularFile(abs) && !target.contains(abs)) {
+            target.add(abs);
+        }
+    }
+
+    /**
+     * classpath 是否已包含某条目
+     *
+     * @param cp     classpath
+     * @param entry  条目（正斜杠绝对路径）
+     * @return 已包含返回 true
+     */
+    private static boolean containsEntry(StringBuilder cp, String entry) {
+        String existing = cp.toString();
+        return existing.indexOf(entry) >= 0
+                || existing.indexOf(entry.replace('/', '\\')) >= 0;
     }
 
     private static List<Path> findJarsDeclaredInManifest(Path librariesDir,

@@ -88,18 +88,21 @@ public final class LoaderPipeline {
             DeployStage.Deployed deployed = DeployStage.deploy(context, mods);
             StateReporter.state("DEPLOY_DONE", String.valueOf(deployed.fileCount));
 
-            // ---------- 阶段 8.5：预转换（文档 3.5 节，默认关闭） ----------
-            // 把 fabric 房间统一到 SRG 并落盘；未启用时只打一行日志
-            StateReporter.state("PRETRANSFORM_START", "");
-            PreTransformStage.run(context);
-            StateReporter.state("PRETRANSFORM_DONE", "");
-
-            // ---------- 阶段 8.6：三大加载器静默安装 ----------
+            // ---------- 阶段 8.5：三大加载器静默安装 ----------
             // 共存模式下三家一起准备，只为房间里有模组的那几家跑安装器；
             // 某一家失败只降级该房间，全部失败才按退出码 8 中止
             StateReporter.state("INSTALL_START", "");
             InstallStage.Result install = InstallStage.install(context);
             StateReporter.state("INSTALL_DONE", install.summary());
+
+            // ---------- 阶段 8.6：预转换（文档 3.5 节，默认关闭） ----------
+            // 把 fabric 房间统一到 SRG 并落盘；未启用时只打一行日志
+            // 【顺序铁律】必须先安装后预转换：MojangSrgMappings 所需的
+            // mcp_config / client-*-mappings.txt 由安装器随 mergeLibraries
+            // 拷入 libraries，安装前缺数据，预转换会因找不到映射链而崩溃
+            StateReporter.state("PRETRANSFORM_START", "");
+            PreTransformStage.run(context);
+            StateReporter.state("PRETRANSFORM_DONE", "");
 
             // ---------- 阶段 9-10：启动计划与拉起游戏 ----------
             LaunchStage.Result launched = LaunchStage.launch(
