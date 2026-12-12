@@ -1,0 +1,19 @@
+QT.core.VERSION = 6.12.0
+QT.core.name = QtCore
+QT.core.module = Qt6Core
+QT.core.libs = $$QT_MODULE_LIB_BASE
+QT.core.ldflags = 
+QT.core.includes = $$QT_MODULE_INCLUDE_BASE $$QT_MODULE_INCLUDE_BASE/QtCore
+QT.core.frameworks = 
+QT.core.bins = $$QT_MODULE_BIN_BASE
+QT.core.depends =  
+QT.core.run_depends = zlib_private
+QT.core.uses = libatomic
+QT.core.module_config = v2 staticlib
+QT.core.CONFIG = moc resources
+QT.core.DEFINES = QT_CORE_LIB
+QT.core.enabled_features = cxx11_future cxx17_filesystem std-atomic64 mimetype sharedmemory shortcut systemsemaphore xmlstream cpp-winrt xmlstreamreader xmlstreamwriter textdate datestring process processenvironment temporaryfile library settings filesystemwatcher filesystemiterator itemmodel rangemodel proxymodel sortfilterproxymodel identityproxymodel transposeproxymodel concatenatetablesproxymodel stringlistmodel translation easingcurve animation gestures jalalicalendar islamiccivilcalendar timezone commandlineparser cborstreamreader cborstreamwriter permissions version_tagging static signaling_nan thread future concurrent dbus test_gui test_squish test_auto static intelcet static
+QT.core.disabled_features = clock-monotonic glib inotify jemalloc timezone_tzdb randomgenerator_disable_fallback shared cross_compile pkg-config debug_and_release separate_debug_info appstore-compliant simulator_and_device rpath force_asserts framework c++20 c++2a c++2b c++2c reduce_relocations wasm-simd128 wasm-exceptions wasm-jspi zstd openssl-linked opensslv11 opensslv30 static_compiler_runtime test_baseline
+QT_CONFIG += cxx11_future cxx17_filesystem std-atomic64 mimetype sharedmemory shortcut systemsemaphore xmlstream cpp-winrt xmlstreamreader xmlstreamwriter textdate datestring process processenvironment temporaryfile library settings filesystemwatcher filesystemiterator itemmodel rangemodel proxymodel sortfilterproxymodel identityproxymodel transposeproxymodel concatenatetablesproxymodel stringlistmodel translation easingcurve animation gestures jalalicalendar islamiccivilcalendar timezone commandlineparser cborstreamreader cborstreamwriter permissions version_tagging static signaling_nan thread future concurrent dbus test_gui test_squish test_auto static intelcet static
+QT_MODULES += core
+
