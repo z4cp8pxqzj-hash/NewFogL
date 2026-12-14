@@ -4,3 +4,6 @@
 # 批处理统一使用 UTF-8 无 BOM + CRLF + chcp 65001，禁止 Git 转换换行
 *.bat -text
 *.cmd -text
+
+# GitHub 语言统计忽略内置 Qt 静态库（第三方/内置库）
+Qt/** linguist-vendored
