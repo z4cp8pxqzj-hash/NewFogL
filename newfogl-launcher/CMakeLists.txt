@@ -182,19 +182,27 @@ add_executable(NewFogL ${SOURCES})
 
 # 内置运行环境：纯 zip，启动时由 RuntimeDeployer 解压到 runtime。
 # 不写注册表、不改环境变量，来源是官方安装包解包后用 jlink 生成的干净运行时。
+# 每个 zip 单独生成一个 qrc 编译单元：两个 50~60MB 的压缩包若合进同一个
+# qrc_nfruntime.cpp，MSVC 编译时会报 C1060（编译器堆空间不足）。
+# 拆开后资源路径仍是 :/runtime/<name>.zip，RuntimeDeployer 无需改动。
+set(NF_RUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources/runtime")
 set(NF_RUNTIME_ZIPS "")
 foreach(zip_name jre-17.zip jre-21.zip)
-    set(zip_path "${CMAKE_CURRENT_SOURCE_DIR}/resources/runtime/${zip_name}")
+    set(zip_path "${NF_RUNTIME_DIR}/${zip_name}")
     if(EXISTS "${zip_path}")
         list(APPEND NF_RUNTIME_ZIPS "${zip_path}")
     endif()
 endforeach()
 
 if(NF_RUNTIME_ZIPS)
-    qt_add_resources(NewFogL "nfruntime"
-        PREFIX "/runtime"
-        BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources/runtime"
-        FILES ${NF_RUNTIME_ZIPS})
+    foreach(zip_path ${NF_RUNTIME_ZIPS})
+        get_filename_component(zip_name "${zip_path}" NAME_WE)
+        string(REGEX REPLACE "[^A-Za-z0-9]" "" res_name "${zip_name}")
+        qt_add_resources(NewFogL "nfruntime_${res_name}"
+            PREFIX "/runtime"
+            BASE "${NF_RUNTIME_DIR}"
+            FILES "${zip_path}")
+    endforeach()
     message(STATUS "内置运行环境: ${NF_RUNTIME_ZIPS}")
 else()
     message(STATUS "未找到 runtime 压缩包，跳过内置（可用 tools/prepare-runtime.ps1 生成）")
