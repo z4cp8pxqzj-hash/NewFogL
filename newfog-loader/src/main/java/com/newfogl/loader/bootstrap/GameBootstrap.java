@@ -373,13 +373,31 @@ public final class GameBootstrap {
                     + " 个，精确白名单 " + plan.sharedWhitelist.size() + " 个类");
             reportApprovalOnExit(shared);
 
-            // 现阶段先保证启动器能起来：Forge 房间走 NewFog 通用环境，不接官方 FML。
-            // 官方 room-scoped 需要 BOOT ModuleLayer（经 Bootstraplauncher 才有），
-            // 反射 new Launcher() 在纯 classpath 下必然 getLayer(BOOT) 为空而崩，
-            // 详见启动日志诊断。此处不调用 startRoom，后续再决定走 Bootstraplauncher。
+            // Forge 房间化：官方 jar 只作 module path（启动器经
+            // -Dnewfogl.forgeModulePath 传入），进程 -cp 里没有它们。
+            // ForgeRoomLoader 自建 BOOT ModuleLayer 后跑官方扫描链，
+            // 拿到 TransformingClassLoader 当房间类加载器。
             int forgeScopedIndex = -1;
             Object forgeScopedCtx = null;
             ClassLoader forgeScopedLoader = null;
+
+            String forgeModulePath = System.getProperty("newfogl.forgeModulePath", "");
+            if (forgeRoom != null && !forgeModulePath.isEmpty()) {
+                ForgeRoomBridge.ensureReady();
+                try {
+                    Map<String, Object> forgeParams = officialForgeParams(
+                            forgeRoom, plan.sharedLibs,
+                            List.of(), gameArgs, plan.librariesDir, forgeModulePath);
+                    forgeScopedCtx = ForgeRoomBridge.startRoom(forgeParams, gameLoader);
+                    forgeScopedLoader = ForgeRoomBridge.roomClassLoader(forgeScopedCtx);
+                    forgeScopedIndex = plan.rooms.indexOf(forgeRoom);
+                    System.out.println(PREFIX + "Forge 房间已接官方加载链，"
+                            + "TransformingClassLoader=" + forgeScopedLoader);
+                } catch (Throwable t) {
+                    System.out.println(PREFIX + "Forge 官方加载链启动失败: " + describe(t));
+                    throw t;
+                }
+            }
 
             // 原版引导挪到 Mixin 登记与官方加载器就绪之后：
             // 引导期加载的类同样要被审批与织入，否则这些类永远拿不到混入；
@@ -903,10 +921,9 @@ public final class GameBootstrap {
 
         for (int i = 0; i < plan.rooms.size(); i++) {
             Room room = plan.rooms.get(i);
-            if (i == skipIndex) {
-                // Forge 房间化：其 Mixin 由官方 TCL 处理，不并入 NewFog 引擎
-                continue;
-            }
+            // Forge 房间化下 Mixin 仍由 NewFog 单一内核接管（不交给官方 FML 的
+            // Mixin 服务），所以这里不能按 skipIndex 跳过；skipIndex 只决定
+            // 房间类加载器归属（官方 TransformingClassLoader）
             Set<String> targets = approval == null
                     ? Set.of() : approval.collectMixinTargets(room.key);
             if (targets.isEmpty()) {
@@ -1970,16 +1987,19 @@ public final class GameBootstrap {
      * @param baseJars  共享层（含官方补丁基座，其中的基座 jar 作原版加入 GAME 层）
      * @param supportJars 需追加到系统类加载器的支持 jar
      * @param gameArgs  游戏参数
+     * @param modulePath 官方核心 jar 的模块路径（Windows 分隔符），来自启动器
      * @return 参数表
      */
     private static Map<String, Object> officialForgeParams(Room room,
                                                            List<Path> baseJars,
                                                            List<Path> supportJars,
                                                            List<String> gameArgs,
-                                                           Path librariesDir) {
+                                                           Path librariesDir,
+                                                           String modulePath) {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("forgeVersion", "47.4.28");
         params.put("mcVersion", "1.20.1");
+        params.put("modulePath", modulePath == null ? "" : modulePath);
         params.put("vanillaJar", baseJars.isEmpty()
                 ? "" : baseJars.get(0).toAbsolutePath().normalize().toString());
         params.put("modsDir", officialForgeModsDir(room).toString());

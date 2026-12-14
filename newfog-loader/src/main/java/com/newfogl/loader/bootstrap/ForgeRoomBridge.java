@@ -12,19 +12,14 @@ import java.util.Map;
  *   · 用反射把参数交给系统类加载器里的 ForgeRoomLoader（官方 ModLauncher 驱动）
  *
  * 关于 Forge 官方 jar 的可见性：
- *   · LaunchPluginHandler.<init> 用 ServiceLoader.load(BOOT层, ILaunchPluginService)
- *     找 accesstransformer / eventbus / runtimedistcleaner 三个启动插件
- *   · BOOT 层 = ModuleLayerHandler.class.getModule().getLayer()，当 Launcher 由系统
- *     类加载器加载时，该层就是系统 app classpath 所在的层
- *   · 因此 Forge 支持 jar 必须已在系统/应用类路径里，BOOT 层 SPI 才能发现插件
- *   · 这些 jar 已由 GameProcessLauncher.appendForgeOfficialCp 在发车前预置进游戏
- *     进程 -cp（JDK21 的 AppClassLoader 继承 BuiltinClassLoader，运行期追加
- *     addURL / Unsafe 改 ucp.path 均无效，只能靠启动时 -cp 预置），
- *     这里不再做任何运行期追加
+ *   · 官方 jar 只作 module path，由回到 ForgeRoomLoader 用自建 BOOT ModuleLayer
+ *     定义（模块描述符重建成 open 模块），不挂在系统类加载器上
+ *   · 启动器通过 -Dnewfogl.forgeModulePath 传入模块路径，游戏 -cp 中不含它们，
+ *     避免同一份类既在 BOOT 层又在 app 类路径而产生类型身份冲突
  *
  * 不负责：
  *   · ModLauncher 的任何驱动逻辑（层构建、FML、ModLoader 全在官方实现里）
- *   · 类加载与 Mixin（由官方 TransformingClassLoader 负责变换）
+ *   · Mixin（统一由 NewFog 的 MixinEngine 接管，官方 Mixin 服务被屏蔽）
  *
  * @author NewFogL
  * @since 1.0.0
@@ -35,6 +30,20 @@ public final class ForgeRoomBridge {
     private static final String ADAPTER_CLASS = "newfogl.forgeroom.ForgeRoomLoader";
 
     private ForgeRoomBridge() {
+    }
+
+    /**
+     * 提前解析转接实现类
+     *
+     * 让"Forge 官方链不可用"在进入房间接线前就暴露，而不是等到 Mixin
+     * 登记完才炸。
+     */
+    public static void ensureReady() {
+        try {
+            Class.forName(ADAPTER_CLASS, true, ClassLoader.getSystemClassLoader());
+        } catch (ClassNotFoundException e) {
+            throw new IllegalStateException("找不到 Forge 房间转接实现: " + ADAPTER_CLASS, e);
+        }
     }
 
     /**

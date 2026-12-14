@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -57,6 +58,28 @@ public class GameProcessLauncher {
     private static final String BOOTSTRAP_CLASS = "com.newfogl.loader.bootstrap.GameBootstrap";
     private static final String MODS_ARG = "--newfogl-mods=";
     private static final String PLAN_ARG = "--newfogl-plan=";
+
+    /**
+     * 官方 Forge 启动链的核心 artifact 名前缀
+     *
+     * 只有这些 jar 进 module path 建 BOOT 层（11 号文档 5.1.1 节）。
+     * 共享层里的原版补丁基座（client-srg-forge*.jar）和房间里的业务模组
+     * 都不属于模块。
+     */
+    private static final List<String> FORGE_MODULE_ARTIFACTS = List.of(
+            "modlauncher-", "securejarhandler-", "bootstraplauncher-",
+            "fmlloader-", "fmlcore-", "javafmllanguage-", "lowcodelanguage-",
+            "mclanguage-", "forge-", "neoforge-", "fml_", "fml-",
+            "jarjarselector-", "jarjarmetadata-", "jarjarfilessystems-",
+            "accesstransformers-", "coremods-", "eventbus-", "forgespi-",
+            "mergetool-", "unsafe-", "nightconfig-", "toml-", "typetools-",
+            "antlr4-runtime-", "maven-artifact-", "nashorn-core-",
+            "terminalconsoleappender-", "jline-reader-", "jline-terminal-",
+            "core-", "javafmllanguage", "lowcodelanguage", "mclanguage",
+            "asm-", "asm-tree-", "asm-commons-", "asm-util-", "asm-analysis-",
+            "jopt-simple-", "log4j-api-", "log4j-core-", "gson-", "guava-",
+            "failureaccess-", "commons-lang3-", "slf4j-api-", "mixin-",
+            "mixinextras-");
 
     /**
      * 运行环境缺失标记的前缀
@@ -235,12 +258,6 @@ public class GameProcessLauncher {
                 cp.append(";").append(toSlash(jar));
             }
 
-            // Forge 房间化：官方 ModLauncher 从系统
-            // 类加载器启动，BOOT 层 SPI 只认系统 classpath。运行期往系统类加载器
-            // 追加 jar（addURL/Unsafe 改 ucp.path）在 JDK21 无效，必须发车前就把
-            // Forge 官方 jar 预置进游戏进程 -cp，让 AppClassLoader 启动即含。
-            appendForgeOfficialCp(sandboxPlanFile, cp, logger);
-
             String loaderClasspath = System.getProperty("java.class.path", "");
             if (loaderClasspath.isEmpty()) {
                 logger.warn(LogModule.Game, "加载器自身 classpath 为空，沙盒引导可能不可用");
@@ -273,6 +290,14 @@ public class GameProcessLauncher {
                     + toSlash(gameDir.resolve(".newfogl-stop")));
             argLines.add("-cp");
             argLines.add(cp.toString());
+            // Forge 房间化：官方 ModLauncher 核心 jar 只作 module path 建 BOOT 层，
+            // 绝不能同时出现在应用 -cp 上，否则同一模块会有两份类（类型身份冲突）。
+            // 这里只声明路径，由 GameBootstrap 用 ModuleLayer.boot()
+            // .defineModulesWithOneLoader 定义，不挂到系统类加载器。
+            String forgeModulePath = forgeModulePathOf(sandboxPlanFile);
+            if (!forgeModulePath.isEmpty()) {
+                argLines.add("-Dnewfogl.forgeModulePath=" + forgeModulePath);
+            }
             argLines.add(BOOTSTRAP_CLASS);
 
             argLines.add(MODS_ARG + (deployedModsDir == null ? "" : toSlash(deployedModsDir)));
@@ -453,6 +478,86 @@ public class GameProcessLauncher {
     }
 
     /**
+     * 从沙盒计划提取官方 Forge 模块路径
+     *
+     * 文档依据：11 号文档 5.1.1 节（官方加载器只在房间内提供模组层）
+     *
+     * 只挑官方启动链核心 artifact（modlauncher / securejarhandler / fml* /
+     * bootstraplauncher / JarJar / accesstransformers / coremods / eventbus /
+     * forgespi / mergeTool / unsafe / nightconfig 等）。共享层里的原版补丁基座
+     * 和房间里的业务模组都不算模块。
+     *
+     * @param planFile 沙盒计划文件，可为空
+     * @return Windows 风格分隔的模块路径；无 Forge 房间或文件缺失时返回空串
+     */
+    private static String forgeModulePathOf(Path planFile) {
+        if (planFile == null || !Files.isRegularFile(planFile)) {
+            return "";
+        }
+        try {
+            Map<String, Object> root = Json.parseObject(planFile);
+            Path baseDir = planFile.toAbsolutePath().normalize().getParent();
+
+            List<Path> modules = new ArrayList<>();
+            boolean hasForgeRoom = false;
+            for (Object item : Json.array(root, "rooms")) {
+                Map<String, Object> node = Json.asObject(item);
+                String loader = Json.string(node, "loader", "");
+                if (!"forge".equalsIgnoreCase(loader)
+                        && !"neoforge".equalsIgnoreCase(loader)) {
+                    continue;
+                }
+                hasForgeRoom = true;
+                for (Object lib : Json.array(node, "libs")) {
+                    addIfOfficialModule(modules, lib, baseDir);
+                }
+            }
+            if (!hasForgeRoom) {
+                return "";
+            }
+            for (Object item : Json.array(root, "sharedLibs")) {
+                addIfOfficialModule(modules, item, baseDir);
+            }
+
+            StringBuilder sb = new StringBuilder();
+            for (Path p : modules) {
+                if (sb.length() > 0) {
+                    sb.append(File.pathSeparatorChar);
+                }
+                sb.append(p);
+            }
+            return sb.toString();
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    /**
+     * 若该条目是官方启动链核心 jar，则加入模块列表（去重）
+     */
+    private static void addIfOfficialModule(List<Path> target, Object item, Path baseDir) {
+        if (!(item instanceof String)) {
+            return;
+        }
+        String text = ((String) item).trim();
+        if (text.isEmpty()) {
+            return;
+        }
+        Path path = Path.of(text);
+        if (!path.isAbsolute() && baseDir != null) {
+            path = baseDir.resolve(path);
+        }
+        Path abs = path.toAbsolutePath().normalize();
+        if (!Files.isRegularFile(abs) || target.contains(abs)) {
+            return;
+        }
+        String name = abs.getFileName().toString().toLowerCase(Locale.ROOT);
+        if (FORGE_MODULE_ARTIFACTS.stream().anyMatch(name::startsWith)) {
+            target.add(abs);
+        }
+    }
+
+    /**
      * 把 classpath 里的相对条目转成绝对路径
      *
      * 游戏进程的工作目录是 gameDir，加载器进程的工作目录通常更靠上。
@@ -474,128 +579,6 @@ public class GameProcessLauncher {
                     .toString().replace('\\', '/'));
         }
         return sb.toString();
-    }
-
-    /**
-     * 把 Forge 官方化需要的 jar 预置进游戏进程 classpath
-     *
-     * 文档依据：11 号文档 2.6 节（官方 ModLauncher 驱动）
-     *
-     * Forge 房间化下，官方 ModLauncher 从系统
-     * 类加载器加载，BOOT/PLUGIN/GAME 层的 SPI（LaunchPluginHandler、FML 服务等）
-     * 只认系统 classpath。运行期追加（addURL / Unsafe 改 ucp.path）在 JDK21
-     * 无效——AppClassLoader 继承 BuiltinClassLoader，其 findClass 不走
-     * URLClassPath。因此必须在发车前把 Forge 官方 jar 加进 -cp。
-     *
-     * 集合与 GameBootstrap.forgeSupportJars 保持一致：共享层（含官方补丁基座）
-     * + Forge/NeoForge 房间的加载器库，去重后追加。
-     *
-     * @param planFile   沙盒计划文件，可为空
-     * @param cp         已拼到一半的 classpath
-     * @param logger     日志器
-     */
-    private static void appendForgeOfficialCp(Path planFile, StringBuilder cp, NewFogLogger logger) {
-        if (planFile == null || !Files.isRegularFile(planFile)) {
-            logger.warn(LogModule.Game,
-                    "Forge 官方化已开但计划文件缺失，跳过预置官方 jar: " + planFile);
-            return;
-        }
-
-        try {
-            Map<String, Object> root = Json.parseObject(planFile);
-            List<Path> forgeJars = forgeSupportJarsFromPlan(root, planFile.toAbsolutePath().normalize().getParent());
-
-            int appended = 0;
-            for (Path jar : forgeJars) {
-                if (jar == null || !Files.isRegularFile(jar)) {
-                    continue;
-                }
-                String entry = toSlash(jar);
-                if (containsEntry(cp, entry)) {
-                    continue;
-                }
-                cp.append(";").append(entry);
-                appended++;
-            }
-            if (appended > 0) {
-                logger.info(LogModule.Game,
-                        "Forge 官方 jar 已预置进游戏进程 classpath: " + appended + " 个");
-            }
-        } catch (IOException e) {
-            logger.warn(LogModule.Game,
-                    "读取 Forge 官方化计划失败，跳过预置官方 jar: " + e.getMessage());
-        }
-    }
-
-    /**
-     * 从计划 JSON 提取 Forge 官方化需要的支持 jar
-     *
-     * 与 GameBootstrap.forgeSupportJars 同逻辑：共享层 + Forge/NeoForge 房间库，
-     * 去重。仅当 Forge 官方化分支开启时调用。
-     *
-     * @param root  计划根对象
-     * @return 去重后的 Forge 官方 jar 列表
-     */
-    private static List<Path> forgeSupportJarsFromPlan(Map<String, Object> root, Path baseDir) {
-        List<Path> support = new ArrayList<>();
-
-        for (Object item : Json.array(root, "sharedLibs")) {
-            addPlanPath(support, item, baseDir);
-        }
-
-        for (Object item : Json.array(root, "rooms")) {
-            Map<String, Object> node = Json.asObject(item);
-            if (node.isEmpty()) {
-                continue;
-            }
-            String loader = Json.string(node, "loader", "");
-            if (!"forge".equalsIgnoreCase(loader)
-                    && !"neoforge".equalsIgnoreCase(loader)) {
-                continue;
-            }
-            for (Object lib : Json.array(node, "libs")) {
-                addPlanPath(support, lib, baseDir);
-            }
-        }
-        return support;
-    }
-
-    /**
-     * 把计划里的路径字符串加入支持 jar 列表（过滤不存在与已存在）
-     *
-     * @param target 目标列表
-     * @param item   JSON 数组元素，应为路径字符串
-     * @param baseDir 相对路径的基准目录，可为空
-     */
-    private static void addPlanPath(List<Path> target, Object item, Path baseDir) {
-        if (!(item instanceof String)) {
-            return;
-        }
-        String text = ((String) item).trim();
-        if (text.isEmpty()) {
-            return;
-        }
-        Path path = Path.of(text);
-        if (!path.isAbsolute() && baseDir != null) {
-            path = baseDir.resolve(path);
-        }
-        Path abs = path.toAbsolutePath().normalize();
-        if (Files.isRegularFile(abs) && !target.contains(abs)) {
-            target.add(abs);
-        }
-    }
-
-    /**
-     * classpath 是否已包含某条目
-     *
-     * @param cp     classpath
-     * @param entry  条目（正斜杠绝对路径）
-     * @return 已包含返回 true
-     */
-    private static boolean containsEntry(StringBuilder cp, String entry) {
-        String existing = cp.toString();
-        return existing.indexOf(entry) >= 0
-                || existing.indexOf(entry.replace('/', '\\')) >= 0;
     }
 
     private static List<Path> findJarsDeclaredInManifest(Path librariesDir,
