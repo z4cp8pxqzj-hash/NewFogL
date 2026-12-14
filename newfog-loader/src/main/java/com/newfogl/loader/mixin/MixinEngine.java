@@ -241,6 +241,31 @@ public final class MixinEngine {
      * @param internalName 类内部名
      * @return 需要处理返回 true
      */
+    /**
+     * 该目标是否在审批单的通过列表里
+     *
+     * 文档依据：11 号文档 3.3 节（只有通过审批的目标才允许被改造）
+     *
+     * 供 NewFogMixinErrorHandler 做逐条裁决：目标在通过列表里说明这条
+     * mixin 本应生效，出错就是真错误，必须让加载失败；不在列表里说明
+     * 它属于被拒步骤，Mixin 自己仍会尝试加载，此时按跳过处理，不能
+     * 让整个进程失败。
+     *
+     * @param target 目标类名，点分或内部名均可
+     * @return 在通过列表里返回 true
+     */
+    static boolean isApprovedTarget(String target) {
+        if (target == null || target.isEmpty()) {
+            return false;
+        }
+        java.util.Set<String> snapshot = targets;
+        if (snapshot.isEmpty()) {
+            return false;
+        }
+        String dotted = target.replace('/', '.');
+        return snapshot.contains(target) || snapshot.contains(dotted);
+    }
+
     public static boolean shouldTransform(String internalName) {
         if (transformer == null) {
             return false;

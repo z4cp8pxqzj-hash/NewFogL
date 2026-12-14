@@ -10,7 +10,8 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
  * 文档依据：11 号文档 3.3 节（解析不出来的目标直接拒绝该条请求）、3.5 节（默认拒绝侧）
  *
  * 职责：
- *   · 把 Mixin 的注入/准备错误统一升级为 ERROR，让加载直接失败而不是半应用
+ *   · 逐条裁决 Mixin 错误：目标通过审批的升级为 ERROR（让加载失败而不是半应用），
+ *     不在通过列表里的一律 SKIP（属于被拒步骤，不该拖垮整个进程）
  *
  * 不负责：
  *   · 记录审批步骤（由 TransformStep 负责）
@@ -36,39 +37,59 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 public final class NewFogMixinErrorHandler implements IMixinErrorHandler {
 
     /**
-     * 准备阶段失败：升级为 ERROR
+     * 准备阶段失败
      *
-     * 文档依据：11 号文档 3.3 节（解析不出来的目标直接拒绝）
+     * 文档依据：11 号文档 3.3 节（解析不出来的目标直接拒绝该条请求）
+     *
+     * 逐条裁决：目标在审批通过列表里说明这条 mixin 本应生效，出错即真错误；
+     * 不在列表里说明它属于被拒步骤，跳过而不是让整个进程失败。
      *
      * @param config    配置
      * @param throwable 原始异常
      * @param mixin     混入类
      * @param action    Mixin 的默认裁决
-     * @return 一律 ERROR，让加载失败而不是半应用
+     * @return 通过目标一律 ERROR，其余 NONE（沿用 Mixin 原本裁决）
      */
     @Override
     public ErrorAction onPrepareError(IMixinConfig config, Throwable throwable,
                                       IMixinInfo mixin, ErrorAction action) {
-        report("准备", config, mixin, throwable);
-        return ErrorAction.ERROR;
+        boolean fatal = isApproved(mixin);
+        report(fatal ? "准备失败" : "准备跳过", config, mixin, throwable);
+        return fatal ? ErrorAction.ERROR : ErrorAction.NONE;
     }
 
     /**
-     * 应用阶段失败：升级为 ERROR
+     * 应用阶段失败
      *
-     * 文档依据：11 号文档 3.3 节（解析不出来的目标直接拒绝）
+     * 文档依据：11 号文档 3.3 节（解析不出来的目标直接拒绝该条请求）
      *
      * @param targetClassName 目标类名
      * @param throwable       原始异常
      * @param mixin           混入类
      * @param action          Mixin 的默认裁决
-     * @return 一律 ERROR，让加载失败而不是半应用
+     * @return 通过目标一律 ERROR，其余 NONE（沿用 Mixin 原本裁决）
      */
     @Override
     public ErrorAction onApplyError(String targetClassName, Throwable throwable,
                                     IMixinInfo mixin, ErrorAction action) {
-        report("应用", mixin == null ? null : mixin.getConfig(), mixin, throwable);
-        return ErrorAction.ERROR;
+        boolean fatal = MixinEngine.isApprovedTarget(targetClassName)
+                || isApproved(mixin);
+        report(fatal ? "应用失败" : "应用跳过",
+                mixin == null ? null : mixin.getConfig(), mixin, throwable);
+        return fatal ? ErrorAction.ERROR : ErrorAction.NONE;
+    }
+
+    /**
+     * 混入类自己声明或所属配置声明的目标是否通过审批
+     *
+     * @param mixin 混入类，可为空
+     * @return 通过审批返回 true
+     */
+    private static boolean isApproved(IMixinInfo mixin) {
+        if (mixin == null) {
+            return false;
+        }
+        return MixinEngine.isApprovedTarget(mixin.getClassName());
     }
 
     /**
