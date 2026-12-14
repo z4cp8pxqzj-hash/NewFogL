@@ -20,7 +20,7 @@
     powershell -ExecutionPolicy Bypass -File tools\prepare-runtime.ps1
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File tools\prepare-runtime.ps1 -Jdk17 "D:\jdk-17" -Jdk21 "D:\jdk-21"
+    powershell -ExecutionPolicy Bypass -File tools\prepare-runtime.ps1 -Jdk17 "<JDK17目录>" -Jdk21 "<JDK21目录>"
 #>
 param(
     [string]$Jdk17 = "",

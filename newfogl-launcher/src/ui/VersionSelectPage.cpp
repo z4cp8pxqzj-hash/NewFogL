@@ -24,7 +24,6 @@
 #include "NFListWidget.h"
 #include "NFDialog.h"
 #include "NFTheme.h"
-#include "LoginDialog.h"
 #include "pack/PackImporter.h"
 
 namespace {
@@ -42,26 +41,12 @@ QString folderDisplayName(const QString& path) {
     return name.isEmpty() ? path : name;
 }
 
-/**
- * 判断当前是否已登录正版账号
- *
- * 只做本地配置判断，真正的在线校验在登录流程里完成
- *
- * @return 已登录返回 true
- */
-bool hasLoggedIn() {
-    NewFogL::GlobalConfig cfg =
-        NewFogL::Config::loadGlobal(NewFogL::PathResolver::getConfigPath());
-    return NewFogL::Config::hasLoggedInAccount(cfg);
-}
-
 } // namespace
 
 /**
  * VersionSelectPage.cpp - 版本选择双栏布局实现
  *
  * 说明：
- *   · 新建实例前检查登录态；未登录时弹「未登录」并引导登录
  *   · 新建成功后发 gameDownloadRequested，由主窗口接管下载
  *   · 记住上次选中的游戏目录，下次启动时恢复
  *   · 全部颜色取自 NFTheme
@@ -263,17 +248,8 @@ void VersionSelectPage::setupUi() {
         }
     });
 
-    // 新建实例：未登录先引导登录
+    // 新建实例
     connect(btnNewInstance_, &NFButton::clicked, this, [this]() {
-        if (!hasLoggedIn()) {
-            NFDialog prompt("未登录", "请登录正版账号。", false, this, "登录", "取消");
-            if (prompt.exec() != QDialog::Accepted) return;
-
-            LoginDialog login(this);
-            if (login.exec() != QDialog::Accepted) return;
-            emit loginStateChanged();
-        }
-
         NFDialog dlg("新建实例", "请输入新实例的名称：", true, this);
         if (dlg.exec() == QDialog::Accepted) {
             QString name = dlg.getInputText().trimmed();
@@ -420,21 +396,12 @@ void VersionSelectPage::setupUi() {
         }
     });
 
-    // 导入整合包：先选文件与校验登录，再两段式导入
+    // 导入整合包：先选文件，再两段式导入
     connect(btnImport_, &NFButton::clicked, this, [this]() {
         const QString file = QFileDialog::getOpenFileName(
             this, "选择整合包", "",
             "整合包 (*.nfp *.zip *.mrpack);;NewFogL 整合包 (*.nfp);;所有文件 (*.*)");
         if (file.isEmpty()) return;
-
-        if (!hasLoggedIn()) {
-            NFDialog prompt("未登录", "请登录正版账号。", false, this, "登录", "取消");
-            if (prompt.exec() != QDialog::Accepted) return;
-
-            LoginDialog login(this);
-            if (login.exec() != QDialog::Accepted) return;
-            emit loginStateChanged();
-        }
 
         // 第一段：只探测类型与版本，不创建实例、不落盘
         NewFogL::ImportOptions options;

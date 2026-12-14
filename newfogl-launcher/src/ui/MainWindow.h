@@ -15,7 +15,6 @@ class LogPanel;
 class VersionSelectPage;
 class InstanceSettingsPage;
 class SettingsPage;
-class DisclaimerPanel;
 class QTimer;
 
 /**
@@ -24,7 +23,6 @@ class QTimer;
  * 职责：
  *   · 组装自绘标题栏（启动器名 + 导航按钮 + 窗口按钮）与左右分栏布局
  *   · 通过 QStackedWidget 管理右侧内容区的页面切换
- *   · 启动时先展示条款页，同意后才切回日志并解锁启动
  *   · 未登录时点击启动会先弹登录窗口，登录成功后再继续
  *   · 新建实例后接管游戏文件下载并展示进度
  *   · 关闭时把窗口大小写回配置
@@ -38,7 +36,7 @@ class QTimer;
  *
  * 依赖：
  *   · FramelessWindow / Sidebar / LogPanel / VersionSelectPage / InstanceSettingsPage
- *   · SettingsPage / DisclaimerPanel / LoginDialog
+ *   · SettingsPage / LoginDialog
  *   · LaunchFlow / GameDownloader / Config / PathResolver
  *   · MemoryGuard - 内存检查
  *
@@ -165,7 +163,7 @@ private:
     /**
      * 返回当前"启动"分支的首页
      *
-     * 条款未同意时是条款页，同意后是日志页
+     * 即日志页
      *
      * @return 首页控件
      */
@@ -238,9 +236,7 @@ private:
     VersionSelectPage *versionSelectPage_;        // 实例选择页
     InstanceSettingsPage *instanceSettingsPage_;  // 实例设置页
     SettingsPage *settingsPage_;                  // 全局设置页
-    DisclaimerPanel *disclaimerPanel_;            // 启动条款页
 
-    bool disclaimerAgreed_ = false;   // 本次运行是否已同意条款
     bool launching_ = false;          // 是否有启动或下载流程正在执行
 
     QTimer *daemonLogTimer_ = nullptr;    // 跟随后台进程日志的定时器

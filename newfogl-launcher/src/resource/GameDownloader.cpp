@@ -221,12 +221,7 @@ namespace NewFogL {
     bool GameDownloader::downloadVanilla(const std::string& instanceName,
                                          const Progress& progress,
                                          std::string& error) {
-        // 登录态检查：未登录不允许下载游戏本体
         GlobalConfig cfg = Config::loadGlobal(PathResolver::getConfigPath());
-        if (!Config::hasLoggedInAccount(cfg)) {
-            error = "未登录正版账号，无法下载游戏本体。";
-            return false;
-        }
 
         const std::string mcDir        = PathResolver::getMcDir();
         const std::string instanceDir  = PathResolver::getInstanceDir(instanceName);

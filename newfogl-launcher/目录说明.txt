@@ -87,8 +87,6 @@ newfogl-launcher\
         ├── ModManagePage.h/.cpp      模组管理页
         ├── ExportPage.h/.cpp         导出页
         ├── SettingsPage.h/.cpp       设置页
-        ├── DisclaimerDialog.h/.cpp   条款对话框
-        ├── DisclaimerPanel.h/.cpp    条款面板
         ├── LoginDialog.h/.cpp        登录对话框
         ├── NFButton.h/.cpp           自绘按钮
         ├── NFListWidget.h/.cpp       自绘列表

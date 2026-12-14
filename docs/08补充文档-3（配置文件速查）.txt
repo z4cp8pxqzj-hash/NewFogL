@@ -127,7 +127,7 @@ NewFogL 补充文档 3 —— 配置文件速查
 	字段						类型		必填	说明
 	------------------------	--------	----	----------------------------
 	version						string		是		配置版本号
-	firstRunTipShown			bool		是		首次运行条款窗是否已展示
+	firstRunTipShown			bool		是		兼容旧配置保留（已不再使用）
 	accounts					array		是		账号列表，未登录时为空数组
 	accounts[].id				string		是		账号唯一标识
 	accounts[].type				string		是		固定 microsoft（仅支持正版登录）
@@ -163,7 +163,7 @@ NewFogL 补充文档 3 —— 配置文件速查
 	advanced.disableLaunchWrapper	bool	是		是否禁用 LaunchWrapper
 	advanced.disableUnsafeAgent	bool		是		是否禁用 Unsafe Agent
 	advanced.highPerformanceGpu	bool		是		是否启用高性能 GPU
-	advanced.experimentalFeatures	bool	是		实验性功能条款是否已同意
+	advanced.experimentalFeatures	bool	是		兼容旧配置保留（已不再使用）
 	background.fitMode			string		是		背景自适应方式
 	background.opacity			int			是		背景不透明度 0-100
 	background.blur				int			是		背景模糊强度

@@ -21,7 +21,6 @@
 #include "core/RuntimeCatalog.h"
 #include "app/Daemon.h"
 #include "java/JavaResolver.h"
-#include "ui/DisclaimerDialog.h"
 #include "ui/MainWindow.h"
 #include "ui/MemoryGuard.h"
 #include "ui/NFDialog.h"
@@ -38,7 +37,6 @@ Q_IMPORT_PLUGIN(QModernWindowsStylePlugin)
  * 职责：
  *   · 初始化 QApplication 与静态插件
  *   · 首次运行前确保配置文件存在，不存在则写入一份默认配置
- *   · 首次运行时先弹条款窗，同意后才进入主界面
  *   · 进入主界面前做一次内存检查
  *
  * 不负责：
@@ -47,7 +45,6 @@ Q_IMPORT_PLUGIN(QModernWindowsStylePlugin)
  *
  * 依赖：
  *   · Config / PathResolver - 配置路径与读写
- *   · DisclaimerDialog - 首次运行条款窗
  *   · MainWindow - 主窗口
  *   · MemoryGuard - 内存检查
  *
@@ -344,17 +341,6 @@ int main(int argc, char *argv[]) {
     // 内存不足时先让用户决定：退出，或承担写入失败的风险继续
     if (!NewFogL::ensureEnoughMemory()) {
         return 0;
-    }
-
-    // 首次运行条款窗：只弹一次，同意后把标记写回配置
-    if (!cfg.firstRunTipShown) {
-        DisclaimerDialog dlg(10);
-        if (dlg.exec() != QDialog::Accepted) {
-            return 0;   // 不同意直接退出，不进入主界面
-        }
-
-        cfg.firstRunTipShown = true;
-        NewFogL::Config::saveGlobal(configPath, cfg);
     }
 
     MainWindow window;

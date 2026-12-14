@@ -4,7 +4,6 @@
 #include "VersionSelectPage.h"
 #include "InstanceSettingsPage.h"
 #include "SettingsPage.h"
-#include "DisclaimerPanel.h"
 #include "MemoryGuard.h"
 #include <QPointer>
 #include <QPainter>
@@ -105,7 +104,7 @@ double easeOutBack(double t) {
  *   · app/LaunchFlow - 核心启动流程
  *   · resource/GameDownloader - 原版游戏文件下载
  *   · Sidebar / LogPanel / VersionSelectPage / InstanceSettingsPage
- *   · SettingsPage / DisclaimerPanel / LoginDialog
+ *   · SettingsPage / LoginDialog
  *   · NFTheme - 全局配色
  *   · MemoryGuard - 内存检查
  *
@@ -130,13 +129,6 @@ MainWindow::MainWindow(QWidget *parent) : FramelessWindow(parent) {
 
     // 侧边栏 260 + 设置页导航 220，再窄就会把内容压变形
     setMinimumSize(880, 600);
-
-    // 实验性功能开启时视为已同意条款，不再每次进入时拦截
-    if (cfg.advanced.experimentalFeatures) {
-        disclaimerAgreed_ = true;
-        sidebar_->setLaunchEnabled(true);
-        rightStack_->setCurrentWidget(logPanel_);
-    }
 
     // 背景相关设置统一由 reloadBackgroundSettings 读取，避免两处各读一半
     // 首次加载推迟到 showEvent：解码加两次平滑缩放会拖慢首帧
@@ -442,7 +434,7 @@ void MainWindow::setupUi() {
 
     sidebar_ = new Sidebar(contentArea_);
     sidebar_->setFixedWidth(260);
-    sidebar_->setLaunchEnabled(false);   // 未同意条款前不允许启动
+    sidebar_->setLaunchEnabled(true);
 
     rightStack_ = new QStackedWidget(contentArea_);
     rightStack_->setObjectName("rightStack");
@@ -452,16 +444,13 @@ void MainWindow::setupUi() {
     versionSelectPage_ = new VersionSelectPage(rightStack_);
     instanceSettingsPage_ = new InstanceSettingsPage(rightStack_);
     settingsPage_ = new SettingsPage(rightStack_);
-    disclaimerPanel_ = new DisclaimerPanel(rightStack_);
 
     rightStack_->addWidget(logPanel_);
     rightStack_->addWidget(versionSelectPage_);
     rightStack_->addWidget(instanceSettingsPage_);
     rightStack_->addWidget(settingsPage_);
-    rightStack_->addWidget(disclaimerPanel_);
 
-    // 每次进入都先停在条款页
-    rightStack_->setCurrentWidget(disclaimerPanel_);
+    rightStack_->setCurrentWidget(logPanel_);
 
     contentLayout->addWidget(sidebar_);
     contentLayout->addWidget(rightStack_, 1);
@@ -474,7 +463,7 @@ void MainWindow::setupUi() {
         if (isMaximized()) showNormal(); else showMaximized();
     });
 
-    // 顶部导航：启动界面（未同意条款时回到条款页）
+    // 顶部导航：启动界面
     connect(btnHome_, &QPushButton::clicked, this, [this]() {
         sidebar_->show();
         contentArea_->layout()->activate();
@@ -552,16 +541,6 @@ void MainWindow::setupUi() {
     connect(settingsPage_, &SettingsPage::backgroundSettingsChanged,
             this, &MainWindow::reloadBackgroundSettings);
 
-    // 条款页：同意后切回日志并解锁启动
-    connect(disclaimerPanel_, &DisclaimerPanel::agreed, this, [this]() {
-        disclaimerAgreed_ = true;
-        sidebar_->setLaunchEnabled(true);
-        sidebar_->show();
-        contentArea_->layout()->activate();
-        animatePageSwitch(logPanel_);
-        selectNav(true);
-    });
-
     // 登录成功后刷新侧边栏登录态
     connect(versionSelectPage_, &VersionSelectPage::loginStateChanged,
             sidebar_, &Sidebar::refreshLoginState);
@@ -588,8 +567,7 @@ void MainWindow::setupUi() {
 }
 
 QWidget* MainWindow::homePage() const {
-    return disclaimerAgreed_ ? static_cast<QWidget*>(logPanel_)
-                             : static_cast<QWidget*>(disclaimerPanel_);
+    return logPanel_;
 }
 
 void MainWindow::selectNav(bool home) {
@@ -598,9 +576,6 @@ void MainWindow::selectNav(bool home) {
 }
 
 void MainWindow::handleLaunch(const QString& instanceName) {
-    // 未同意启动条款时不允许启动
-    if (!disclaimerAgreed_) return;
-
     // 未登录先引导登录：取消则中止本次启动
     NewFogL::GlobalConfig cfg =
         NewFogL::Config::loadGlobal(NewFogL::PathResolver::getConfigPath());

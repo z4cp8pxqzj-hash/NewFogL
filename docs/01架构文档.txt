@@ -157,7 +157,7 @@ NewFogL.exe（二进制文件）
 │   ├── app/                              # LaunchFlow（启动流程编排层）
 │   └── ui/                               # NFTheme / FramelessWindow / MainWindow / Sidebar / LogPanel
 │                                         # VersionSelectPage / InstanceSettingsPage / ModManagePage
-│                                         # ExportPage / SettingsPage / DisclaimerDialog / DisclaimerPanel
+│                                         # ExportPage / SettingsPage
 │                                         # LoginDialog / NFButton / NFListWidget / NFSwitch / NFDialog
 │                                         # InstanceWidgets.h / MemoryGuard.h
 │

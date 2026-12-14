@@ -25,7 +25,7 @@ class QWidget;
  *   · NFTheme - 取全部颜色
  *
  * 被依赖：
- *   · NFDialog / MultiVersionDialog / LoginDialog / DisclaimerDialog
+ *   · NFDialog / MultiVersionDialog / LoginDialog
  *
  * @author NewFogL
  * @since 1.0.0

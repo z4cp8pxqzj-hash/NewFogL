@@ -1,4 +1,5 @@
 #include "SettingsPage.h"
+
 #include <QDesktopServices>
 #include <QUrl>
 #include <QFileInfo>
@@ -30,7 +31,6 @@
 #include "NFButton.h"
 #include "NFDialog.h"
 #include "NFTheme.h"
-#include "DisclaimerDialog.h"
 #include "core/Config.h"
 #include "core/PathResolver.h"
 #include "core/RuntimeDeployer.h"
@@ -182,7 +182,6 @@ private:
  *   · setupUi：顶部返回栏 + 可滚动卡片区，依次挂上各板块
  *   · loadGlobalSettings：打开页面时从 NewFogL-config.json 回填全部控件
  *   · saveGlobalSettings：任意一项改动后写回配置文件
- *   · 实验性功能：勾选动作先展示条款，同意后才真正打勾
  *
  * 说明：
  *   · 全部颜色取自 NFTheme，本文件不出现字面色号
@@ -335,60 +334,6 @@ QWidget* SettingsPage::createLaunchOptionsCard() {
     launchHint->setObjectName("hintLabel");
     launchHint->setWordWrap(true);
     layout->addWidget(launchHint);
-
-    // 实验性功能：默认折叠，展开后才显示开关与说明
-    auto *experimentalToggle = new QPushButton("实验性功能  +");
-    experimentalToggle->setObjectName("sectionToggle");
-    experimentalToggle->setCheckable(true);
-    experimentalToggle->setCursor(Qt::PointingHandCursor);
-    layout->addWidget(experimentalToggle);
-
-    experimentalBox_ = new QWidget(card);
-    auto *experimentalLayout = new QVBoxLayout(experimentalBox_);
-    experimentalLayout->setContentsMargins(0, 0, 0, 0);
-    experimentalLayout->setSpacing(8);
-
-    chkExperimental_ = new QCheckBox("关闭每次启动时的日志区条款页", experimentalBox_);
-    experimentalLayout->addWidget(chkExperimental_);
-
-    auto *experimentalHint = new QLabel(
-        "开启后不再在每次启动时于日志区显示条款页。"
-        "首次运行的条款弹窗不受此开关影响；勾选时会先展示完整条款。",
-        experimentalBox_);
-    experimentalHint->setObjectName("hintLabel");
-    experimentalHint->setWordWrap(true);
-    experimentalLayout->addWidget(experimentalHint);
-
-    layout->addWidget(experimentalBox_);
-    experimentalBox_->hide();
-
-    connect(experimentalToggle, &QPushButton::toggled, this,
-        [this, experimentalToggle](bool expanded) {
-            experimentalBox_->setVisible(expanded);
-            experimentalToggle->setText(expanded ? "实验性功能  −" : "实验性功能  +");
-        });
-    connect(chkExperimental_, &QCheckBox::clicked, this, [this](bool checked) {
-        if (loading_) return;
-
-        // 取消勾选：直接保存，不再弹条款
-        if (!checked) {
-            saveGlobalSettings();
-            return;
-        }
-
-        // 勾选动作先回退，条款通过后才真正打勾
-        {
-            QSignalBlocker blocker(chkExperimental_);
-            chkExperimental_->setChecked(false);
-        }
-
-        DisclaimerDialog dlg(15, this);
-        if (dlg.exec() == QDialog::Accepted) {
-            QSignalBlocker blocker(chkExperimental_);
-            chkExperimental_->setChecked(true);
-        }
-        saveGlobalSettings();
-    });
 
     return card;
 }
@@ -883,7 +828,6 @@ void SettingsPage::loadGlobalSettings() {
         cfg.download.maxThreads, threadSlider_->maximum()));
     threadValueLabel_->setText(
         QString::number(threadSlider_->value()) + " 线程");
-    chkExperimental_->setChecked(cfg.advanced.experimentalFeatures);
 
     selectByText(fitCombo_, cfg.background.fitMode);
     opacitySlider_->setValue(qBound(0, cfg.background.opacity, 100));
@@ -925,7 +869,6 @@ void SettingsPage::saveGlobalSettings() {
     cfg.advanced.disableLaunchWrapper = chkDisableLaunchWrapper_->isChecked();
     cfg.advanced.disableUnsafeAgent   = chkDisableUnsafeAgent_->isChecked();
     cfg.advanced.highPerformanceGpu   = chkHighPerformanceGpu_->isChecked();
-    cfg.advanced.experimentalFeatures = chkExperimental_->isChecked();
 
     cfg.download.maxThreads = threadSlider_->value();
 

@@ -15,7 +15,7 @@ class QLineEdit;
  *
  * 职责：
  *   · 顶部返回栏 + 可滚动的设置卡片区
- *   · 全局启动选项：启动器可见性、进程优先级、窗口大小、实验性功能
+ *   · 全局启动选项：启动器可见性、进程优先级、窗口大小
  *   · 内存分配：自动配置 / 自定义滑块 / 启动前内存优化，并展示系统内存条
  *   · Java 运行环境：加载器 JRE 21、游戏 JRE 17、游戏 Java 路径、默认版本
  *   · 高级选项：内存管理、JVM 与显卡相关的三个开关
@@ -30,7 +30,6 @@ class QLineEdit;
  * 依赖：
  *   · NFButton / NFTheme - 自绘按钮与全局配色
  *   · Config / PathResolver - 全局设置持久化
- *   · DisclaimerDialog - 勾选实验性功能前展示条款
  *   · windows.h - 读取系统物理内存（仅用于内存条展示）
  *
  * 被依赖：
@@ -117,8 +116,6 @@ private:
     QComboBox *priorityCombo_   = nullptr;
     QComboBox *windowSizeCombo_ = nullptr;
 
-    QCheckBox *chkExperimental_ = nullptr;   // 实验性功能：勾选前展示条款
-    QWidget   *experimentalBox_ = nullptr;   // 实验性功能折叠内容
     // ---- 内存分配 ----
     QRadioButton *rbAuto_               = nullptr;
     QRadioButton *rbCustom_             = nullptr;

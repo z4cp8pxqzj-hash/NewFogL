@@ -12,7 +12,6 @@ class NFListWidget;
  *
  * 职责：
  *   · 左栏展示游戏目录，右栏展示该目录下的实例
- *   · 新建实例前检查登录态，未登录时引导登录
  *   · 新建成功后通知主窗口启动游戏文件下载
  *
  * 不负责：
@@ -20,7 +19,7 @@ class NFListWidget;
  *   · 下载进度展示（由 MainWindow 与 LogPanel 负责）
  *
  * 依赖：
- *   · NFButton / NFListWidget / NFDialog / LoginDialog
+ *   · NFButton / NFListWidget / NFDialog
  *
  * 被依赖：
  *   · MainWindow

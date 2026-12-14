@@ -13,14 +13,14 @@
  *   · 通过进度回调把文件数与字节数反馈给界面
  *
  * 不负责：
- *   · 登录流程（由 auth/MicrosoftAuth 负责，本模块只检查本地登录态）
+ *   · 登录流程（由 auth/MicrosoftAuth 负责）
  *   · 加载器安装（由 Java 侧 ForgeInstaller 等负责）
  *   · 整合包导入导出
  *
  * 依赖：
  *   · net/HttpClient - 获取版本清单与 asset 索引
  *   · net/FileDownloader - 单文件流式下载与校验
- *   · core/Config / core/PathResolver - 登录态与目录
+ *   · core/PathResolver - 目录
  *   · nlohmann-json - 解析官方清单
  *
  * 被依赖：

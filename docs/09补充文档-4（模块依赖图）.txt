@@ -430,8 +430,6 @@ NewFogL 补充文档 4 —— 模块依赖图
 		· ModManagePage.h / .cpp
 		· ExportPage.h / .cpp
 		· SettingsPage.h / .cpp
-		· DisclaimerDialog.h / .cpp
-		· DisclaimerPanel.h / .cpp
 		· LoginDialog.h / .cpp
 		· NFButton.h / .cpp
 		· NFListWidget.h / .cpp

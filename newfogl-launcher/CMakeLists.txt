@@ -160,10 +160,6 @@ set(SOURCES
     src/ui/ExportPage.cpp
     src/ui/SettingsPage.h
     src/ui/SettingsPage.cpp
-    src/ui/DisclaimerDialog.h
-    src/ui/DisclaimerDialog.cpp
-    src/ui/DisclaimerPanel.h
-    src/ui/DisclaimerPanel.cpp
     src/ui/LoginDialog.h
     src/ui/LoginDialog.cpp
     src/auth/AvatarLoader.h
