@@ -9,7 +9,7 @@ on:
 
 jobs:
   build:
-    runs-on: windows-2022
+    runs-on: windows-latest
     env:
       JAVA_HOME: ${{ github.workspace }}\jdk21
     steps:
@@ -61,10 +61,14 @@ jobs:
           jar --create --file "%OUT%" --main-class com.newfogl.loader.Main -C newfog-loader\build\classes .
 
       # 5) 编译 C++ 启动器（Qt 静态库在仓库内，CMake 默认路径可命中）
+      #    不指定 -G：windows-latest 镜像带的是 VS 2026（MSVC 19.51），
+      #    与仓库内 Qt 静态库编译工具集一致，避免 STL 符号 LNK2001
       - name: 配置 CMake
         working-directory: newfogl-launcher
         shell: cmd
-        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+        run: |
+          cmake --version
+          cmake -B build -A x64
 
       - name: 编译 Release exe
         working-directory: newfogl-launcher
