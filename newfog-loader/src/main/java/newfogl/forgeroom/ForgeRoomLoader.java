@@ -124,7 +124,7 @@ public final class ForgeRoomLoader {
         if (librariesDir != null) {
             System.setProperty("libraryDirectory", librariesDir);
         }
-        ensureOfficialClientJars(librariesDir, args);
+        ensureOfficialClientJars(librariesDir, str(params, VANILLA_JAR), args);
         args = withArg(args, "--modsFolder", modsDir);
         args = withArg(args, "--gameDir", gameDir);
 
@@ -630,9 +630,11 @@ public final class ForgeRoomLoader {
      * 由启动日志暴露，不在这层掩盖。
      *
      * @param librariesDir libraryDirectory（maven 库根），可为 null
+     * @param forgedJar    Forge 补丁产物路径（启动器传入的共享层第一个 jar），可为空
      * @param args         启动参数（含 --mcpVersion / --mcVersion）
      */
-    private static void ensureOfficialClientJars(String librariesDir, String[] args) {
+    private static void ensureOfficialClientJars(String librariesDir, String forgedJar,
+                                                 String[] args) {
         if (librariesDir == null) {
             return;
         }
@@ -646,8 +648,16 @@ public final class ForgeRoomLoader {
         Path srgTarget = clientRoot.resolve("client-srg." + version + ".jar");
         Path extraTarget = clientRoot.resolve("client-extra." + version + ".jar");
 
-        // 从部署里找现成的 srg/extra jar，找到就复制到官方坐标
-        copyFirstMatching(librariesDir, "-srg.jar", srgTarget);
+        // 原版类只能有一条字节来源：官方 GAME 层解析的 client-srg 必须与我们
+        // 共享父用的补丁产物同一份，否则同一批原版类会有两份字节，Forge 房间
+        // 加载到的类不带补丁，Fabric 房间拿不到 Forge 补丁字节（11 号文档 2.2/5.1.1）
+        // 补丁产物由启动器经 vanillaJar 传入（共享层第一个 jar），不在 librariesDir 里
+        Path forged = forgedClientJar(forgedJar);
+        if (forged != null) {
+            copyOverwrite(forged, srgTarget, "补丁产物");
+        } else {
+            copyFirstMatching(librariesDir, "-srg.jar", srgTarget);
+        }
         copyFirstMatching(librariesDir, "-extra.jar", extraTarget);
     }
 
@@ -661,6 +671,45 @@ public final class ForgeRoomLoader {
             }
         }
         return fallback;
+    }
+
+    /**
+     * 取启动器传入的 Forge 补丁产物路径
+     *
+     * 共享层第一个 jar 就是预转换阶段合成的补丁产物；不是真实文件时返回 null，
+     * 由调用方回落到从 librariesDir 找 -srg.jar。
+     *
+     * @param forgedJar 启动器传入的路径，可为 null/空
+     * @return 存在的补丁产物路径，否则 null
+     */
+    private static Path forgedClientJar(String forgedJar) {
+        if (forgedJar == null || forgedJar.isEmpty()) {
+            return null;
+        }
+        Path path = Path.of(forgedJar);
+        return Files.isRegularFile(path) ? path : null;
+    }
+
+    /**
+     * 覆盖复制，目标已存在且内容一致时跳过
+     *
+     * @param src   源 jar
+     * @param target 官方坐标目标
+     * @param label  日志标签
+     */
+    private static void copyOverwrite(Path src, Path target, String label) {
+        try {
+            if (Files.isRegularFile(target) && Files.size(target) == Files.size(src)) {
+                return;
+            }
+            Files.createDirectories(target.getParent());
+            Files.copy(src, target, StandardCopyOption.REPLACE_EXISTING);
+            System.out.println(PREFIX + "官方客户端 jar 改用" + label + " "
+                    + target.getFileName() + " ← " + src.getFileName());
+        } catch (IOException e) {
+            System.out.println(PREFIX + "警告: 复制" + label + "失败: " + target.getFileName()
+                    + " (" + e.getMessage() + ")");
+        }
     }
 
     private static void copyFirstMatching(String librariesDir, String suffix, Path target) {
