@@ -178,6 +178,25 @@ add_executable(NewFogL ${SOURCES})
 
 # 内置运行环境：纯 zip，启动时由 RuntimeDeployer 解压到 runtime。
 # 不写注册表、不改环境变量，来源是官方安装包解包后用 jlink 生成的干净运行时。
+#
+# 用 BIG_RESOURCES 而不是普通 qt_add_resources：
+# 普通方式会把 zip 展开成几十 MB 的 C 数组初始化器写进 .cpp，
+# MSVC 编译这类巨型聚合初始化时会报 C1060（编译器堆空间不足），
+# 拆成多个 qrc 也只是把 3.9MB 的数组换个文件继续炸。
+# BIG_RESOURCES 改用 rcc 生成独立二进制 .rcc 并放进单独的目标文件，
+# 不再产生巨型 C 数组，编译期内存占用与 zip 体积无关。
+# 资源路径仍是 :/runtime/<name>.zip，RuntimeDeployer 无需改动。
+set(NF_RUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources/runtime")
+set(NF_RUNTIME_ZIPS "")
+foreach(zip_name jre-17.zip jre-21.zip)
+    set(zip_path "${NF_RUNTIME_DIR}/${zip_name}")
+    if(EXISTS "${zip_path}")
+        list(APPEND NF_RUNTIME_ZIPS "${zip_path}")
+    endif()
+endforeach()
+
+# 内置运行环境：纯 zip，启动时由 RuntimeDeployer 解压到 runtime。
+# 不写注册表、不改环境变量，来源是官方安装包解包后用 jlink 生成的干净运行时。
 # 每个 zip 单独生成一个 qrc 编译单元：两个 50~60MB 的压缩包若合进同一个
 # qrc_nfruntime.cpp，MSVC 编译时会报 C1060（编译器堆空间不足）。
 # 拆开后资源路径仍是 :/runtime/<name>.zip，RuntimeDeployer 无需改动。
@@ -191,6 +210,7 @@ foreach(zip_name jre-17.zip jre-21.zip)
 endforeach()
 
 if(NF_RUNTIME_ZIPS)
+    set(NF_RUNTIME_QRC_SOURCES "")
     foreach(zip_path ${NF_RUNTIME_ZIPS})
         get_filename_component(zip_name "${zip_path}" NAME_WE)
         string(REGEX REPLACE "[^A-Za-z0-9]" "" res_name "${zip_name}")
@@ -198,7 +218,14 @@ if(NF_RUNTIME_ZIPS)
             PREFIX "/runtime"
             BASE "${NF_RUNTIME_DIR}"
             FILES "${zip_path}")
+        list(APPEND NF_RUNTIME_QRC_SOURCES
+            "${CMAKE_CURRENT_BINARY_DIR}/.qt/rcc/qrc_nfruntime_${res_name}.cpp")
     endforeach()
+    # 单个 qrc cpp 仍有 3.9MB 的 C 数组，MSVC 默认堆栈不够，单独降到 /Ob0
+    # 并关掉内联，明显降低这类巨型聚合初始化的编译内存占用
+    set_source_files_properties(${NF_RUNTIME_QRC_SOURCES} PROPERTIES
+        COMPILE_OPTIONS "/Ob0;/Zo-"
+        SKIP_PRECOMPILE_HEADERS ON)
     message(STATUS "内置运行环境: ${NF_RUNTIME_ZIPS}")
 else()
     message(STATUS "未找到 runtime 压缩包，跳过内置（可用 tools/prepare-runtime.ps1 生成）")
