@@ -71,16 +71,14 @@ jobs:
         shell: cmd
         run: cmake --build build --config Release
 
-      # 6) 打包发布（exe + 内置资源目录）
+      # 6) 打包发布（只放 exe：runtime/loader/mods/installers 已通过
+      #    qt_add_resources 内嵌进 exe，不再重复打包 resources 目录）
       - name: 打包发布
         shell: pwsh
         run: |
-          $src = "newfogl-launcher\build\Release"
-          $stage = "${{ runner.temp }}\stage"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "$src\NewFogL.exe" $stage -Force
-          Copy-Item "newfogl-launcher\resources\*" $stage -Recurse -Force
-          Compress-Archive -Path "$stage\*" -DestinationPath "newfogl-release.zip" -Force
+          $exe = "newfogl-launcher\build\Release\NewFogL.exe"
+          if (-not (Test-Path $exe)) { throw "未找到 NewFogL.exe" }
+          Compress-Archive -Path $exe -DestinationPath "newfogl-release.zip" -Force
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
