@@ -42,12 +42,16 @@ public final class RuntimeCatalog {
     /** 当前支持的配置结构版本 */
     private static final int SCHEMA_VERSION = 1;
 
-    private static final String DEFAULT_GAME_VERSION = "1.20.1";
+    /**
+     * 默认游戏 / 加载器版本（M01-004 修复：升为 public 唯一来源，
+     * InstallerCatalog 等消费方直接引用，不再各持私有副本）
+     */
+    public static final String DEFAULT_GAME_VERSION = "1.20.1";
     private static final int DEFAULT_LOADER_JAVA = 21;
     private static final int DEFAULT_GAME_JAVA = 17;
     private static final int DEFAULT_INSTALLER_JAVA = 21;
-    private static final String DEFAULT_FORGE = "47.4.28";
-    private static final String DEFAULT_NEOFORGE = "47.1.106";
+    public static final String DEFAULT_FORGE = "47.4.28";
+    public static final String DEFAULT_NEOFORGE = "47.1.106";
     private static final String DEFAULT_FABRIC = "0.20.1";
 
     private final String gameVersion;
@@ -92,19 +96,75 @@ public final class RuntimeCatalog {
             if (schema != SCHEMA_VERSION) {
                 return defaults("不支持的 schemaVersion: " + schema);
             }
-            return new RuntimeCatalog(
+            // M01-006 修复：数值与版本串逐字段校验，非法值回退默认并记录，
+            // 不再静默下发到安装器 / 管线后爆出难定位的问题
+            java.util.List<String> fieldNotes = new java.util.ArrayList<>();
+            String gameVersion = versionOr(
                     Json.string(root, "gameVersion", DEFAULT_GAME_VERSION),
+                    DEFAULT_GAME_VERSION, "gameVersion", fieldNotes);
+            int loaderJava = javaOr(
                     Json.integer(root, "loaderJava", DEFAULT_LOADER_JAVA),
+                    DEFAULT_LOADER_JAVA, "loaderJava", fieldNotes);
+            int gameJava = javaOr(
                     Json.integer(root, "gameJava", DEFAULT_GAME_JAVA),
+                    DEFAULT_GAME_JAVA, "gameJava", fieldNotes);
+            int installerJava = javaOr(
                     Json.integer(root, "installerJava", DEFAULT_INSTALLER_JAVA),
+                    DEFAULT_INSTALLER_JAVA, "installerJava", fieldNotes);
+            String forgeVersion = versionOr(
                     Json.string(root, "forgeVersion", DEFAULT_FORGE),
+                    DEFAULT_FORGE, "forgeVersion", fieldNotes);
+            String neoforgeVersion = versionOr(
                     Json.string(root, "neoforgeVersion", DEFAULT_NEOFORGE),
+                    DEFAULT_NEOFORGE, "neoforgeVersion", fieldNotes);
+            String fabricVersion = versionOr(
                     Json.string(root, "fabricVersion", DEFAULT_FABRIC),
-                    true, "");
+                    DEFAULT_FABRIC, "fabricVersion", fieldNotes);
+            String note = fieldNotes.isEmpty() ? ""
+                    : "字段回退: " + String.join("; ", fieldNotes);
+            return new RuntimeCatalog(gameVersion, loaderJava, gameJava, installerJava,
+                    forgeVersion, neoforgeVersion, fabricVersion,
+                    true, note);
         } catch (IOException | RuntimeException e) {
             // 配置坏了不能拖垮启动：回退默认值并记录原因，由调用方决定是否提示
             return defaults("配置读取失败: " + e.getMessage());
         }
+    }
+
+    /**
+     * 版本串校验：空白视为非法，回退默认
+     *
+     * @param raw      文件里的原始值
+     * @param fallback 默认值
+     * @param field    字段名（记录用）
+     * @param notes    回退记录输出
+     * @return 合法值或默认值
+     */
+    private static String versionOr(String raw, String fallback,
+                                     String field, java.util.List<String> notes) {
+        if (raw == null || raw.trim().isEmpty()) {
+            notes.add(field + " 为空，用默认 " + fallback);
+            return fallback;
+        }
+        return raw;
+    }
+
+    /**
+     * Java 主版本校验：合法区间 8..64，越界回退默认
+     *
+     * @param raw      文件里的原始值
+     * @param fallback 默认值
+     * @param field    字段名（记录用）
+     * @param notes    回退记录输出
+     * @return 合法值或默认值
+     */
+    private static int javaOr(int raw, int fallback,
+                               String field, java.util.List<String> notes) {
+        if (raw < 8 || raw > 64) {
+            notes.add(field + "=" + raw + " 越界(8..64)，用默认 " + fallback);
+            return fallback;
+        }
+        return raw;
     }
 
     /**

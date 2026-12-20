@@ -196,6 +196,12 @@ public final class MixinInjectionReader {
                 }
             }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
         } catch (RuntimeException e) {
+            // M06-012 修复：半成品不再静默——已读到的注入点仍然有效返回，
+            // 但解析失败必须可见（原因 + 已收集数），否则这个混入类的
+            // 冲突检测与审批名单会带着看不见的缺口继续走
+            System.err.println("[NewFog] 警告: 混入类解析中断，按部分结果登记: "
+                    + mixinClass + " → " + targetClass
+                    + "（已收集 " + result.size() + " 个修改点，原因: " + e + "）");
             return result;
         }
         return result;
@@ -226,13 +232,22 @@ public final class MixinInjectionReader {
             return;
         }
 
-        String at = pending.at.isEmpty() ? "DEFAULT" : pending.at;
-        if (!pending.atTarget.isEmpty()) {
-            at = at + ':' + pending.atTarget;
-        }
+        // M06-011：注入点不再只留最后一个 @At——无 @At 时按 DEFAULT，
+        // 多 @At 时按"方法 × 注入点"全部展开登记，冲突检测与审批名单
+        // 不再漏计注入点
+        // 显式类型参数：否则 List.of(new String[]{...}) 会被推成 List<String>，
+        // 与 pending.ats（List<String[]>）在三元里无法归并
+        List<String[]> ats = pending.ats.isEmpty()
+                ? List.<String[]>of(new String[]{"", ""}) : pending.ats;
         for (String method : pending.methods) {
-            result.add(new MixinInjection(modId, loader, mixinClass, targetClass,
-                    method, kind, at, hash, priority));
+            for (String[] at : ats) {
+                String point = at[0].isEmpty() ? "DEFAULT" : at[0];
+                if (at[1] != null && !at[1].isEmpty()) {
+                    point = point + ':' + at[1];
+                }
+                result.add(new MixinInjection(modId, loader, mixinClass, targetClass,
+                        method, kind, point, hash, priority));
+            }
         }
     }
 
@@ -285,18 +300,31 @@ public final class MixinInjectionReader {
     /**
      * 读 @At 的 value 与 target
      *
+     * M06-011 修复：每个 @At 注解一个 visitor 实例，value/target 就地
+     * 收集成对，visitEnd 时追加进 pending.ats——多个 @At 不再互相覆盖
+     *
      * @param pending 待定修改
      * @return 注解访问器
      */
     private static AnnotationVisitor atVisitor(Pending pending) {
         return new AnnotationVisitor(Opcodes.ASM9) {
+            private String value;
+            private String target;
+
             @Override
-            public void visit(String name, Object value) {
+            public void visit(String name, Object atValue) {
                 if ("value".equals(name)) {
-                    pending.at = String.valueOf(value);
+                    value = String.valueOf(atValue);
                 } else if ("target".equals(name)) {
-                    pending.atTarget = String.valueOf(value);
+                    target = String.valueOf(atValue);
                 }
+            }
+
+            @Override
+            public void visitEnd() {
+                pending.ats.add(new String[]{
+                        value == null ? "" : value,
+                        target == null ? "" : target});
             }
         };
     }
@@ -310,8 +338,8 @@ public final class MixinInjectionReader {
         final String name;
         final String methodDescriptor;
         final List<String> methods = new ArrayList<>();
-        String at = "";
-        String atTarget = "";
+        /** M06-011：一个 @At 注解一对 [value, target]，多 @At 全部保留 */
+        final List<String[]> ats = new ArrayList<>();
 
         Pending(String descriptor, String name, String methodDescriptor) {
             this.descriptor = descriptor;

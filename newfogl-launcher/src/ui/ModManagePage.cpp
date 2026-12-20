@@ -986,7 +986,19 @@ void ModManagePage::openPendingUrl(const QListWidgetItem* item) {
         dlg.exec();
         return;
     }
-    QDesktopServices::openUrl(QUrl(url));
+    // M09-027 修复：占位文件的 url 来自导入包内文本，属于不可信输入。
+    // 只允许 http/https 交给桌面服务，其余方案（file://、ms-settings:、
+    // 自定义协议处理器）一律拒绝，防止恶意包借用户点击唤起本地程序
+    const QUrl parsed(url);
+    const QString scheme = parsed.scheme().toLower();
+    if (scheme != "http" && scheme != "https") {
+        NFDialog dlg("已拦截",
+                     "这个占位文件附带的地址不是网页链接，已按安全策略拒绝打开。",
+                     false, this);
+        dlg.exec();
+        return;
+    }
+    QDesktopServices::openUrl(parsed);
 }
 
 void ModManagePage::openLocation(const QListWidgetItem* item) {

@@ -59,9 +59,19 @@ public class DependencyGraph {
      *
      * 语义：from 必须在 to 之前加载
      * （调用方保证：from 是被依赖者，to 是依赖者）
+     *
+     * M03-001 修复：from == to 的自环边直接忽略——自环让节点入度
+     * 恒为正，拓扑排序会把该节点判进环里，而 Tarjan 只返回 size>1
+     * 的分量，自环节点最终既不在加载顺序也不在环组里被静默漏掉。
+     * 模组硬依赖自身属元数据坏数据，忽略该边即可让节点正常入序
      */
     public void addEdge(String from, String to) {
         if (from == null || to == null) {
+            return;
+        }
+        if (from.equals(to)) {
+            // 自环：节点登记后不建边，也不累计入度
+            addNode(from);
             return;
         }
         addNode(from);

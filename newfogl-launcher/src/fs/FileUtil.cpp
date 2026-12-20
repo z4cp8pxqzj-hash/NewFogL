@@ -227,8 +227,46 @@ namespace NewFogL {
         return oss.str();
     }
 
+    std::string FileUtil::readFileTail(const std::string& path,
+                                       unsigned long long maxBytes) {
+        std::error_code ec;
+        const std::filesystem::path p = toPath(path);
+        const auto size = std::filesystem::file_size(p, ec);
+        if (ec) {
+            // 大小查询失败（文件不存在等）：退回整读，保持原有错误口径
+            return readFile(path);
+        }
+        if (size <= maxBytes) {
+            return readFile(path);
+        }
+
+        std::ifstream file(p,
+                           std::ios::binary | std::ios::in);
+        if (!file.is_open()) {
+            Logger::instance().error(kLogModule, "readFileTail 打开失败: " + path);
+            return "";
+        }
+
+        file.seekg(static_cast<std::streamoff>(size - maxBytes),
+                   std::ios::beg);
+        std::string content;
+        content.resize(maxBytes);
+        file.read(content.data(),
+                  static_cast<std::streamsize>(maxBytes));
+        content.resize(static_cast<size_t>(file.gcount()));
+        return content;
+    }
+
     bool FileUtil::writeFile(const std::string& path, const std::string& content) {
-        std::ofstream file(toPath(path),
+        // M09-003 修复：截断直写改为"临时文件 + 原子替换"——写一半
+        // 崩溃/断电时不再留下截断的目标文件（docs/12 B3 口径）。
+        // 临时文件与目标同目录，保证同卷 rename 可原子完成
+        std::error_code ec;
+        const std::filesystem::path target = toPath(path);
+        const std::filesystem::path tmp = target.parent_path()
+            / (target.filename().wstring() + L".nfwtmp");
+
+        std::ofstream file(tmp,
                            std::ios::binary | std::ios::out | std::ios::trunc);
         if (!file.is_open()) {
             Logger::instance().error(kLogModule, "writeFile 打开失败: " + path);
@@ -238,11 +276,25 @@ namespace NewFogL {
         file.write(content.data(),
                    static_cast<std::streamsize>(content.size()));
         if (!file.good()) {
+            file.close();
+            std::filesystem::remove(tmp, ec);
             Logger::instance().error(kLogModule, "writeFile 写入失败: " + path);
             return false;
         }
-
         file.close();
+        if (!file.good()) {
+            std::filesystem::remove(tmp, ec);
+            Logger::instance().error(kLogModule, "writeFile 落盘失败: " + path);
+            return false;
+        }
+
+        if (!MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            std::filesystem::remove(tmp, ec);
+            Logger::instance().error(kLogModule,
+                "writeFile 原子替换失败（GetLastError="
+                + std::to_string(GetLastError()) + "）: " + path);
+            return false;
+        }
         return true;
     }
 

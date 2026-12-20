@@ -121,7 +121,16 @@ public final class VersionJsonWriter {
         Path library = root.resolve("libraries").resolve(LIBRARY_GROUP)
                 .resolve(loaderVersion).resolve("newfog-loader-" + loaderVersion + ".jar");
         Files.createDirectories(library.getParent());
-        Files.copy(source, library, StandardCopyOption.REPLACE_EXISTING);
+        // M04-005：加载器库 jar 落地改临时复制 + 原子替换，避免半截 jar
+        Path libraryTmp = library.resolveSibling(library.getFileName().toString()
+                + ".newfogl-tmp-" + Long.toHexString(System.nanoTime()));
+        Files.copy(source, libraryTmp);
+        try {
+            Files.move(libraryTmp, library, StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException notAtomic) {
+            Files.move(libraryTmp, library, StandardCopyOption.REPLACE_EXISTING);
+        }
 
         String sha1 = sha1(library);
         long size = Files.size(library);
@@ -130,7 +139,9 @@ public final class VersionJsonWriter {
         Path versionDir = root.resolve("versions").resolve(instance);
         Files.createDirectories(versionDir);
         Path target = versionDir.resolve(instance + ".json");
-        Files.writeString(target, json, StandardCharsets.UTF_8);
+        // M04-005：版本 json 是外部启动器识别入口，截断即识别失败，原子写
+        com.newfogl.loader.util.AtomicFiles.writeString(target, json,
+                StandardCharsets.UTF_8);
 
         System.out.println("[信息] 版本 json: " + target);
         System.out.println("[信息] 加载器 jar: " + library + "（sha1 " + sha1 + "）");

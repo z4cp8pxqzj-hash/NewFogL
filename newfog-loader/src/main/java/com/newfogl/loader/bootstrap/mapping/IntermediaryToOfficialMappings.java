@@ -44,12 +44,16 @@ public final class IntermediaryToOfficialMappings implements NameMapper {
     private final IntermediaryMappings intermediary;
     private final MojangSrgMappings srg;
 
-    /** (intermediary 成员名 + 官方描述符) → SRG 名；空串表示同名对应多个 SRG 名 */
-    private java.util.Map<String, String> fieldSignatureCache;
-    private java.util.Map<String, String> methodSignatureCache;
+    /**
+     * (intermediary 成员名 + 官方描述符) → SRG 名；空串表示同名对应多个 SRG 名。
+     * M05-003 修复：并行能力开启后这些惰性缓存会被多线程首访，
+     * 加 volatile 保证引用发布的可见性，构建段持同一把锁互斥
+     */
+    private volatile java.util.Map<String, String> fieldSignatureCache;
+    private volatile java.util.Map<String, String> methodSignatureCache;
 
     /** 官方类名 → intermediary 类名；refmap 已用官方 owner 时反查用 */
-    private java.util.Map<String, String> intermediaryByOfficial;
+    private volatile java.util.Map<String, String> intermediaryByOfficial;
 
     private IntermediaryToOfficialMappings(IntermediaryMappings intermediary,
                                            MojangSrgMappings srg) {
@@ -202,16 +206,22 @@ public final class IntermediaryToOfficialMappings implements NameMapper {
      */
     public String intermediaryClassOfOfficial(String officialClass) {
         if (intermediaryByOfficial == null) {
-            java.util.Map<String, String> reverse = new java.util.HashMap<>();
-            for (java.util.Map.Entry<String, String> entry
-                    : intermediary.classEntries().entrySet()) {
-                String official = mapClass(entry.getKey());
-                if (official != null) {
-                    // 同一个官方类只保留一个 intermediary 名
-                    reverse.putIfAbsent(official, entry.getKey());
+            // M05-003：多线程并行首访时，同一把锁内建表并发布，
+            // 避免两线程各建一份互相覆盖或读到半初始化 HashMap
+            synchronized (this) {
+                if (intermediaryByOfficial == null) {
+                    java.util.Map<String, String> reverse = new java.util.HashMap<>();
+                    for (java.util.Map.Entry<String, String> entry
+                            : intermediary.classEntries().entrySet()) {
+                        String official = mapClass(entry.getKey());
+                        if (official != null) {
+                            // 同一个官方类只保留一个 intermediary 名
+                            reverse.putIfAbsent(official, entry.getKey());
+                        }
+                    }
+                    intermediaryByOfficial = reverse;
                 }
             }
-            intermediaryByOfficial = reverse;
         }
         String intName = intermediaryByOfficial.get(officialClass);
         if (intName == null && isOfficialLooking(officialClass)) {
@@ -257,7 +267,12 @@ public final class IntermediaryToOfficialMappings implements NameMapper {
      */
     public java.util.Map<String, String> fieldSrgBySignature() {
         if (fieldSignatureCache == null) {
-            fieldSignatureCache = buildSignatureCache(intermediary.fieldEntries(), false);
+            // M05-003：同 intermediaryClassOfOfficial，锁内一次性建表
+            synchronized (this) {
+                if (fieldSignatureCache == null) {
+                    fieldSignatureCache = buildSignatureCache(intermediary.fieldEntries(), false);
+                }
+            }
         }
         return java.util.Collections.unmodifiableMap(fieldSignatureCache);
     }
@@ -269,7 +284,12 @@ public final class IntermediaryToOfficialMappings implements NameMapper {
      */
     public java.util.Map<String, String> methodSrgBySignature() {
         if (methodSignatureCache == null) {
-            methodSignatureCache = buildSignatureCache(intermediary.methodEntries(), true);
+            // M05-003：同上
+            synchronized (this) {
+                if (methodSignatureCache == null) {
+                    methodSignatureCache = buildSignatureCache(intermediary.methodEntries(), true);
+                }
+            }
         }
         return java.util.Collections.unmodifiableMap(methodSignatureCache);
     }

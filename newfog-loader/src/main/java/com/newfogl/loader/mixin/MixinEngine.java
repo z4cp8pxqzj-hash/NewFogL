@@ -104,28 +104,54 @@ public final class MixinEngine {
      *
      * 文档依据：11 号文档 5.1 节交付 6（Mixin 试用）、3.6 节（按审批单执行）
      *
+     * 适用边界（M06-006）：引擎与 NewFogMixinService 持有静态全局状态，
+     * 本进程模型是"每 JVM 单房间"——不支持同进程跨房间重复初始化；
+     * 换加载器初始化直接按 L4 拒绝。
+     *
+     * 重入语义（M06-007 修复）：先做加载器一致性校验、再改任何静态字段，
+     * 校验失败时引擎保持原状态不残留半重置；同加载器重入仅按调用方
+     * 传入的最新名单更新目标过滤，已登记配置保留（sponge-mixin 的
+     * 配置登记是单向的，清掉只会在环境里留下悬空引用）。
+     *
      * @param loader  本房间的环境类加载器
      * @param source  类字节来源，可为空
      * @param targets 需要过 Mixin 的类内部名；为空表示不过滤
-     * @throws IllegalStateException 转换器创建失败时
+     * @throws IllegalStateException 转换器创建失败，或换加载器重复初始化
      */
     public static synchronized void initialize(ClassLoader loader,
                                                NewFogMixinService.ByteSource source,
                                                java.util.Set<String> targets) {
-        MixinEngine.targets = targets == null ? java.util.Set.of() : java.util.Set.copyOf(targets);
+        // M06-007：校验先行——异常路径不允许改动任何静态状态
         if (transformer != null) {
             if (loader != null && initializedLoader != null && loader != initializedLoader) {
                 throw new IllegalStateException(
                         "Mixin 引擎已绑定另一个类加载器，不能换房间重复初始化");
             }
+            // 同加载器重入：只更新名单，校验通过后才落静态字段
+            MixinEngine.targets = targets == null
+                    ? java.util.Set.of() : java.util.Set.copyOf(targets);
             return;
         }
+
+        MixinEngine.targets = targets == null ? java.util.Set.of() : java.util.Set.copyOf(targets);
 
         NewFogMixinService.configure(loader, source);
         // 必须在 MixinBootstrap.init() 之前登记：环境初始化时会收集错误处理器，
         // 之后再登记就不会进入已建好的处理器列表
         Mixins.registerErrorHandlerClass(NewFogMixinErrorHandler.class.getName());
         MixinBootstrap.init();
+
+        // M06-016：服务唯一性核对。sponge-mixin 自带面向 LaunchWrapper /
+        // ModLauncher 的 IMixinService 与 IGlobalPropertyService，ServiceLoader
+        // 枚举全部服务后取首个 isValid() 为 true 者。一旦选中默认服务，
+        // 类查找与资源读取会走宿主实现（红线 1：NewFog 不允许借用官方启动管线），
+        // 表现是"Mixin 好像生效了但字节来源不对"。核对不上按 L4 上抛（退出码 5），
+        // 不降级——文档 11 号 3.3 节要求原版类修改权归 NewFog
+        String service = org.spongepowered.asm.service.MixinService.getService().getName();
+        if (!"NewFog".equals(service)) {
+            throw new IllegalStateException(
+                    "Mixin 服务选中了 " + service + "，不是 NewFog（服务唯一性不成立）");
+        }
 
         MixinEnvironment environment = MixinEnvironment.getDefaultEnvironment();
         environment.setSide(MixinEnvironment.Side.CLIENT);

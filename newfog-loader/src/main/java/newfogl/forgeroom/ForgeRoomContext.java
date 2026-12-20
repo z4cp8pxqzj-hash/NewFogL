@@ -8,7 +8,8 @@ package newfogl.forgeroom;
  * 用途：
  *   · 由 ForgeRoomLoader.prepareRoom() 返回，承载官方 ModLauncher 在房间化路径下
  *     已经建好的对象：Launcher、Environment、PLUGIN/GAME 层、LaunchPluginHandler、
- *     以及官方 buildTransformingClassLoader 产出的 TransformingClassLoader
+ *     以及官方 buildTransformingClassLoader 产出的 TransformingClassLoader、
+ *     已挂到共享父的 Forge 变换件管线
  *   · 调用方据此接线共享父 fallback，随后由 NewFog 拉起主类
  *
  * 说明：
@@ -30,6 +31,7 @@ public final class ForgeRoomContext {
     private final ClassLoader bootLoader;
     private final Object layerPlugin;
     private final Object layerGame;
+    private final Object forgePipeline;
 
     public ForgeRoomContext(Object launcher,
                             Object argumentHandler,
@@ -41,7 +43,8 @@ public final class ForgeRoomContext {
                             Object launchService,
                             ClassLoader bootLoader,
                             Object layerPlugin,
-                            Object layerGame) {
+                            Object layerGame,
+                            Object forgePipeline) {
         this.launcher = launcher;
         this.argumentHandler = argumentHandler;
         this.environment = environment;
@@ -53,6 +56,7 @@ public final class ForgeRoomContext {
         this.bootLoader = bootLoader;
         this.layerPlugin = layerPlugin;
         this.layerGame = layerGame;
+        this.forgePipeline = forgePipeline;
     }
 
     public Object launcher() {
@@ -97,5 +101,16 @@ public final class ForgeRoomContext {
 
     public Object layerGame() {
         return layerGame;
+    }
+
+    /**
+     * Forge 变换件管线（由 BOOT 侧子加载器定义的 ForgeTransformPipeline 实例）
+     *
+     * 说明：只能以 Object 保存 —— 管线类直接 import 官方类型，必须在 BOOT 侧
+     * 类型空间里链接；本类由系统类加载器加载，声明它的类型会链接失败
+     * （11 号文档 3.11 节）
+     */
+    public Object forgePipeline() {
+        return forgePipeline;
     }
 }

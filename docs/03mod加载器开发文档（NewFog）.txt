@@ -321,6 +321,8 @@ descriptor			ModDescriptor		关联的描述符
 
 	1. 递归遍历 modsDir 下所有文件
 	2. 过滤 .jar 后缀，排除 .disabled
+	   （禁用命名约定：.jar.disabled，即 .disabled 必须在文件名末尾；
+	   foo.disabled.jar 视为文件名含 disabled 的正常 jar，照常扫描）
 	3. 对每个 jar：
 		a. 打开 ZipFile
 		b. 调用 LoaderDetector 判定加载器归属
@@ -330,9 +332,11 @@ descriptor			ModDescriptor		关联的描述符
 
 异常处理：
 
-	· ZipFile 打不开 → 记录 WARN，跳过该文件
-	· 元数据解析失败 → 记录 WARN，标记为 UNKNOWN
-	· 读取权限不足 → 记录 ERROR，抛出异常
+	· ZipFile 打不开 → 记录 WARN，跳过该文件；
+	  跳过必须计数，扫描结束汇总输出前 5 条样例
+	· 无法判定加载器归属 → 记录 WARN，产出 loaderType=UNKNOWN
+	  的描述符（modId 以文件名兜底），进 newfog 隔离目录
+	· 读取权限不足 → 记录 ERROR，抛出异常中止扫描
 
 日志输出：
 
@@ -350,10 +354,27 @@ descriptor			ModDescriptor		关联的描述符
 
 	1. 存在 META-INF/neoforge.mods.toml → NEOFORGE
 	2. 存在 fabric.mod.json → FABRIC
-	3. 存在 META-INF/mods.toml → 二次判定：
-		a. 文件内容含 "neoforge" → NEOFORGE
-		b. 否则 → FORGE
-	4. 无任何元数据 → UNKNOWN
+	3. 存在 META-INF/mods.toml → 二次判定（引号兼容单/双引号）：
+		a. 内容含 modId="forge" 或 modId='forge' → 计入 FORGE
+		b. 内容含 modId="neoforge" 或 modId='neoforge' → 计入 NEOFORGE
+		c. 两者都未声明 → 仅认依赖块名 [[dependencies.neoforge]]
+		   信号判 NEOFORGE，其余（含描述字段出现 neoForge 字样）
+		   一律 FORGE，避免描述文本误判房间
+	4. 无清单但有 MANIFEST(FMLModType=LIBRARY) 或 jarjar 元数据 →
+	   library 包分族：MANIFEST / metadata.json 内含 neoforge 线索
+	   → NEOFORGE；分不出族 → FORGE（stderr 留痕兜底）
+	5. 无任何元数据 → UNKNOWN
+
+通用包房间选择（UniversalRoomChooser）不对称策略说明：
+
+	· 整包加载器倾向为 FABRIC 时，通用 jar 需通过 Fabric 入口类
+	  存在性校验（hasUsableFabricEntrypoint，覆盖 main / client /
+	  preLaunch / server 四组）才进 Fabric 房间；
+	· 整包倾向为 FORGE / NEOFORGE 时，通用 jar 直接跟主加载器走，
+	  不再检查本 jar 的 Forge 证据——刻意选择"Forge 包里的通用 jar
+	  不拆进 Fabric 房间"，避免双清单各跑一份类与状态；
+	· 该不对称是有意设计，反向误差（Forge 倾向包里个别 jar 实为
+	  Fabric 原生）由依赖检查与红线兜底。
 
 伪代码：
 
@@ -390,6 +411,10 @@ descriptor			ModDescriptor		关联的描述符
 	· breaks		→ conflicts
 	· conflicts		→ conflicts
 	· META-INF/jars/*.jar	→ bundledModIds
+
+	· suggests 区段有意省略：Fabric 规范中 suggests 仅是
+	  "软建议"，不参与启动期判定，当前版本不读取 softDeps；
+	  如日后需对齐 Fabric 规范再扩展
 
 依赖格式：
 
@@ -1059,7 +1084,8 @@ Result 结构：
 对每个 jar：
 
 	1. 计算 SHA-256
-	2. 记录：短编号 + 文件名 + 哈希 + 大小 + 修改时间
+	2. 记录：短编号:版本:文件哈希（M04-024 修订：以实现
+	   FingerprintGenerator 的实际字段为准，不含文件名 / 大小 / 修改时间）
 
 排序：
 
@@ -1297,7 +1323,14 @@ SandboxPlan 结构：
 旧类说明：
 
 	NewFogSandboxClassLoader（链式沙盒时期的实现）确认无引用后
-	已删除，sandbox 包现为规划、共享父、环境、共享库 4 个类。
+	已删除，sandbox 包现有 8 个文件：
+	· NewFogSharedClassLoader（共享父加载器）
+	· NewFogEnvironmentClassLoader（环境加载器）
+	· RuntimeApprovalGate（运行期审批关卡：登记校验、基线 SHA-1 比对）
+	· SandboxPlanner（按加载器分组模组、生成沙盒计划）
+	· SharedLibraryResolver（共享库识别）
+	· SharedParentSelfTest / FabricSimplePathSelfTest /
+	  FabricRealModProbe（三个离线自检 / 探测类，静态审查用）
 
 
 --------------------------------------------------------------------------------

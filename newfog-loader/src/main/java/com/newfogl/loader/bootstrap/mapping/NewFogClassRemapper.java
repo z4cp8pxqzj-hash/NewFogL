@@ -68,10 +68,21 @@ public final class NewFogClassRemapper {
 
     private final NameMapper mapper;
 
-    /** 累计改写过多少个类，供日志统计 */
-    private int remappedClasses;
+    /** 累计改写过多少个类，供日志统计；M05-004 修复时一并原子化（环境加载器并行 defineClass） */
+    private final java.util.concurrent.atomic.AtomicInteger remappedClasses =
+            new java.util.concurrent.atomic.AtomicInteger();
     /** 累计改过多少处名字 */
-    private int remappedNames;
+    private final java.util.concurrent.atomic.AtomicInteger remappedNames =
+            new java.util.concurrent.atomic.AtomicInteger();
+    /**
+     * 查了映射但没查到的引用数（M05-004 修复：未映射静默保留源名会把
+     * 问题推迟到链接期，这里计数并留样例，供摘要与排查）
+     */
+    private final java.util.concurrent.atomic.AtomicInteger unmappedReferences =
+            new java.util.concurrent.atomic.AtomicInteger();
+    /** 未解析样例，最多留 5 条 */
+    private final java.util.Set<String> unmappedSamples =
+            java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<>());
 
     /**
      * @param mapper 名字翻译表
@@ -82,12 +93,34 @@ public final class NewFogClassRemapper {
 
     /** 已改写的类数 */
     public int remappedClasses() {
-        return remappedClasses;
+        return remappedClasses.get();
     }
 
     /** 已改写的名字处数 */
     public int remappedNames() {
-        return remappedNames;
+        return remappedNames.get();
+    }
+
+    /** 查表未命中的引用数（类名 + 描述符内类 + 成员） */
+    public int unmappedReferences() {
+        return unmappedReferences.get();
+    }
+
+    /** 未解析引用样例（最多 5 条，只读副本） */
+    public java.util.List<String> unmappedSamples() {
+        synchronized (unmappedSamples) {
+            return new java.util.ArrayList<>(unmappedSamples);
+        }
+    }
+
+    /** 记一条未解析引用 */
+    private void recordUnmapped(String kind, String reference) {
+        unmappedReferences.incrementAndGet();
+        synchronized (unmappedSamples) {
+            if (unmappedSamples.size() < 5) {
+                unmappedSamples.add(kind + " " + reference);
+            }
+        }
     }
 
     /**
@@ -257,8 +290,8 @@ public final class NewFogClassRemapper {
         out.flush();
 
         if (nameHits > 0) {
-            remappedClasses++;
-            remappedNames += nameHits;
+            remappedClasses.incrementAndGet();
+            remappedNames.addAndGet(nameHits);
         }
         return bytes.toByteArray();
     }
@@ -295,7 +328,14 @@ public final class NewFogClassRemapper {
         String mapped = (entry.tag == TAG_FIELDREF)
                 ? mapper.mapField(owner, name, desc)
                 : mapper.mapMethod(owner, name, desc);
-        if (mapped == null || mapped.equals(name)) {
+        if (mapped == null) {
+            // M05-004：未映射不再静默——保留源名属事实行为，但必须计数
+            // 留样，否则问题被推迟到链接期 NoSuchFieldError/NoSuchMethodError
+            recordUnmapped(entry.tag == TAG_FIELDREF ? "字段" : "方法",
+                    owner + '.' + name + ':' + desc);
+            return 0;
+        }
+        if (mapped.equals(name)) {
             return 0;
         }
 
@@ -318,6 +358,10 @@ public final class NewFogClassRemapper {
         // 裸类名
         if (text.startsWith("net/minecraft/") || text.startsWith("com/mojang/")) {
             String mapped = mapper.mapClass(text);
+            if (mapped == null) {
+                // M05-004：保留源名必须可见
+                recordUnmapped("类", text);
+            }
             return mapped != null ? mapped : text;
         }
 
@@ -354,6 +398,8 @@ public final class NewFogClassRemapper {
                 touched = true;
                 out.append('L').append(mapped);
             } else {
+                // M05-004：描述符内类未映射同样计数留样
+                recordUnmapped("描述符类", name);
                 out.append('L').append(name);
             }
             i = end;

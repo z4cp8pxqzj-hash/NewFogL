@@ -5,6 +5,7 @@
 
 #include <string>
 
+#include "core/Logger.h"
 #include "net/WinHttpProxy.h"
 
 /**
@@ -14,6 +15,8 @@
  *   · URL 由 WinHttpCrackUrl 拆分，自动识别 https 并启用安全标志
  *   · 超时：连接 5 秒、发送 5 秒、接收 10 秒
  *   · 只实现同步请求，异步由调用方放在工作线程里
+ *   · M09-009：会话级显式约束 TLS 1.2+（不再依赖系统默认），
+ *     请求级开启证书吊销校验；明文 http 请求记录告警
  *
  * @author NewFogL
  * @since 1.0.0
@@ -21,6 +24,8 @@
 namespace NewFogL {
 
     namespace {
+
+        constexpr const char* kLogModule = "Net";
 
         std::wstring toWide(const std::string& s) {
             if (s.empty()) return std::wstring();
@@ -39,6 +44,21 @@ namespace NewFogL {
             HINTERNET h = nullptr;
             ~Handle() { if (h) WinHttpCloseHandle(h); }
         };
+
+        /**
+         * 会话级 TLS 协议白名单（M09-009）
+         *
+         * WINHTTP_OPTION_SECURE_PROTOCOLS 是精确位集而非"最低版本"，
+         * 因此必须把可接受协议全部列入，只写 TLS1_2 会把 TLS1_3 也禁掉
+         */
+        void applySecureProtocols(HINTERNET session) {
+            DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+#ifdef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
+            protocols |= WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+#endif
+            WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS,
+                             &protocols, sizeof(protocols));
+        }
 
     }
 
@@ -81,6 +101,12 @@ namespace NewFogL {
             return resp;
         }
 
+        // M09-009：明文 http 不拒绝（官方源存在 http 镜像），但必须可见
+        if (uc.nScheme == INTERNET_SCHEME_HTTP) {
+            Logger::instance().warn(kLogModule,
+                "明文 HTTP 请求，链路不受加密保护: " + url);
+        }
+
         std::wstring host(uc.lpszHostName, uc.dwHostNameLength);
         std::wstring path(uc.lpszUrlPath, uc.dwUrlPathLength);
         if (uc.dwExtraInfoLength > 0) {
@@ -99,6 +125,8 @@ namespace NewFogL {
         // 登录与 API 请求同样要沿用系统代理
         WinHttpProxy::applyFromSystem(session.h, wurl);
         WinHttpSetTimeouts(session.h, 5000, 5000, 10000, 15000);
+        // M09-009：TLS 下限显式约束
+        applySecureProtocols(session.h);
 
         Handle conn;
         conn.h = WinHttpConnect(session.h, host.c_str(), uc.nPort, 0);
@@ -125,6 +153,12 @@ namespace NewFogL {
         DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
         WinHttpSetOption(requestHandle.h, WINHTTP_OPTION_REDIRECT_POLICY,
                          &redirectPolicy, sizeof(redirectPolicy));
+
+        // M09-009：显式开启证书吊销校验（默认交给系统策略，拦截被吊销证书
+        // 才不依赖宿主机配置）
+        DWORD revocation = WINHTTP_ENABLE_SSL_REVOCATION;
+        WinHttpSetOption(requestHandle.h, WINHTTP_OPTION_ENABLE_FEATURE,
+                         &revocation, sizeof(revocation));
 
         WinHttpAddRequestHeaders(requestHandle.h, L"Accept: application/json",
                                  static_cast<DWORD>(-1), WINHTTP_ADDREQ_FLAG_ADD);

@@ -64,7 +64,21 @@ jobs:
           if exist "%OUT%" del "%OUT%"
           jar --create --file "%OUT%" --main-class com.newfogl.loader.Main -C newfog-loader\build\classes .
 
-      # 5) 编译 C++ 启动器（Qt 静态库在仓库内，CMake 默认路径可命中）
+      # 5) 编译 Forge 部署定位器适配 jar（M08-007）
+      #    产物直接落到 exe 内嵌资源位 resources\loader，与 loader 本体同级；
+      #    CMake 按 resources\loader\*.jar 全量内嵌，RuntimeDeployer 成对释放。
+      #    缺这个 jar 时 Forge 房间按 L4 直接中止，所以 CI 必须产出并核验
+      - name: 编译 newfog-forge-adapter.jar
+        shell: cmd
+        run: |
+          call newfog-forge-adapter\build-adapter.bat nopause
+          if errorlevel 1 exit /b 1
+          if not exist "newfogl-launcher\resources\loader\newfog-forge-adapter.jar" (
+            echo [ERROR] adapter jar 未产出
+            exit /b 1
+          )
+
+      # 6) 编译 C++ 启动器（Qt 静态库在仓库内，CMake 默认路径可命中）
       #    不指定 -G：windows-latest 镜像带的是 VS 2026（MSVC 19.51），
       #    与仓库内 Qt 静态库编译工具集一致，避免 STL 符号 LNK2001
       - name: 配置 CMake
@@ -79,7 +93,7 @@ jobs:
         shell: cmd
         run: cmake --build build --config Release
 
-      # 6) 打包发布（只放 exe：runtime/loader/mods/installers 已通过
+      # 7) 打包发布（只放 exe：runtime/loader/mods/installers 已通过
       #    qt_add_resources 内嵌进 exe，不再重复打包 resources 目录）
       - name: 打包发布
         shell: pwsh

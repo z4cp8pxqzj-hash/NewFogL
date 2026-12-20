@@ -1,15 +1,27 @@
 package newfogl.forgeroom;
 
+import cpw.mods.modlauncher.TransformStore;
+import cpw.mods.modlauncher.TransformTargetLabel;
+import cpw.mods.modlauncher.api.ITransformer;
+import cpw.mods.modlauncher.api.ITransformerActivity;
+import cpw.mods.modlauncher.api.ITransformerVotingContext;
+import cpw.mods.modlauncher.api.TransformerVoteResult;
 import cpw.mods.modlauncher.serviceapi.ILaunchPluginService;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldNode;
+import org.objectweb.asm.tree.MethodNode;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * ForgeTransformPipeline - 原版类定义前的官方变换件管线
@@ -17,119 +29,131 @@ import java.util.Map;
  * 文档依据：11 号文档 3.11 节、5.1.1 节（交付顺序第 2 项）
  *
  * 职责：
- *   · 在原版类 defineClass 之前，按官方顺序跑变换件：
- *     AccessTransformer → RuntimeDistCleaner → coremod → launch plugin
- *   · 审批已经校验过"基线字节"（共享父 findClass 里，审批在管线之前）；
- *     管线跑的是审批通过的字节，最后一步才是 Mixin（共享父负责），
- *     因此审批校验的是原始字节、Mixin 仍最后 —— 不违背审批铁律。
- *   · 用官方 ILaunchPluginService 接口驱动，与官方 TransformingClassLoader
- *     处理单个类的方式同源，不另写一套改造逻辑。
+ *   · 在共享父 defineClass 之前，按官方 ClassTransformer 的相位顺序跑
+ *     官方变换件：launch plugin BEFORE 相位 → TransformStore 的
+ *     ITransformer（AT / coremod 产物）→ launch plugin AFTER 相位
+ *   · 审批已经校验过“基线字节”（共享父 findClass 里，审批在管线之前）；
+ *     管线跑的是审批通过的字节，NewFog 的 Mixin 仍最后 —— 不违背审批铁律
+ *
+ * 运行宿主（关键约束，违反即 NoClassDefFoundError）：
+ *   · 本类不由系统类加载器加载，而是由 ForgeRoomLoader 建的 BOOT 侧
+ *     子加载器定义（URL 为 newfog-loader.jar、parent 为自建 BOOT 层的
+ *     加载器）。因此本类可以直接 import 官方类型与 ASM：运行期它们
+ *     全部解析到 BOOT 层的同一份定义，与官方 TransformingClassLoader
+ *     处于同一类型空间，无两份类身份、无跨层 ClassCastException
+ *   · 官方 TransformStore.getTransformersFor 是包私有方法（签名以
+ *     modlauncher-10.0.9 javap 核对为准），本类经构造期缓存的 Method
+ *     句柄调用；BOOT 层所有包已 open，setAccessible 可行
  *
  * 不负责：
- *   · 审批（RuntimeApprovalGate 是唯一强制点，见共享父 findClass）
- *   · Mixin（由 MixinEngine 在管线之后织入）
- *   · 变换件的收集（AT 表 / coremod 清单 / launch plugin 服务由官方 FML
- *     扫描阶段产生产物，见 3.11 节 completeScan 之后的收集；r5 接入）
+ *   · 审批（RuntimeApprovalGate 是共享父 findClass 里唯一的强制点）
+ *   · Mixin：官方 Mixin transformation service 的 ITransformer 与名为
+ *     mixin 的 launch plugin 一律跳过 —— 一条运行链只有 NewFog 的
+ *     MixinEngine 一个内核（红线 2；11 号文档 2.7 节）；跳过计数并
+ *     打印样例（11 号文档 11.1 第 4 条口径）
+ *   · 变换件的收集：TransformStore 与 LaunchPluginHandler 由官方扫描
+ *     链产出，由 ForgeRoomLoader 反射接线（11 号文档 3.11 节）
  *
  * 说明：
- *   · 本类只引用官方 API 与 ASM，运行期需要 fmlloader / accesstransformers /
- *     coremods / modlauncher 等官方 jar 可见（lib-compile 提供编译期类路径）
- *   · 无变换件时管线原样返回，行为与未接入时一致
+ *   · 无变换件命中时管线原样返回字节，行为与未接入时一致
+ *   · TransformStore 变换件按官方 ClassTransformer.transform 的顺序执行
+ *     （modlauncher-10.0.9 反汇编核对）：字段级 → 方法级 → 类级
+ *     （LabelType.CLASS 最后），方法 / 字段级投票后整表替换回节点
+ *   · 每级变换件先经官方 performVote 语义投票（反汇编核对）：
+ *     REJECT → 立即上抛、NO → 本轮移除、YES → 应用第一个后重新投票、
+ *     仅剩 DEFER → 死锁上抛；不复用官方包私有的
+ *     VoteRejectedException / VoteDeadlockException，以
+ *     IllegalStateException 等价上抛（L4，不吞不降级）
+ *   · 投票通过后的官方 auditTrail 记录不在本管线内重建，口径由产品
+ *     另行决定（不擅自定）
+ *   · launch plugin 的 reason 参数按官方口径传 "classloading"（共享父
+ *     defineClass 场景）；processClassWithFlags 的 int 返回值未解释：
+ *     官方语义在 LaunchPluginHandler 内部消费，此处透传不处理
+ *     （未验证项，dry-run 后对照官方行为再定，不在本次范围内猜测）
+ *   · LabelType.PRE_CLASS 不在本管线查询范围：官方使用语义未经核对，
+ *     留待 dry-run 观察（不猜）
  *
  * @author NewFogL
  * @since 1.0.3
  */
 public final class ForgeTransformPipeline {
 
-    /** 加载器库是否参与变换（是否启用 Forge 官方化路径） */
-    private final boolean enabled;
+    private static final String PREFIX = "[NewFog/Forge] ";
 
-    /** 官方 launch plugin 服务，按 BEFORE / AFTER 相位分组 */
-    private final Map<ILaunchPluginService.Phase, List<ILaunchPluginService>> launchPlugins;
+    /** 官方 reason 口径：共享父 defineClass 场景对应官方 classloading（反汇编核对） */
+    private static final String REASON = "classloading";
 
-    /** coremod 产物的 ITransformer 列表（官方 CoreModEngine.initializeCoreMods()）；可为空 */
-    private List<cpw.mods.modlauncher.api.ITransformer<?>> coremodTransformers =
-            java.util.List.of();
+    private final TransformStore store;
+
+    /** 官方 launch plugin（已排除 Mixin）；相位按官方语义逐类查询 */
+    private final List<ILaunchPluginService> launchPlugins = new ArrayList<>();
+
+    /** getTransformersFor(String, LabelType) 的反射句柄（包私有） */
+    private final Method classTransformerQuery;
+    /** getTransformersFor(String, MethodNode) 的反射句柄（包私有） */
+    private final Method methodTransformerQuery;
+    /** getTransformersFor(String, FieldNode) 的反射句柄（包私有） */
+    private final Method fieldTransformerQuery;
+
+    /** 跳过的官方 Mixin 变换器总次数（同一变换器命中多个类会累计） */
+    private int skippedMixinTransformers;
+    /** 已打印过跳过样例的变换器类型（每个类型只打一条样例，避免刷屏） */
+    private final Set<String> mixinSkipReported = new HashSet<>();
 
     /**
-     * 空管线：什么都不做，等价于未接入
+     * @param store   官方 TransformStore（AT / coremod 变换件已登记）
+     * @param plugins 官方 LaunchPluginHandler 收集的全部 launch plugin
      */
-    public ForgeTransformPipeline() {
-        this(false, null);
-    }
-
-    /**
-     * @param enabled      是否启用 Forge 官方化变换
-     * @param launchPlugins 官方 launch plugin 服务（可为空）
-     */
-    public ForgeTransformPipeline(boolean enabled,
-                                  List<ILaunchPluginService> launchPlugins) {
-        this.enabled = enabled;
-        this.launchPlugins = new EnumMap<>(ILaunchPluginService.Phase.class);
-        if (launchPlugins != null) {
-            for (ILaunchPluginService svc : launchPlugins) {
+    public ForgeTransformPipeline(TransformStore store, List<ILaunchPluginService> plugins) {
+        this.store = store;
+        this.classTransformerQuery = queryMethod("类级", TransformTargetLabel.LabelType.class);
+        this.methodTransformerQuery = queryMethod("方法级", MethodNode.class);
+        this.fieldTransformerQuery = queryMethod("字段级", FieldNode.class);
+        int excluded = 0;
+        if (plugins != null) {
+            for (ILaunchPluginService svc : plugins) {
                 if (svc == null) {
                     continue;
                 }
-                for (ILaunchPluginService.Phase phase :
-                        svc.handlesClass(null, false)) {
-                    this.launchPlugins
-                            .computeIfAbsent(phase, k -> new ArrayList<>())
-                            .add(svc);
+                if ("mixin".equals(svc.name())) {
+                    excluded++;
+                    continue;
                 }
+                launchPlugins.add(svc);
             }
         }
-    }
-
-    /**
-     * 登记 coremod 产物（官方 coremods.CoreModEngine.initializeCoreMods() 的返回值）
-     *
-     * @param transformers coremod 产生的 ITransformer 列表；可为空
-     */
-    public void setCoremodTransformers(
-            List<cpw.mods.modlauncher.api.ITransformer<?>> transformers) {
-        this.coremodTransformers = transformers == null
-                ? java.util.List.of()
-                : java.util.List.copyOf(transformers);
-    }
-
-    /**
-     * 是否启用
-     */
-    public boolean isEnabled() {
-        return enabled;
+        System.out.println(PREFIX + "变换件管线收集 launch plugin "
+                + launchPlugins.size() + " 个，排除官方 Mixin plugin "
+                + excluded + " 个（NewFog MixinEngine 是唯一内核）");
     }
 
     /**
      * 对原版类字节跑一遍官方变换件管线
      *
      * 调用方（共享父 findClass）保证：入参是审批通过的基线字节，
-     * 返回结果继续交给 Mixin 织入。这里只跑 AT→DistCleaner→coremod→
-     * launch plugin，不包含 Mixin。
+     * 返回结果继续交给 NewFog 的 Mixin 织入，Mixin 始终最后。
      *
      * @param internalName 类内部名，如 net/minecraft/client/Main
      * @param data         基线字节
-     * @return 变换后的字节；无变换件或未启用时原样返回
+     * @return 变换后的字节；无变换件命中时原样返回
      */
     public byte[] transform(String internalName, byte[] data) {
-        if (!enabled || data == null) {
+        if (data == null) {
             return data;
         }
-
-        ClassReader reader = new ClassReader(data);
         ClassNode node = new ClassNode();
-        reader.accept(node, ClassReader.EXPAND_FRAMES);
+        new ClassReader(data).accept(node, ClassReader.EXPAND_FRAMES);
+        String className = internalName.replace('/', '.');
+        Type type = Type.getObjectType(internalName);
 
-        // 阶段一：launch plugin 的 BEFORE 相位（AccessTransformer 在此）
-        runPhase(ILaunchPluginService.Phase.BEFORE, node, internalName);
+        // 阶段一：launch plugin 的 BEFORE 相位（DistCleaner 在此）
+        runLaunchPlugins(ILaunchPluginService.Phase.BEFORE, node, type, className);
 
-        // 阶段二：coremod（官方 CoreModEngine.initializeCoreMods() 产物的改造）
-        if (!coremodTransformers.isEmpty()) {
-            runCoremod(node, internalName);
-        }
+        // 阶段二：TransformStore 的 ITransformer（AT / coremod 产物）
+        runTransformers(node, className);
 
-        // 阶段三：launch plugin 的 AFTER 相位（RuntimeDistCleaner 在此）
-        runPhase(ILaunchPluginService.Phase.AFTER, node, internalName);
+        // 阶段三：launch plugin 的 AFTER 相位
+        runLaunchPlugins(ILaunchPluginService.Phase.AFTER, node, type, className);
 
         ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         node.accept(writer);
@@ -137,65 +161,74 @@ public final class ForgeTransformPipeline {
     }
 
     /**
-     * 跑一个相位的所有 launch plugin
+     * 跑一个相位的 launch plugin
+     *
+     * 相位归属按官方语义逐类查询（handlesClass），不做构造期静态分组：
+     * 官方 TransformPluginHandler 也是按类查询相位；旧版构造期
+     * handlesClass(null, false) 的分组方式不是官方语义，已废弃。
+     * reason 参数按官方口径传 classloading（第三个参数是 reason，
+     * 不是类名；官方 ClassTransformer 传 "classloading" / "computing_frames"）。
      */
-    private void runPhase(ILaunchPluginService.Phase phase,
-                          ClassNode node, String internalName) {
-        List<ILaunchPluginService> services = launchPlugins.get(phase);
-        if (services == null || services.isEmpty()) {
-            return;
-        }
-        org.objectweb.asm.Type type =
-                org.objectweb.asm.Type.getObjectType(internalName);
-        for (ILaunchPluginService svc : services) {
+    private void runLaunchPlugins(ILaunchPluginService.Phase phase,
+                                  ClassNode node, Type type, String className) {
+        for (ILaunchPluginService svc : launchPlugins) {
+            EnumSet<ILaunchPluginService.Phase> phases =
+                    svc.handlesClass(type, false, REASON);
+            if (phases == null || !phases.contains(phase)) {
+                continue;
+            }
             try {
-                svc.processClassWithFlags(phase, node, type, internalName);
+                svc.processClassWithFlags(phase, node, type, REASON);
             } catch (Throwable t) {
-                // launch plugin 处理失败是内部接线问题（L4），不静默降级
+                // 已通过审批的字节在官方变换件上失败，属接线问题（L4），不降级
                 throw new IllegalStateException(
-                        "Forge 变换件 " + svc.name() + " 处理失败: " + internalName, t);
+                        "Forge 变换件 " + svc.name() + " 处理失败: " + className, t);
             }
         }
     }
 
     /**
-     * 跑 coremod 产物的 ITransformer 改造
+     * 跑 TransformStore 里命中本类的 ITransformer（AT / coremod 产物）
      *
-     * 与官方 TransformingClassLoader / TransformStore 处理单个类的方式一致：
-     * 先按 Target 匹配到本类的 class / method / field 节点，再调用
-     * transform(node, context) 就地改写。这里只处理目标类等于当前 internalName
-     * 的变换器，跨类的（如 method_redirector）留待后续官方完整接入。
+     * 官方 ClassTransformer.transform 的顺序与语义（modlauncher-10.0.9
+     * 反汇编核对）：字段级 → 方法级 → 类级（LabelType.CLASS 最后）；
+     * 方法 / 字段级逐节点投票后整表替换回节点；与官方的唯一差异是
+     * 官方 Mixin 的变换器被跳过（唯一内核红线），其余全量转发。
+     * PRE_CLASS 官方语义未核对，不查询（不猜）。
      */
-    private void runCoremod(ClassNode node, String internalName) {
-        String dotted = internalName.replace('/', '.');
-        cpw.mods.modlauncher.api.ITransformerVotingContext voting =
-                new VotingContext(dotted);
-
-        for (cpw.mods.modlauncher.api.ITransformer<?> tx : coremodTransformers) {
-            for (cpw.mods.modlauncher.api.ITransformer.Target target : tx.targets()) {
-                if (target.getTargetType() == cpw.mods.modlauncher.api.ITransformer.TargetType.CLASS) {
-                    if (!dotted.equals(target.getClassName())) {
-                        continue;
-                    }
-                    applyTransformer(tx, node, voting, internalName);
-                } else {
-                    applyElementTransformer(tx, node, target, voting);
-                }
-            }
-        }
-    }
-
-    /** 应用类级变换器 */
     @SuppressWarnings("unchecked")
-    private void applyTransformer(cpw.mods.modlauncher.api.ITransformer<?> tx,
-                                  ClassNode node,
-                                  cpw.mods.modlauncher.api.ITransformerVotingContext voting,
-                                  String internalName) {
-        try {
-            cpw.mods.modlauncher.api.ITransformer<ClassNode> t =
-                    (cpw.mods.modlauncher.api.ITransformer<ClassNode>) tx;
-            ClassNode out = t.transform(node, voting);
-            // 就地改写：官方 TransformStore 允许变换器返回新节点或改原节点
+    private void runTransformers(ClassNode node, String className) {
+        ITransformerVotingContext context = new VotingContext(className);
+
+        // 字段级：逐字段查询投票，官方整表替换 node.fields
+        List<FieldNode> fieldsOut = new ArrayList<>(node.fields.size());
+        for (FieldNode fn : node.fields) {
+            String where = className + " 字段 " + fn.name;
+            List<ITransformer<FieldNode>> fieldTxs =
+                    filterMixin(query(fieldTransformerQuery, className, fn), where);
+            fieldsOut.add(fieldTxs.isEmpty()
+                    ? fn : performVote(fieldTxs, fn, context, where));
+        }
+        node.fields = fieldsOut;
+
+        // 方法级：逐方法查询投票，官方整表替换 node.methods
+        List<MethodNode> methodsOut = new ArrayList<>(node.methods.size());
+        for (MethodNode mn : node.methods) {
+            String where = className + " 方法 " + mn.name + mn.desc;
+            List<ITransformer<MethodNode>> methodTxs =
+                    filterMixin(query(methodTransformerQuery, className, mn), where);
+            methodsOut.add(methodTxs.isEmpty()
+                    ? mn : performVote(methodTxs, mn, context, where));
+        }
+        node.methods = methodsOut;
+
+        // 类级（官方顺序最后）：LabelType.CLASS 查询入口
+        List<ITransformer<ClassNode>> classTxs =
+                filterMixin(query(classTransformerQuery, className,
+                        TransformTargetLabel.LabelType.CLASS), className);
+        if (!classTxs.isEmpty()) {
+            ClassNode out = performVote(classTxs, node, context, className);
+            // 官方允许变换器返回新节点或就地改写（TransformStore 语义）
             if (out != null && out != node) {
                 node.name = out.name;
                 node.access = out.access;
@@ -208,74 +241,158 @@ public final class ForgeTransformPipeline {
                 node.signature = out.signature;
                 node.version = out.version;
             }
-        } catch (Throwable t) {
-            throw new IllegalStateException(
-                    "Forge coremod 类变换失败: " + internalName, t);
         }
     }
 
-    /** 应用 method / field 级变换器（先按 Target 匹配节点，再调 transform） */
+    /**
+     * 复制官方变换件列表并跳过官方 Mixin 的变换器
+     *
+     * 复制是必须的：投票要移除票值为 NO / 已应用的变换器，直接在
+     * getTransformersFor 的返回列表上移除会改写官方 TransformStore
+     * 的内部登记（官方 ClassTransformer 也是先包一层 ArrayList）。
+     */
     @SuppressWarnings("unchecked")
-    private void applyElementTransformer(cpw.mods.modlauncher.api.ITransformer<?> tx,
-                                         ClassNode node,
-                                         cpw.mods.modlauncher.api.ITransformer.Target target,
-                                         cpw.mods.modlauncher.api.ITransformerVotingContext voting) {
-        String dotted = target.getClassName().replace('/', '.');
-        String className = node.name.replace('/', '.');
-        if (!className.equals(dotted)) {
-            return;
-        }
-        if (target.getTargetType() == cpw.mods.modlauncher.api.ITransformer.TargetType.METHOD) {
-            for (org.objectweb.asm.tree.MethodNode mn : node.methods) {
-                if (target.getElementName().equals(mn.name)
-                        && (target.getElementDescriptor() == null
-                        || target.getElementDescriptor().equals(mn.desc))) {
-                    applyMethodTransformer(tx, mn, voting);
-                }
-            }
-        } else if (target.getTargetType() == cpw.mods.modlauncher.api.ITransformer.TargetType.FIELD) {
-            for (org.objectweb.asm.tree.FieldNode fn : node.fields) {
-                if (target.getElementName().equals(fn.name)) {
-                    applyFieldTransformer(tx, fn, voting);
-                }
+    private <T> List<ITransformer<T>> filterMixin(List<?> raw, String where) {
+        List<ITransformer<T>> out = new ArrayList<>();
+        for (Object o : raw) {
+            ITransformer<T> tx = (ITransformer<T>) o;
+            if (!skipOfficialMixin(tx, where)) {
+                out.add(tx);
             }
         }
+        return out;
     }
 
-    @SuppressWarnings("unchecked")
-    private void applyMethodTransformer(cpw.mods.modlauncher.api.ITransformer<?> tx,
-                                        org.objectweb.asm.tree.MethodNode mn,
-                                        cpw.mods.modlauncher.api.ITransformerVotingContext voting) {
+    /**
+     * 官方 performVote 语义（ClassTransformer 反汇编核对）
+     *
+     * 每轮按 castVote 分组：REJECT → 立即上抛；NO → 本轮移除；
+     * YES → 应用第一个后移除并重新投票；仅剩 DEFER → 死锁上抛。
+     * 不复用官方包私有的 VoteRejectedException / VoteDeadlockException，
+     * 以 IllegalStateException 等价上抛（L4）：不吞、不降级、不猜。
+     * 投票通过后的官方 auditTrail 记录不在本管线内重建（口径由产品决定）。
+     *
+     * @param transformers 本轮候选（会被本方法修改；调用方须传复制副本）
+     * @param node        目标节点（类 / 方法 / 字段）
+     * @param context     投票上下文
+     * @param where       定位描述，用于异常消息
+     * @return 投票后（可能被替换的）节点
+     */
+    private <T> T performVote(List<ITransformer<T>> transformers, T node,
+                              ITransformerVotingContext context, String where) {
+        while (!transformers.isEmpty()) {
+            Map<TransformerVoteResult, List<ITransformer<T>>> votes =
+                    new EnumMap<>(TransformerVoteResult.class);
+            for (ITransformer<T> tx : transformers) {
+                votes.computeIfAbsent(tx.castVote(context), k -> new ArrayList<>()).add(tx);
+            }
+            List<ITransformer<T>> rejected = votes.get(TransformerVoteResult.REJECT);
+            if (rejected != null) {
+                throw new IllegalStateException("Forge 官方变换件投票否决: " + where
+                        + "，否决方 " + names(rejected));
+            }
+            List<ITransformer<T>> noVotes = votes.get(TransformerVoteResult.NO);
+            if (noVotes != null) {
+                transformers.removeAll(noVotes);
+            }
+            if (transformers.isEmpty()) {
+                break;
+            }
+            List<ITransformer<T>> yes = votes.get(TransformerVoteResult.YES);
+            if (yes != null && !yes.isEmpty()) {
+                ITransformer<T> tx = yes.get(0);
+                try {
+                    node = tx.transform(node, context);
+                } catch (Throwable t) {
+                    throw new IllegalStateException(
+                            "Forge 变换件改造失败（投票通过后）: " + where, t);
+                }
+                transformers.remove(tx);
+                continue;
+            }
+            // 无 REJECT / NO / YES 且非空，剩下的只能是 DEFER：官方按死锁上抛
+            throw new IllegalStateException("Forge 官方变换件投票死锁（仅剩 DEFER）: "
+                    + where + "，参与方 " + names(transformers));
+        }
+        return node;
+    }
+
+    /** 变换器实现类名清单（异常消息用） */
+    private static String names(List<? extends ITransformer<?>> transformers) {
+        StringBuilder sb = new StringBuilder();
+        for (ITransformer<?> tx : transformers) {
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append(tx.getClass().getName());
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 官方 Mixin 的 ITransformer 跳过判断
+     *
+     * 双口径：模块名或类名含 "Mixin"/"mixin"（sponge-mixin 的自动模块名
+     * 与官方 Mixin 服务的实现类名均命中）。误伤面为零：AT / DistCleaner /
+     * coremod 的实现类与模块名都不含该字样（1.20.1 名单已核对：
+     * fmlloader 只注册 SLF4JFixerLaunchPluginService 一个 launch plugin）。
+     * 命中计数，每类型打一条样例。
+     */
+    private boolean skipOfficialMixin(ITransformer<?> tx, String where) {
+        String module = tx.getClass().getModule().getName();
+        boolean mixin = (module != null && module.contains("mixin"))
+                || tx.getClass().getName().contains("Mixin");
+        if (!mixin) {
+            return false;
+        }
+        skippedMixinTransformers++;
+        if (mixinSkipReported.add(tx.getClass().getName())) {
+            System.out.println(PREFIX + "跳过官方 Mixin 变换器 "
+                    + tx.getClass().getName() + "（模块 " + module
+                    + "，首见目标 " + where + "；NewFog MixinEngine 是唯一内核）");
+        }
+        return true;
+    }
+
+    /**
+     * 经缓存句柄查询 TransformStore 的变换件列表
+     *
+     * getTransformersFor 为纯查询、无副作用（javap 反汇编核对）。
+     * 失败按 L4 上抛，保留完整异常链。
+     */
+    private List<?> query(Method queryMethod, Object... args) {
         try {
-            cpw.mods.modlauncher.api.ITransformer<org.objectweb.asm.tree.MethodNode> t =
-                    (cpw.mods.modlauncher.api.ITransformer<org.objectweb.asm.tree.MethodNode>) tx;
-            t.transform(mn, voting);
-        } catch (Throwable th) {
-            throw new IllegalStateException(
-                    "Forge coremod 方法变换失败: " + mn.name + mn.desc, th);
+            return (List<?>) queryMethod.invoke(store, args);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            throw new IllegalStateException("官方 TransformStore 变换件查询失败", cause);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("官方 TransformStore 变换件查询调用失败", e);
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private void applyFieldTransformer(cpw.mods.modlauncher.api.ITransformer<?> tx,
-                                       org.objectweb.asm.tree.FieldNode fn,
-                                       cpw.mods.modlauncher.api.ITransformerVotingContext voting) {
+    /**
+     * 缓存 getTransformersFor 的反射句柄（构造期一次性完成，失败即 L4）
+     */
+    private static Method queryMethod(String describe, Class<?> nodeType) {
         try {
-            cpw.mods.modlauncher.api.ITransformer<org.objectweb.asm.tree.FieldNode> t =
-                    (cpw.mods.modlauncher.api.ITransformer<org.objectweb.asm.tree.FieldNode>) tx;
-            t.transform(fn, voting);
-        } catch (Throwable th) {
+            Method m = TransformStore.class.getDeclaredMethod(
+                    "getTransformersFor", String.class, nodeType);
+            m.setAccessible(true);
+            return m;
+        } catch (NoSuchMethodException e) {
             throw new IllegalStateException(
-                    "Forge coremod 字段变换失败: " + fn.name, th);
+                    "官方 TransformStore 缺少变换件查询入口: " + describe, e);
         }
     }
 
     /**
      * 最小化的投票上下文：审批已通过、字节已锁定，这里只按类名报告，
-     * 谓词一律默认不命中（保守），审计活动为空。
+     * 谓词一律默认不命中（保守），审计活动为空；reason 与官方一致传
+     * classloading（官方 VotingContext 的 reason 即 transform 调用原因，
+     * ClassTransformer 反汇编核对）。
      */
-    private static final class VotingContext
-            implements cpw.mods.modlauncher.api.ITransformerVotingContext {
+    private static final class VotingContext implements ITransformerVotingContext {
 
         private final String className;
 
@@ -299,36 +416,32 @@ public final class ForgeTransformPipeline {
         }
 
         @Override
-        public java.util.List<cpw.mods.modlauncher.api.ITransformerActivity> getAuditActivities() {
-            return java.util.List.of();
+        public List<ITransformerActivity> getAuditActivities() {
+            return List.of();
         }
 
         @Override
         public String getReason() {
-            return "NewFogForgePipeline";
+            return REASON;
         }
 
         @Override
-        public boolean applyFieldPredicate(
-                cpw.mods.modlauncher.api.ITransformerVotingContext.FieldPredicate predicate) {
+        public boolean applyFieldPredicate(ITransformerVotingContext.FieldPredicate predicate) {
             return false;
         }
 
         @Override
-        public boolean applyMethodPredicate(
-                cpw.mods.modlauncher.api.ITransformerVotingContext.MethodPredicate predicate) {
+        public boolean applyMethodPredicate(ITransformerVotingContext.MethodPredicate predicate) {
             return false;
         }
 
         @Override
-        public boolean applyClassPredicate(
-                cpw.mods.modlauncher.api.ITransformerVotingContext.ClassPredicate predicate) {
+        public boolean applyClassPredicate(ITransformerVotingContext.ClassPredicate predicate) {
             return false;
         }
 
         @Override
-        public boolean applyInstructionPredicate(
-                cpw.mods.modlauncher.api.ITransformerVotingContext.InsnPredicate predicate) {
+        public boolean applyInstructionPredicate(ITransformerVotingContext.InsnPredicate predicate) {
             return false;
         }
     }

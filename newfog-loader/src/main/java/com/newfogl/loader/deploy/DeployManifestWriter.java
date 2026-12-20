@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * DeployManifestWriter - 部署清单写入器
@@ -41,7 +42,8 @@ import java.util.List;
  */
 public class DeployManifestWriter {
 
-    private static final String MANIFEST_FILE = "deploy-manifest.json";
+    /** 部署清单文件名（public：DeployStage 的 M04-026 存在性复查共用，避免文件名双定义漂移） */
+    public static final String MANIFEST_FILE = "deploy-manifest.json";
 
     /**
      * 写入清单
@@ -87,7 +89,9 @@ public class DeployManifestWriter {
             sb.append("}\n");
 
             Path manifestPath = cacheDir.resolve(MANIFEST_FILE);
-            Files.writeString(manifestPath, sb.toString(), StandardCharsets.UTF_8);
+            // M04-005：部署清单改原子写，避免截断清单被当空清单处理
+            com.newfogl.loader.util.AtomicFiles.writeString(manifestPath, sb.toString(),
+                    StandardCharsets.UTF_8);
 
             logger.info(LogModule.Deploy,
                     "清单已写入: " + manifestPath.getFileName()
@@ -130,7 +134,13 @@ public class DeployManifestWriter {
                     sb.append("\\t");
                     break;
                 default:
-                    sb.append(c);
+                    // M04-016 修复：其余 C0 控制字符统一转义为反斜杠 u 加 4 位十六进制，
+                    // 保证清单 JSON 一定合法（模组名/路径可能携带控制字符）
+                    if (c < 0x20) {
+                        sb.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
             }
         }
         return sb.toString();

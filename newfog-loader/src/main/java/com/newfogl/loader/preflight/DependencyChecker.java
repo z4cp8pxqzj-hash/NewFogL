@@ -44,11 +44,14 @@ public class DependencyChecker {
         Set<String> bundledIds = new HashSet<>();
 
         for (ModDescriptor mod : mods) {
-            byModId.put(mod.getModId(), mod);
+            // M03-005 观测：key 冲突（同 modId 多描述符 / 别名与真实 modId
+            // 撞车）时后者覆盖前者，版本校验可能取错描述符——冲突必须
+            // 可见；主路径已被红线 1 / 红线 2 前置拦截，这里只留痕
+            putById(byModId, mod.getModId(), mod, logger);
             // 兼容别名：同 jar 提供多个 modId（如 polymorph_plus 提供 polymorph 别名），
             // 让依赖这些 alias 的模组能匹配到本描述符
             for (String alias : mod.getAliasModIds()) {
-                byModId.put(alias, mod);
+                putById(byModId, alias, mod, logger);
             }
             bundledIds.addAll(mod.getBundledModIds());
         }
@@ -82,7 +85,8 @@ public class DependencyChecker {
                     String message = "模组 " + mod.getModId()
                             + "（" + mod.getJarFileName() + "）"
                             + " 依赖 " + depId
-                            + " 版本 " + decodeUnicode(dep.getVersionRange())
+                            + " 版本 " + com.newfogl.loader.util.UnicodeDecoder.decode(
+                                    dep.getVersionRange())
                             + "，但本地未找到";
 
                     throw new FatalArbitrationError("DependencyMissing", message, affected);
@@ -97,7 +101,8 @@ public class DependencyChecker {
                     String message = "模组 " + mod.getModId()
                             + "（" + mod.getJarFileName() + "）"
                             + " 依赖 " + depId
-                            + " 版本 " + decodeUnicode(dep.getVersionRange())
+                            + " 版本 " + com.newfogl.loader.util.UnicodeDecoder.decode(
+                                    dep.getVersionRange())
                             + "，但本地 " + depMod.getJarFileName()
                             + " 的版本是 " + depMod.getVersion();
 
@@ -119,15 +124,39 @@ public class DependencyChecker {
                 logger.warn(LogModule.PreFlight,
                         "模组 " + mod.getModId()
                         + " 的依赖 " + depId
-                        + " 版本 " + decodeUnicode(dep.getVersionRange())
+                        + " 版本 " + com.newfogl.loader.util.UnicodeDecoder.decode(
+                                dep.getVersionRange())
                         + " 未安装，若游戏崩溃可能与缺少该依赖有关");
             }
         }
     }
 
+    /**
+     * 以 modId / 别名登记描述符，key 已被其他描述符占用时 WARN 留痕
+     *
+     * M03-005 修复：byModId 后写覆盖前者时无任何痕迹，版本 / 依赖匹配
+     * 可能取错描述符——冲突可见是排查别名遮蔽的最小要求
+     */
+    private static void putById(Map<String, ModDescriptor> byModId,
+                                 String id, ModDescriptor mod, NewFogLogger logger) {
+        if (id == null || id.isEmpty()) {
+            return;
+        }
+        ModDescriptor previous = byModId.get(id);
+        if (previous != null && previous != mod) {
+            logger.warn(LogModule.PreFlight,
+                    "依赖表键被覆盖: " + id + " 原 " + previous.getJarFileName()
+                            + " ← 新 " + mod.getJarFileName());
+        }
+        byModId.put(id, mod);
+    }
+
     private static boolean shouldSkip(String depId,
                                       ModDescriptor mod,
                                       Set<String> bundledIds) {
+        // M03-004 修复：null / 空依赖 id 防空——上游一旦构造出 null modId
+        // 不再以 NPE 形式把预检炸成"内部错误"
+        if (depId == null || depId.isEmpty()) return true;
         if (SYSTEM_DEPS.contains(depId)) return true;
         if (depId.startsWith("fabric-")) return true;
         if (mod.getBundledModIds().contains(depId)) return true;
@@ -149,27 +178,5 @@ public class DependencyChecker {
         return mod.getLoaderType() == LoaderTag.FABRIC
                 ? VersionStyle.FABRIC
                 : VersionStyle.MAVEN;
-    }
-
-    private static String decodeUnicode(String input) {
-        if (input == null) return null;
-        StringBuilder sb = new StringBuilder();
-        int i = 0;
-        while (i < input.length()) {
-            char c = input.charAt(i);
-            if (c == '\\' && i + 5 < input.length() && input.charAt(i + 1) == 'u') {
-                try {
-                    int code = Integer.parseInt(input.substring(i + 2, i + 6), 16);
-                    sb.append((char) code);
-                    i += 6;
-                    continue;
-                } catch (NumberFormatException e) {
-                    // 忽略
-                }
-            }
-            sb.append(c);
-            i++;
-        }
-        return sb.toString();
     }
 }

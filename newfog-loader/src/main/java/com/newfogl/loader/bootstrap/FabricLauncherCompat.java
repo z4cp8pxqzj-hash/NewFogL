@@ -203,6 +203,8 @@ final class FabricLauncherCompat {
                 case "getClassPath":
                     return roomJars;
                 case "getEnvironmentType": {
+                    // M07-006：恒为 CLIENT，服务端房间未支持；
+                    // 出现服务端链路时改由计划环境字段注入
                     Class<?> type = Class.forName(ENV_TYPE, true, env);
                     return Enum.valueOf(type.asSubclass(Enum.class), "CLIENT");
                 }

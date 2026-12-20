@@ -1,5 +1,7 @@
 #include "instance/InstanceManager.h"
 
+#include <QSettings>
+
 #include "core/Logger.h"
 #include "core/PathResolver.h"
 #include "fs/FileUtil.h"
@@ -38,6 +40,40 @@ namespace NewFogL {
             return PathResolver::getInstancesDir() + "\\" + name + ".json";
         }
 
+    }
+
+    bool InstanceManager::isValidInstanceName(const std::string& name) {
+        // 非空、长度上限（与既有 UI 口径一致）
+        if (name.empty() || name.size() > 64) return false;
+
+        // 字符集与结构校验
+        if (name.find("..") != std::string::npos) return false;
+        const char first = name.front();
+        const char last = name.back();
+        if (first == '.' || first == ' ' || last == '.' || last == ' ') return false;
+        for (unsigned char c : name) {
+            if (c == '"' || c == '\\' || c == '/' || c == ':' || c == '*'
+                    || c == '?' || c == '<' || c == '>' || c == '|' || c < 0x20) {
+                return false;
+            }
+        }
+
+        // Windows 保留名：按第一个点号前的基名、大小写不敏感比较
+        const std::string base = name.substr(0, name.find('.'));
+        static const char* kReserved[] = {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+        };
+        std::string upper;
+        upper.reserve(base.size());
+        for (char c : base) {
+            upper.push_back(static_cast<char>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c));
+        }
+        for (const char* reserved : kReserved) {
+            if (upper == reserved) return false;
+        }
+        return true;
     }
 
     std::vector<InstanceConfig> InstanceManager::loadAll() {
@@ -123,6 +159,14 @@ namespace NewFogL {
             return false;
         }
         if (!InstanceConfigIO::save(marker, config)) {
+            // M09-006 修复：主配置已落盘但副本失败，两份会长期不一致。
+            // 回滚掉刚写的主配置（更旧的主配置被覆盖的场景下宁可回到
+            // "无主配置、读旧副本"的状态，load 的优先级是副本在前，
+            // 不会因此丢配置），把失败如实报给调用方
+            Logger::instance().error(kLogModule,
+                "实例配置副本写入失败，回滚主配置以保持两份一致: "
+                + marker);
+            FileUtil::deleteFile(main);
             return false;
         }
 
@@ -167,6 +211,17 @@ namespace NewFogL {
         if (!FileUtil::deleteDirectory(
                 PathResolver::getInstanceLogDir(name))) {
             ok = false;
+        }
+
+        // 6. QSettings 里的实例级配置
+        // M09-006 修复：此前只有 UI 层删除时顺带清理，直接调
+        // Manager::remove 的入口（导入失败清理、未来的 CLI 等）会残留
+        // "instance/<name>/*" 键；统一在 Manager 层清，UI 只做入口
+        {
+            QSettings settings("NewFogL", "Launcher");
+            settings.beginGroup(("instance/" + name).c_str());
+            settings.remove("");
+            settings.endGroup();
         }
 
         if (ok) {

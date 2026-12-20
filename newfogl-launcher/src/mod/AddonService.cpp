@@ -46,18 +46,36 @@ namespace NewFogL {
              * Modrinth 返回的文件名一般已经是纯文件名，这里仍做一次收敛，
              * 防止异常响应把文件写到 mods 目录之外
              *
+             * M09-021 修复：额外剥离控制字符、整名 "."/".." 与首尾点号/空格
+             * ——Windows 下尾点尾空格目录名会被 Win32 层自动剥除，
+             * 造成"下载成功但文件名对不上"的隐性错位
+             *
              * @param filename 原始文件名
              * @return 只含文件名的安全版本；为空时返回 mod.jar
              */
             std::string safeFilename(const std::string& filename) {
                 std::string name;
-                for (char c : filename) {
+                for (unsigned char uc : filename) {
+                    char c = static_cast<char>(uc);
                     if (c == '\\' || c == '/' || c == ':' || c == '*' || c == '?'
-                            || c == '"' || c == '<' || c == '>' || c == '|') {
+                            || c == '"' || c == '<' || c == '>' || c == '|'
+                            || uc < 0x20) {
                         continue;
                     }
                     name += c;
                 }
+                if (name == "." || name == "..") {
+                    name.clear();
+                }
+                size_t begin = 0;
+                size_t end = name.size();
+                while (begin < end && (name[end - 1] == '.' || name[end - 1] == ' ')) {
+                    --end;
+                }
+                while (begin < end && name[begin] == ' ') {
+                    ++begin;
+                }
+                name = name.substr(begin, end - begin);
                 return name.empty() ? std::string("mod.jar") : name;
             }
 

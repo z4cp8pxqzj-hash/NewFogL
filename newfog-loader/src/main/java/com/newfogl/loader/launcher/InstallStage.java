@@ -321,9 +321,19 @@ public final class InstallStage {
                         continue;
                     }
 
-                    Path jar = librariesDir.resolve(relative.replace('/', '\\'));
+                    // M04-019 修复：先解析为绝对规范路径，再校验不越出
+                    // libraries 根——版本 json 里的相对路径含 .. 时按脏数据
+                    // 跳过并 WARN，防止房间类路径带出库目录之外
+                    Path jar = librariesDir.resolve(relative.replace('/', '\\'))
+                            .toAbsolutePath().normalize();
+                    Path libRoot = librariesDir.toAbsolutePath().normalize();
+                    if (!jar.startsWith(libRoot)) {
+                        context.logger.warn(LogModule.Launcher,
+                                "库路径越出 libraries 根，跳过: " + relative);
+                        continue;
+                    }
                     if (Files.isRegularFile(jar)) {
-                        jars.add(jar.toAbsolutePath().normalize());
+                        jars.add(jar);
                     }
                 }
             } catch (IOException | RuntimeException e) {
@@ -500,6 +510,13 @@ public final class InstallStage {
         if (Files.exists(context.paths.javaPath)) {
             return context.paths.javaPath;
         }
+        // M04-018 修复：三级回退全部落空才到这，返回的 jre-21 路径已知
+        // 不存在——必须告警，否则后续安装器 CreateProcess 报错看不出根因
+        context.logger.warn(LogModule.Launcher,
+                "安装用 Java 全部缺失（jre-21: " + jre21
+                        + "，--game-java 无效，路径规则 " + context.paths.javaPath
+                        + " 也不存在），安装器将无法启动，"
+                        + "如需安装请先放置运行时");
         return jre21;
     }
 

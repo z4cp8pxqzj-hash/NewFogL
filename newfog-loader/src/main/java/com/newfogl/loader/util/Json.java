@@ -47,6 +47,11 @@ public final class Json {
      * @return Map / List / String / Double / Boolean / null
      */
     public static Object parse(String text) {
+        // M01-007 修复：null / 全空白输入不再 NPE，按空文档返回 null；
+        // asObject(null) 会收敛为空 Map，调用方回退默认值即可
+        if (text == null || text.trim().isEmpty()) {
+            return null;
+        }
         Json reader = new Json(text);
         reader.skipSpace();
         Object value = reader.readValue();
@@ -291,15 +296,39 @@ public final class Json {
                 case 'r':  sb.append('\r'); break;
                 case 't':  sb.append('\t'); break;
                 case 'u':
-                    String hex = text.substring(pos, pos + 4);
-                    sb.append((char) Integer.parseInt(hex, 16));
-                    pos += 4;
+                    // M01-007 修复：反斜杠 u 后不足 4 位或含非法十六进制时，
+                    // 不再抛 IndexOutOfBoundsException / NumberFormatException，
+                    // 按未知转义保留字面量并容错继续
+                    if (pos + 4 <= text.length() && isHex4(text, pos)) {
+                        String hex = text.substring(pos, pos + 4);
+                        sb.append((char) Integer.parseInt(hex, 16));
+                        pos += 4;
+                        break;
+                    }
+                    sb.append('\\').append('u');
                     break;
                 default:
                     throw error("未知转义字符: \\" + esc);
             }
         }
         throw error("字符串未闭合");
+    }
+
+    /**
+     * 连续 4 位是否都是十六进制字符
+     *
+     * @param text 文本
+     * @param start 起始下标（含）
+     * @return 是返回 true
+     */
+    private static boolean isHex4(String text, int start) {
+        for (int i = 0; i < 4; i++) {
+            char c = text.charAt(start + i);
+            if ((c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F')) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

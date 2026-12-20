@@ -274,8 +274,9 @@ int main(int argc, char *argv[]) {
                 const NewFogL::EnvironmentStatus after =
                     NewFogL::RuntimeDeployer::verify();
 
-                // NewFog 加载器 jar 缺失时本机 Java 也救不了，只能拦下
-                if (!after.loaderOk) {
+                // NewFog 加载器 jar（含 Forge 部署定位器适配 jar）缺失时
+                // 本机 Java 也救不了，只能拦下
+                if (!after.loaderOk || !after.adapterOk) {
                     NFDialog dlg("自带环境异常",
                                  QString::fromStdString(envError)
                                      + "\n\nNewFog 加载器 jar 缺失，无法启动游戏。",

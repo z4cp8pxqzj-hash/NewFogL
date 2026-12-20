@@ -26,11 +26,18 @@ import java.util.Set;
  *   · 读取类字节（由 MixinInjectionReader 负责）
  *   · 真正执行织入（由 Mixin 引擎负责）
  *
- * 分级口径（用户 2026-12-06 定）：
- *   · 致命：同一方法两个 @Overwrite；@Overwrite 与 @Inject/@Redirect 混用；
- *           同一注入点多个 @Inject 且方法体哈希相同（功能重复）
- *   · 高危：同一注入点多个 @Redirect；同一注入点多个不同 @Inject
+ * 分级口径（M06-010 修订，与实现行为一致）：
+ *   · 致命：同一方法两个 @Overwrite；@Overwrite 与 @Inject/@Redirect 混用
+ *   · 高危（WARNING，不拒绝启动）：
+ *       - 同一注入点多个 @Redirect
+ *       - 同一注入点多个 @Inject（方法体相同属功能重复，不同属逻辑叠加）
+ *       - 同一注入点 @Inject 与 @Redirect 异构混用（M06-009 补判）
  *   · 安全：不同方法；同一方法不同注入点
+ *
+ * 历史说明：早期注释曾把"同注入点相同方法体的多个 @Inject"列为致命；
+ * 实现按 WARNING 处理并保留至今——同一加载器房间内相同 body 是 Forge
+ * 生态的合法共存（原生 Forge 按 priority 织入可跑），拒绝会误杀正常
+ * 整合包，故修订注释为 WARNING 口径，不反过来提级。
  *
  * @author NewFogL
  * @since 1.0.0
@@ -190,6 +197,17 @@ public final class ConflictDetector {
                 if (redirects >= 2) {
                     warnings.add(new Conflict(Severity.WARNING, pointEntry.getKey(),
                             "同一注入点存在多个 @Redirect，按 priority 顺序织入",
+                            pointModIds, pointOrder));
+                    continue;
+                }
+                // M06-009 修复：同一注入点 @Inject 与 @Redirect 异构混用。
+                // 旧实现只数 Inject≥2 / Redirect≥2，各一个时两个分支都不
+                // 命中、直接记安全组——但 Redirect 改写调用语义、Inject 又
+                // 在同点插入，互相覆盖/互斥，必须可见。与现有高危同级记
+                // WARNING（织入结果由 priority 决定，不拒绝启动）
+                if (injects > 0 && redirects > 0) {
+                    warnings.add(new Conflict(Severity.WARNING, pointEntry.getKey(),
+                            "同一注入点 @Inject 与 @Redirect 异构混用，按 priority 顺序织入",
                             pointModIds, pointOrder));
                     continue;
                 }

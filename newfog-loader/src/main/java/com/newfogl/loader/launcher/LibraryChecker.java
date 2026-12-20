@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -121,6 +122,67 @@ public final class LibraryChecker {
         }
 
         return new Result(total, found, missing);
+    }
+
+    /**
+     * 按版本 json 声明的库清单直接定位 jar
+     *
+     * M04-017 修复：旧实现用 Files.walk 全量遍历 libraries 目录，再拿每个
+     * jar 的相对路径去 json 原文里做子串匹配，启动耗时随库数量线性放大。
+     * 库路径本来就写死在 json 里（downloads.artifact.path，缺失时由
+     * coordinateToPath 按 Maven 坐标推导），逐个 resolve 就能定位，
+     * 不需要看目录里有什么。
+     *
+     * 顺带补上旧实现缺的两件事：
+     *   · 按 rules 过滤不适用于 Windows 的库，避免把 linux/mac natives 挂进 -cp
+     *   · 声明了但磁盘上不存在的库计入 missingOut 交回调用方计数，
+     *     旧实现是"找不到就从 classpath 里静默消失"，属于没有留痕的降级
+     *
+     * @param librariesDir libraries 根目录
+     * @param versionJson  已解析的版本 json
+     * @param missingOut   输出参数：声明存在但实际缺失的库相对路径
+     * @return 存在且适用于 Windows 的 jar 列表，顺序与 json 声明顺序一致
+     */
+    public static List<Path> declaredJars(Path librariesDir,
+                                          Map<String, Object> versionJson,
+                                          List<String> missingOut) {
+        List<Path> result = new ArrayList<>();
+
+        for (Object raw : Json.array(versionJson, "libraries")) {
+            Map<String, Object> library = Json.asObject(raw);
+            if (library.isEmpty()) {
+                continue;
+            }
+            if (!allowsWindows(library)) {
+                continue;
+            }
+
+            String path = resolvePath(library);
+            if (path.isEmpty()) {
+                // 坐标非法或没有 downloads：无法定位，计数交回调用方
+                if (missingOut != null) {
+                    missingOut.add("(无法推导路径) " + Json.string(library, "name", "?"));
+                }
+                continue;
+            }
+
+            // 本项目只发布 64 位：arm64 / x86 的 natives 一律不上类路径，
+            // 同名 DLL 互相覆盖会让游戏加载到错误架构
+            //（与 NativeExtractor.isWrongArch 同一口径）
+            String lower = path.toLowerCase(Locale.ROOT);
+            if (lower.contains("natives-windows-arm64") || lower.contains("natives-windows-x86")) {
+                continue;
+            }
+
+            Path file = librariesDir.resolve(path.replace('/', File.separatorChar));
+            if (isUsable(file)) {
+                result.add(file);
+            } else if (missingOut != null) {
+                missingOut.add(path);
+            }
+        }
+
+        return result;
     }
 
     /**

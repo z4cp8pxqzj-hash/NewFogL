@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QMetaObject>
 #include <QPointer>
+#include <QThread>
 
 #include <thread>
 
@@ -255,11 +256,16 @@ void VersionSelectPage::setupUi() {
             QString name = dlg.getInputText().trimmed();
             if (name.isEmpty()) return;
 
-            // 实例名会进入命令行与目录，禁止引号、路径分隔符与上跳写法
-            if (name.contains('"') || name.contains('\\') || name.contains('/')
-                || name.contains("..")) {
+            // 实例名会进入命令行与目录
+            // M09-005：统一走 InstanceManager 集中校验（含保留名、
+            // 首尾点/空格、控制字符等 Windows 口径）
+            if (!NewFogL::InstanceManager::isValidInstanceName(
+                    name.toStdString())) {
                 NFDialog errDlg("错误",
-                    "实例名不能包含引号、斜杠或连续两个点。", false, this);
+                    "实例名不合法：不能包含引号、斜杠、冒号等特殊字符，"
+                    "不能以点号或空格开头结尾，不能用 Windows 保留名，"
+                    "长度不超过 64 个字符。",
+                    false, this);
                 errDlg.exec();
                 return;
             }
@@ -432,7 +438,7 @@ void VersionSelectPage::setupUi() {
         options.allowForeignPack = true;
         QPointer<VersionSelectPage> self(this);
 
-        std::thread([self, options]() {
+        QThread* importThread = QThread::create([self, options]() {
             const NewFogL::ImportResult result =
                 NewFogL::PackImporter::importPack(options, nullptr);
 
@@ -477,7 +483,14 @@ void VersionSelectPage::setupUi() {
                 NFDialog ok("导入完成", msg, false, self);
                 ok.exec();
             }, Qt::QueuedConnection);
-        }).detach();
+        });
+
+        // M09-025 修复：游离 detach 改为 QThread::create + deleteLater，
+        // 线程对象由 Qt 管理；导入中途关窗/退出时结果经 QPointer 静默，
+        // 半途文件由原子写链路保护（残留的只有 .nfwtmp，不损正式文件）
+        connect(importThread, &QThread::finished,
+                importThread, &QObject::deleteLater);
+        importThread->start();
     });
 }
 

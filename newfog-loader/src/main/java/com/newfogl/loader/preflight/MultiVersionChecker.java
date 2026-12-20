@@ -62,8 +62,14 @@ public class MultiVersionChecker {
                 }
             } catch (IOException e) {
                 if (logger != null) {
+                    // M03-014 修复：写盘失败时保留目标目录与异常类型——
+                    // reportPath 为 null 后启动器不会拿到版本选择框，
+                    // 这条 WARN 是失败路径唯一的留痕，必须够定位
                     logger.warn(LogModule.PreFlight,
-                            "多版本报告写入失败: " + e.getMessage());
+                            "多版本报告写入失败（目录: " + cacheDir
+                                    + "，原因: " + e.getClass().getSimpleName()
+                                    + ": " + e.getMessage() + "），"
+                                    + "启动器将拿不到版本选择报告");
                 }
             }
         }

@@ -142,7 +142,20 @@ public final class NestedJarScanner {
     }
 
     /**
+     * 嵌套条目数上限（M02-005：zip bomb 护栏）
+     */
+    private static final int MAX_NESTED_ENTRIES = 1024;
+
+    /**
+     * 单个嵌套元数据条目的读取上限 1 MiB（M02-005：防高压缩比条目 OOM）
+     */
+    private static final long MAX_META_ENTRY_BYTES = 1024L * 1024L;
+
+    /**
      * 从嵌套 jar 的流里找到元数据并取 modId
+     *
+     * M02-015 修复：Fabric/Quilt 清单损坏或缺 id 时不再压制可用的
+     * mods.toml 回退，按声明顺序逐个尝试，全部失败才返回 null
      *
      * @param zin 嵌套 jar 流
      * @return modId；没有可识别元数据时返回 null
@@ -155,36 +168,76 @@ public final class NestedJarScanner {
         String neoForgeToml = null;
 
         ZipEntry inner;
+        int entries = 0;
         while ((inner = zin.getNextEntry()) != null) {
-            String name = inner.getName();
+            // M02-005：条目数护栏，超限按坏样本放弃
+            if (++entries > MAX_NESTED_ENTRIES) {
+                throw new IOException("嵌套 jar 条目数超限（> " + MAX_NESTED_ENTRIES + "）");
+            }
+            // M02-004：条目名规范化——去 ./ 前缀、统一分隔符、
+            // 大小写不敏感，覆盖非标准打包的元数据路径写法
+            String name = normalizeEntryName(inner.getName());
             if (name.equals("fabric.mod.json")) {
-                fabricJson = new String(zin.readAllBytes(), StandardCharsets.UTF_8);
+                fabricJson = readMetaEntry(zin);
             } else if (name.equals("quilt.mod.json")) {
-                quiltJson = new String(zin.readAllBytes(), StandardCharsets.UTF_8);
-            } else if (name.equals("META-INF/neoforge.mods.toml")) {
-                neoForgeToml = new String(zin.readAllBytes(), StandardCharsets.UTF_8);
-            } else if (name.equals("META-INF/mods.toml")) {
-                forgeToml = new String(zin.readAllBytes(), StandardCharsets.UTF_8);
-            }
-
-            if (fabricJson != null || quiltJson != null || forgeToml != null || neoForgeToml != null) {
-                break;
+                quiltJson = readMetaEntry(zin);
+            } else if (name.equals("meta-inf/neoforge.mods.toml")) {
+                neoForgeToml = readMetaEntry(zin);
+            } else if (name.equals("meta-inf/mods.toml")) {
+                forgeToml = readMetaEntry(zin);
             }
         }
 
-        if (fabricJson != null) {
-            return readFabricId(fabricJson);
+        // M02-015：四类清单都可能读到后才判定——坏 Fabric 清单不再吞掉
+        // 后续可用的 TOML
+        String id;
+        if (fabricJson != null && (id = readFabricId(fabricJson)) != null) {
+            return id;
         }
-        if (quiltJson != null) {
-            return readQuiltId(quiltJson);
+        if (quiltJson != null && (id = readQuiltId(quiltJson)) != null) {
+            return id;
         }
-        if (neoForgeToml != null) {
-            return readTomlId(neoForgeToml);
+        if (neoForgeToml != null && (id = readTomlId(neoForgeToml)) != null) {
+            return id;
         }
-        if (forgeToml != null) {
-            return readTomlId(forgeToml);
+        if (forgeToml != null && (id = readTomlId(forgeToml)) != null) {
+            return id;
         }
         return null;
+    }
+
+    /**
+     * 读取当前条目内容并限流（M02-005）
+     *
+     * 超过 MAX_META_ENTRY_BYTES 即抛 IOException，由调用方按坏样本跳过
+     */
+    private static String readMetaEntry(ZipInputStream zin) throws IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        long total = 0;
+        int n;
+        while ((n = zin.read(buf)) > 0) {
+            total += n;
+            if (total > MAX_META_ENTRY_BYTES) {
+                throw new IOException("嵌套元数据条目超过 1 MiB 上限");
+            }
+            out.write(buf, 0, n);
+        }
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * 嵌套条目名规范化（M02-004）
+     *
+     * 反斜杠统一为正斜杠、去 ./ 前缀、整体小写，
+     * 供与固定清单名做不敏感比较
+     */
+    private static String normalizeEntryName(String raw) {
+        String n = raw.replace('\\', '/');
+        while (n.startsWith("./")) {
+            n = n.substring(2);
+        }
+        return n.toLowerCase(java.util.Locale.ROOT);
     }
 
     /**

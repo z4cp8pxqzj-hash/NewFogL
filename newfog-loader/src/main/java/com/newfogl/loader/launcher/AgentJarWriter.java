@@ -73,7 +73,11 @@ public final class AgentJarWriter {
         try {
             if (Files.isRegularFile(target)
                     && Files.getLastModifiedTime(target)
-                    .compareTo(Files.getLastModifiedTime(source)) >= 0) {
+                    .compareTo(Files.getLastModifiedTime(source)) >= 0
+                    // M04-006 修复：mtime 命中后校验 jar 可用性——上次写到
+                    // 一半的半截 zip 的 mtime 已被推进到不早于源 jar，旧实现
+                    // 会直接复用，-javaagent 加载到损坏 jar、额外房间挂载失败
+                    && isAgentJarUsable(target)) {
                 return target;
             }
             Files.createDirectories(cacheDir);
@@ -82,6 +86,30 @@ public final class AgentJarWriter {
         } catch (IOException | RuntimeException e) {
             System.err.println("[NewFog] 生成代理 jar 失败: " + e.getMessage());
             return null;
+        }
+    }
+
+    /**
+     * 代理 jar 是否可用：zip 能打开，且 MANIFEST 含 Premain-Class
+     *
+     * M04-006：mtime 缓存复用前的完整性校验，半截 jar 一律重建
+     *
+     * @param target 代理 jar
+     * @return 可用返回 true
+     */
+    private static boolean isAgentJarUsable(Path target) {
+        try (ZipFile zip = new ZipFile(target.toFile())) {
+            ZipEntry manifest = zip.getEntry("META-INF/MANIFEST.MF");
+            if (manifest == null) {
+                return false;
+            }
+            try (InputStream in = zip.getInputStream(manifest)) {
+                String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                return text.contains("Premain-Class: " + PREMAIN_CLASS);
+            }
+        } catch (IOException | RuntimeException e) {
+            // zip 打不开 = 半截 jar，按不可用处理走重建
+            return false;
         }
     }
 
@@ -112,38 +140,61 @@ public final class AgentJarWriter {
      * @throws IOException 读写失败
      */
     private static void rewrite(Path source, Path target) throws IOException {
-        try (ZipFile zip = new ZipFile(source.toFile());
-             ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(target))) {
+        // M04-005/006 修复：先写同目录临时文件再原子替换——直接写目标会在
+        // 中途失败时留下半截 zip，而 mtime 已被推进，下次 ensure 的 mtime
+        // 缓存会把半截当"最新"复用。临时文件在失败时清理
+        Path temporary = target.resolveSibling(target.getFileName().toString()
+                + ".newfogl-tmp-" + Long.toHexString(System.nanoTime()));
+        try {
+            try (ZipFile zip = new ZipFile(source.toFile());
+                 ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(temporary))) {
 
-            // 原清单要保留：Main-Class 之类的属性丢了，jar 就不能再当可执行 jar 用
-            String originalManifest = readManifest(zip);
+                // 原清单要保留：Main-Class 之类的属性丢了，jar 就不能再当可执行 jar 用
+                String originalManifest = readManifest(zip);
 
-            Enumeration<? extends ZipEntry> entries = zip.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry entry = entries.nextElement();
-                String name = entry.getName();
-                if (name.equalsIgnoreCase("META-INF/MANIFEST.MF")
-                        || name.startsWith(STUB_PREFIX)) {
-                    continue;
-                }
-
-                ZipEntry copy = new ZipEntry(name);
-                copy.setTime(entry.getTime());
-                out.putNextEntry(copy);
-                if (!entry.isDirectory()) {
-                    try (InputStream in = zip.getInputStream(entry)) {
-                        in.transferTo(out);
+                Enumeration<? extends ZipEntry> entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
+                    String name = entry.getName();
+                    if (name.equalsIgnoreCase("META-INF/MANIFEST.MF")
+                            || name.startsWith(STUB_PREFIX)) {
+                        continue;
                     }
+
+                    ZipEntry copy = new ZipEntry(name);
+                    copy.setTime(entry.getTime());
+                    out.putNextEntry(copy);
+                    if (!entry.isDirectory()) {
+                        try (InputStream in = zip.getInputStream(entry)) {
+                            in.transferTo(out);
+                        }
+                    }
+                    out.closeEntry();
                 }
+
+                out.putNextEntry(new ZipEntry("META-INF/MANIFEST.MF"));
+                out.write(manifest(originalManifest).getBytes(StandardCharsets.UTF_8));
                 out.closeEntry();
             }
 
-            out.putNextEntry(new ZipEntry("META-INF/MANIFEST.MF"));
-            out.write(manifest(originalManifest).getBytes(StandardCharsets.UTF_8));
-            out.closeEntry();
+            // 流正常关闭后（zip 目录结构完整）再原子替换目标
+            try {
+                Files.move(temporary, target,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException notAtomic) {
+                Files.move(temporary, target,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            try {
+                Files.deleteIfExists(temporary);
+            } catch (IOException ignored) {
+                // 临时文件清理失败不能掩盖主错误
+            }
+            throw e;
         }
 
-        // 生成失败时宁可留个半成品，也不要让下次误判为"已是最新"
         if (!Files.isRegularFile(target)) {
             throw new FileSystemException("代理 jar 未生成: " + target);
         }

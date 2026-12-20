@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * PluginGuard - 把模组的 mixin 插件包一层，隔离插件抛 Error
@@ -53,6 +54,30 @@ public final class PluginGuard implements IMixinConfigPlugin {
     /** 混入包名 → 真正的插件实例 */
     private static final Map<String, IMixinConfigPlugin> DELEGATES = new ConcurrentHashMap<>();
 
+    /*
+     * M06-020 修复的可见性计数：插件回调失败必须可数，事后能对账。
+     * 审计建议中的"轨迹落盘/统一 logger"依赖 auditTrail 基建，
+     * 属保留口径（由用户拍板），此处只做 stderr + 计数。
+     */
+    private static final AtomicInteger COUNT_ONLOAD = new AtomicInteger();
+    private static final AtomicInteger COUNT_SHOULD_APPLY = new AtomicInteger();
+    private static final AtomicInteger COUNT_ACCEPT_TARGETS = new AtomicInteger();
+    private static final AtomicInteger COUNT_GET_MIXINS = new AtomicInteger();
+    private static final AtomicInteger COUNT_PRE_APPLY = new AtomicInteger();
+    private static final AtomicInteger COUNT_POST_APPLY = new AtomicInteger();
+
+    /**
+     * 插件回调拦截计数（诊断用）
+     *
+     * @return 顺序：onLoad、shouldApplyMixin、acceptTargets、getMixins、preApply、postApply
+     */
+    public static int[] interceptCounts() {
+        return new int[]{
+                COUNT_ONLOAD.get(), COUNT_SHOULD_APPLY.get(),
+                COUNT_ACCEPT_TARGETS.get(), COUNT_GET_MIXINS.get(),
+                COUNT_PRE_APPLY.get(), COUNT_POST_APPLY.get()};
+    }
+
     /** 本实例包装的配置包名 */
     private String mixinPackage;
 
@@ -84,7 +109,7 @@ public final class PluginGuard implements IMixinConfigPlugin {
         this.mixinPackage = mixinPackage;
         this.delegate = DELEGATES.get(mixinPackage);
         if (delegate == null) {
-            System.out.println("[NewFog] 警告: 包 " + mixinPackage
+            System.err.println("[NewFog] 警告: 包 " + mixinPackage
                     + " 没有登记插件实例，按空插件处理");
             return;
         }
@@ -92,7 +117,8 @@ public final class PluginGuard implements IMixinConfigPlugin {
             delegate.onLoad(mixinPackage);
         } catch (Throwable t) {
             // 关键动作：Error 转 Exception，只让这一份配置被 Mixin 跳过
-            System.out.println("[NewFog] 拦截 mixin 配置（插件 " + delegate.getClass().getName()
+            COUNT_ONLOAD.incrementAndGet();
+            System.err.println("[NewFog] 拦截 mixin 配置（插件 " + delegate.getClass().getName()
                     + " 初始化失败，只跳过该配置）: " + t);
             throw new IllegalStateException(
                     "mixin 插件初始化失败: " + delegate.getClass().getName(), t);
@@ -115,7 +141,8 @@ public final class PluginGuard implements IMixinConfigPlugin {
             // 插件常用 Forge 运行时判断"前置模组在不在"（LoadingModList 等），
             // 沙盒里没有那套状态，抛的是 NPE/Error。这里只跳过这一条混入，
             // 不能让整份配置的 PREPARE 一起失败（其余混入本身是干净的）
-            System.out.println("[NewFog] 跳过一条混入（插件判断失败 "
+            COUNT_SHOULD_APPLY.incrementAndGet();
+            System.err.println("[NewFog] 跳过一条混入（插件判断失败 "
                     + delegate.getClass().getName() + "）: " + mixinClassName + "，" + t);
             return false;
         }
@@ -130,7 +157,8 @@ public final class PluginGuard implements IMixinConfigPlugin {
             delegate.acceptTargets(myTargets, otherTargets);
         } catch (Throwable t) {
             // 目标集合只是插件内部缓存，失败不影响其他配置
-            System.out.println("[NewFog] 插件目标集合登记失败（忽略）: "
+            COUNT_ACCEPT_TARGETS.incrementAndGet();
+            System.err.println("[NewFog] 插件目标集合登记失败（忽略）: "
                     + delegate.getClass().getName() + "，" + t);
         }
     }
@@ -144,7 +172,8 @@ public final class PluginGuard implements IMixinConfigPlugin {
             return delegate.getMixins();
         } catch (Throwable t) {
             // 插件想追加混入列表却失败：没有追加，原有的照常织入
-            System.out.println("[NewFog] 插件追加混入列表失败（忽略）: "
+            COUNT_GET_MIXINS.incrementAndGet();
+            System.err.println("[NewFog] 插件追加混入列表失败（忽略）: "
                     + delegate.getClass().getName() + "，" + t);
             return null;
         }
@@ -160,7 +189,8 @@ public final class PluginGuard implements IMixinConfigPlugin {
             delegate.preApply(targetClassName, targetClass, mixinClassName, mixinInfo);
         } catch (Throwable t) {
             // 织入前的回调失败只影响它自己想做的调整，不能打断本次织入
-            System.out.println("[NewFog] 插件 preApply 失败（忽略）: "
+            COUNT_PRE_APPLY.incrementAndGet();
+            System.err.println("[NewFog] 插件 preApply 失败（忽略）: "
                     + delegate.getClass().getName() + "，" + mixinClassName + "，" + t);
         }
     }
@@ -174,7 +204,8 @@ public final class PluginGuard implements IMixinConfigPlugin {
         try {
             delegate.postApply(targetClassName, targetClass, mixinClassName, mixinInfo);
         } catch (Throwable t) {
-            System.out.println("[NewFog] 插件 postApply 失败（忽略）: "
+            COUNT_POST_APPLY.incrementAndGet();
+            System.err.println("[NewFog] 插件 postApply 失败（忽略）: "
                     + delegate.getClass().getName() + "，" + mixinClassName + "，" + t);
         }
     }

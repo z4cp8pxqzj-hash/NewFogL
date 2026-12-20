@@ -10,6 +10,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -51,7 +52,11 @@ public class FabricParser {
         try (ZipFile zip = new ZipFile(jarPath.toFile())) {
             ZipEntry entry = zip.getEntry(FABRIC_MOD_JSON);
             if (entry == null) {
-                return mod;
+                // M02-009 修复：探测期见过 fabric.mod.json、正式解析时条目
+                // 缺失（竞态 / 改名 / 截断），按 L2 抛出让扫描阶段计数跳过，
+                // 不再产出 modId=null 的空描述符混进扫描结果
+                throw new IOException("fabric.mod.json 条目缺失: "
+                        + jarPath.getFileName());
             }
 
             String json;
@@ -71,14 +76,26 @@ public class FabricParser {
             mod.setVersion(Json.string(root, "version", null));
             mod.setDisplayName(Json.string(root, "name", null));
 
-            readDependencySection(root, "depends", mod.getHardDeps(), true);
-            readDependencySection(root, "recommends", mod.getSoftDeps(), false);
-            readConflictSection(root, "breaks", mod.getConflicts());
-            readConflictSection(root, "conflicts", mod.getConflicts());
+            // M01-005 修复：描述符集合 getter 已改为不可变视图，
+            // 解析结果先收集到局部列表，再整批写回描述符
+            List<Dependency> hardDeps = new ArrayList<>();
+            List<Dependency> softDeps = new ArrayList<>();
+            List<String> conflicts = new ArrayList<>();
+            readDependencySection(root, "depends", hardDeps, true);
+            readDependencySection(root, "recommends", softDeps, false);
+            // M02-017 口径：suggests 区段有意省略不读，依据 03 号文档 6.3 节
+            // 的说明——suggests 只是软建议、不参与启动期判定，读进 softDeps
+            // 会把"作者提到但未安装的可选项"报成软依赖缺失噪音
+            readConflictSection(root, "breaks", conflicts);
+            readConflictSection(root, "conflicts", conflicts);
+            mod.setHardDeps(hardDeps);
+            mod.setSoftDeps(softDeps);
+            mod.setConflicts(conflicts);
 
-            mod.getBundledModIds().addAll(NestedJarScanner.scan(zip));
+            Set<String> bundled = new HashSet<>(NestedJarScanner.scan(zip));
             Set<String> declared = NestedJarScanner.scanDeclared(zip, readDeclaredJars(root));
-            mod.getBundledModIds().addAll(declared);
+            bundled.addAll(declared);
+            mod.setBundledModIds(bundled);
         }
 
         return mod;

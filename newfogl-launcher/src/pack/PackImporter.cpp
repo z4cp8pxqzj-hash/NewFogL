@@ -22,6 +22,8 @@
 #include "instance/InstanceConfig.h"
 #include "instance/InstanceManager.h"
 #include "instance/JunctionSync.h"
+#include "pack/ManifestValidator.h"
+#include "pack/PackManifest.h"
 #include "pack/PendingMod.h"
 #include "process/ProcessLauncher.h"
 
@@ -223,8 +225,9 @@ QString resolveInstanceName(const ImportOptions& options, const Probe& probe) {
         name = QFileInfo(QString::fromStdString(options.sourceNfpPath)).completeBaseName();
     }
     if (name.isEmpty()) return QString();
-    if (name.contains('"') || name.contains('\\') || name.contains('/')
-        || name.contains("..")) {
+    // M09-005：改用 InstanceManager 的集中校验（非法字符、保留名、
+    // 首尾点/空格等口径比原本地规则更严）
+    if (!NewFogL::InstanceManager::isValidInstanceName(name.toStdString())) {
         return QString();
     }
     return name;
@@ -358,6 +361,30 @@ Probe probePack(QZipReader& zip) {
         probe.loader        = manifest.value("loader", std::string());
         probe.loaderVersion = manifest.value("loaderVersion", std::string());
         probe.overrideIsBase = true;
+
+        // M09-016 修复：接入 ManifestValidator 完整校验——此前该校验器
+        // 无任何调用方，loader 合法性与 modCount/mods 一致性从未被查。
+        // 兼容口径：manifest 不含 mods 键（旧版导出）时 modCount 记 0，
+        // 一致性检查天然通过，老包不被误拒
+        {
+            PackManifest candidate;
+            candidate.formatVersion = formatVersion;
+            candidate.gameVersion = probe.gameVersion;
+            candidate.loader = probe.loader;
+            const bool hasModsList =
+                manifest.contains("mods") && manifest["mods"].is_array();
+            candidate.modCount = hasModsList
+                ? manifest.value("modCount", 0)
+                : 0;
+            if (hasModsList) {
+                candidate.mods.resize(manifest["mods"].size());
+            }
+            std::string manifestError;
+            if (!ManifestValidator::validate(candidate, manifestError)) {
+                probe.error = manifestError;
+                return probe;
+            }
+        }
 
         // 声明了却不在包里的模组，留占位
         if (manifest.contains("mods") && manifest["mods"].is_array()) {
@@ -637,6 +664,33 @@ QString uniqueName(const QString& dirPath, const QString& fileName) {
 }
 
 /**
+ * 原子替换式复制（M09-003）
+ *
+ * 先拷到同目录临时文件，完整落盘后用 MoveFileExW(REPLACE_EXISTING)
+ * 原子替换目标——取代原先"先 remove 再 copy"的写法，中途失败时
+ * 目标文件（用户的旧配置）保持完整，不再新旧皆失
+ *
+ * @param srcPath    源文件
+ * @param targetPath 目标文件
+ * @return 成功返回 true
+ */
+bool copyReplaceAtomically(const QString& srcPath, const QString& targetPath) {
+    const QString tmpPath = targetPath + ".nfwtmp";
+    QFile::remove(tmpPath);
+    if (!QFile::copy(srcPath, tmpPath)) {
+        QFile::remove(tmpPath);
+        return false;
+    }
+    if (!MoveFileExW(reinterpret_cast<const wchar_t*>(tmpPath.utf16()),
+                     reinterpret_cast<const wchar_t*>(targetPath.utf16()),
+                     MOVEFILE_REPLACE_EXISTING)) {
+        QFile::remove(tmpPath);
+        return false;
+    }
+    return true;
+}
+
+/**
  * 递归复制目录内容
  *
  * @param src              源目录
@@ -666,7 +720,14 @@ bool copyTree(const QString& src, const QString& dst, bool renameOnConflict,
             if (renameOnConflict) {
                 targetName = uniqueName(dst, targetName);
             } else {
-                QFile::remove(targetPath);
+                // M09-003：覆盖也走原子替换，先删后拷会"新旧皆损"
+                if (copyReplaceAtomically(fi.absoluteFilePath(), targetPath)) {
+                    if (copied) ++(*copied);
+                } else {
+                    if (failed) ++(*failed);
+                    ok = false;
+                }
+                continue;
             }
         }
 
@@ -703,9 +764,8 @@ void copyBaseExceptMetadata(const QString& baseDir, const QString& dst) {
     for (const QFileInfo& fi : files) {
         if (meta.contains(fi.fileName(), Qt::CaseInsensitive)) continue;
         QDir().mkpath(dst);
-        if (QFileInfo::exists(dst + "/" + fi.fileName()))
-            QFile::remove(dst + "/" + fi.fileName());
-        QFile::copy(fi.absoluteFilePath(), dst + "/" + fi.fileName());
+        // M09-003：覆盖走原子替换，不再先删后拷
+        copyReplaceAtomically(fi.absoluteFilePath(), dst + "/" + fi.fileName());
     }
 
     const QFileInfoList dirs = src.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
@@ -928,8 +988,9 @@ ImportResult PackImporter::importPack(
     const QFileInfoList normFiles =
         norm.entryInfoList(QDir::Files | QDir::Hidden, QDir::Name);
     for (const QFileInfo& fi : normFiles) {
-        QFile::remove(verRoot + "/" + fi.fileName());
-        QFile::copy(fi.absoluteFilePath(), verRoot + "/" + fi.fileName());
+        // M09-003：根文件覆盖同样走原子替换
+        copyReplaceAtomically(fi.absoluteFilePath(),
+                              verRoot + "/" + fi.fileName());
     }
     for (const QFileInfo& di : normDirs) {
         const QString dirName = di.fileName().toLower();

@@ -3,12 +3,17 @@
 #include <windows.h>
 #include <nlohmann/json.hpp>
 
+#include <QFileInfo>
+#include <QString>
+
 #include "core/Logger.h"
 #include "core/PathResolver.h"
 #include "fs/FileUtil.h"
 #include "instance/InstanceConfig.h"
 #include "instance/InstanceManager.h"
+#include "pack/PackManifest.h"
 #include "process/ProcessLauncher.h"
+#include "resource/ModJarReader.h"
 
 /**
  * PackExporter.cpp - 整合包导出器实现
@@ -52,29 +57,16 @@ namespace NewFogL {
         }
 
         /**
-         * 统计目录下的 jar 数量
-         *
-         * @param dir 目录
-         * @return jar 文件数；目录不存在返回 0
-         */
-        int countJars(const std::string& dir) {
-            int total = 0;
-            for (const std::string& file : FileUtil::listFiles(dir)) {
-                if (file.size() >= 4
-                    && file.compare(file.size() - 4, 4, ".jar") == 0) {
-                    ++total;
-                }
-            }
-            return total;
-        }
-
-        /**
          * 生成 manifest.json 并写入临时目录
+         *
+         * M09-017 修复：mods 清单不再留空 TODO——由调用方扫描部署区
+         * 生成 entries 逐条写入，modCount 直接取 entries 数量，
+         * 与 ManifestValidator 的"modCount 与 mods 长度一致"契约对齐
          */
         bool writeManifest(const std::string& tempDir,
                            const ExportOptions& opt,
                            const InstanceConfig& instCfg,
-                           int modCount) {
+                           const std::vector<PackManifest::ModEntry>& entries) {
             PackManifest m;
             m.formatVersion = 1;
             m.packName      = opt.packName;
@@ -87,7 +79,8 @@ namespace NewFogL {
             m.loader        = "mixed";
             m.loaderVersion = "";
             m.javaVersion   = instCfg.javaVersion;
-            m.modCount      = modCount;
+            m.modCount      = static_cast<int>(entries.size());
+            m.mods          = entries;
 
             // includes 配置
             m.includes.saves         = opt.includeSaves;
@@ -98,7 +91,6 @@ namespace NewFogL {
             m.includes.options       = opt.includeOptions;
             m.includes.skins         = opt.includeSkins;
 
-            // TODO: 目前 mods 列表填入占位，后续需要真正扫描部署区生成
             nlohmann::json j;
             j["formatVersion"] = m.formatVersion;
             j["packName"]      = m.packName;
@@ -110,7 +102,17 @@ namespace NewFogL {
             j["loaderVersion"] = m.loaderVersion;
             j["javaVersion"]   = m.javaVersion;
             j["modCount"]      = m.modCount;
-            j["mods"]          = nlohmann::json::array(); // 暂空
+
+            // M09-017：mods 逐条落进 manifest，占位行删除
+            nlohmann::json mods = nlohmann::json::array();
+            for (const PackManifest::ModEntry& entry : m.mods) {
+                mods.push_back({
+                    {"file",    entry.file},
+                    {"modId",   entry.modId},
+                    {"version", entry.version}
+                });
+            }
+            j["mods"] = std::move(mods);
 
             j["includes"] = {
                 {"saves",         m.includes.saves},
@@ -204,9 +206,28 @@ namespace NewFogL {
             FileUtil::copyDirectory(modsSrc, tempDir + "\\mods");
         }
 
-        int modCount = FileUtil::isDirectory(tempDir + "\\mods")
-                     ? countJars(tempDir + "\\mods")
-                     : 0;
+        // M09-017 修复：逐 jar 读元数据生成 mods 清单——modId/版本读不到
+        // 时回退文件名，modCount 直接取清单长度，与 manifest 契约一致
+        std::vector<PackManifest::ModEntry> modEntries;
+        const std::string modsDest = tempDir + "\\mods";
+        if (FileUtil::isDirectory(modsDest)) {
+            for (const std::string& jar : FileUtil::listFiles(modsDest)) {
+                if (jar.size() < 4
+                        || jar.compare(jar.size() - 4, 4, ".jar") != 0) {
+                    continue;
+                }
+                PackManifest::ModEntry entry;
+                const QString jarPath = QString::fromStdString(jar);
+                entry.file = "mods/"
+                    + QFileInfo(jarPath).fileName().toStdString();
+                const ModJarReader::ModInfo info = ModJarReader::read(jarPath);
+                entry.modId = (info.ok && !info.modId.isEmpty())
+                    ? info.modId.toStdString()
+                    : QFileInfo(jarPath).completeBaseName().toStdString();
+                entry.version = info.version.toStdString();
+                modEntries.push_back(entry);
+            }
+        }
 
         // 5. 复制配置：Junction 映射的是 Minecraft 标准的 config
         report("收集配置文件...");
@@ -241,7 +262,7 @@ namespace NewFogL {
 
         // 7. 生成 manifest
         report("生成 manifest.json...");
-        if (!writeManifest(tempDir, options, cfg, modCount)) {
+        if (!writeManifest(tempDir, options, cfg, modEntries)) {
             result.errorMsg = "生成 manifest.json 失败";
             FileUtil::deleteDirectory(tempDir);
             return result;

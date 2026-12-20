@@ -10,8 +10,8 @@
  *
  * 职责：
  *   · 把内嵌的 jre-17.zip、jre-21.zip 释放到 <exe目录>\runtime
- *   · 把内嵌的 newfog-loader.jar 释放到 <exe目录>\NewFogL\core
- *   · 校验自带环境：JRE 是否包含全部必需模块、NewFog 加载器 jar 是否与内置版本一致
+ *   · 把内嵌的 newfog-loader.jar 与 newfog-forge-adapter.jar 释放到 <exe目录>\NewFogL\core
+ *   · 校验自带环境：JRE 是否包含全部必需模块、两个加载器 jar 是否与内置版本一致
  *   · 缺失或校验失败时整体补全，补全后复检
  *
  * 说明：
@@ -43,14 +43,16 @@ namespace NewFogL {
  * 自带环境校验结果
  */
 struct EnvironmentStatus {
-    bool jre17Ok  = false;
-    bool jre21Ok  = false;
-    bool loaderOk = false;
+    bool jre17Ok   = false;
+    bool jre21Ok   = false;
+    bool loaderOk  = false;
+    /** Forge 部署定位器适配 jar（core\newfog-forge-adapter.jar）是否就位 */
+    bool adapterOk = false;
 
     /**
-     * @return 三项全部通过返回 true
+     * @return 四项全部通过返回 true
      */
-    bool allOk() const { return jre17Ok && jre21Ok && loaderOk; }
+    bool allOk() const { return jre17Ok && jre21Ok && loaderOk && adapterOk; }
 
     /**
      * @return 中文描述；全部通过时返回"自带环境完整"
@@ -93,7 +95,8 @@ public:
     static bool ensureDeployed(std::string& error);
 
     /**
-     * 确保 NewFog 加载器 jar 已释放到 <exe目录>\NewFogL\core\newfog-loader.jar
+     * 确保两个加载器 jar 已释放到 <exe目录>\NewFogL\core
+     * （newfog-loader.jar 与 newfog-forge-adapter.jar，成对处理）
      *
      * @param error 失败原因
      * @return 成功或无需释放返回 true

@@ -52,11 +52,23 @@ public final class InstallerCli {
             return;
         }
 
-        Path javaPath = Path.of(args[1]).toAbsolutePath();
-        Path mcDir    = Path.of(args[2]).toAbsolutePath();
-        Path installerDir = (args.length >= 4)
-                ? Path.of(args[3]).toAbsolutePath()
-                : Path.of(InstallerCatalog.installerDirHint(mcDir.toString()));
+        Path javaPath;
+        Path mcDir;
+        Path installerDir;
+        try {
+            // M01-002 修复：路径参数解析失败（空参数 / 非法字符）按
+            // "参数错误"归类退出码 1，而不是让 InvalidPathException /
+            // IllegalArgumentException 逃逸成 JVM 默认处理
+            javaPath = Path.of(args[1]).toAbsolutePath();
+            mcDir = Path.of(args[2]).toAbsolutePath();
+            installerDir = (args.length >= 4)
+                    ? Path.of(args[3]).toAbsolutePath()
+                    : Path.of(InstallerCatalog.installerDirHint(mcDir.toString()));
+        } catch (RuntimeException e) {
+            System.out.println("[错误] 路径参数非法: " + e.getMessage());
+            System.exit(1);
+            return;
+        }
 
         InstallerCatalog.Spec spec =
                 InstallerCatalog.spec(kind, RuntimeCatalog.load(mcDir));
@@ -75,6 +87,12 @@ public final class InstallerCli {
                     .install(spec, javaPath, mcDir, installerDir);
         } catch (IOException e) {
             System.out.println("[失败] 日志初始化失败: " + e.getMessage());
+            System.exit(2);
+            return;
+        } catch (RuntimeException e) {
+            // M01-002 修复：安装过程抛出的非 IO 运行时异常按"安装失败"
+            // 归类退出码 2（docs/03 §11.3），不再以 JVM 默认退出码 1 逃逸
+            System.out.println("[失败] 安装异常: " + e);
             System.exit(2);
             return;
         } finally {

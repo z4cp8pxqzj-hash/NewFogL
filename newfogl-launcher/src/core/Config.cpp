@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "core/Logger.h"
+#include "fs/FileUtil.h"
 
 /**
  * Config.cpp - 全局配置读写实现
@@ -143,7 +144,10 @@ namespace NewFogL {
         if (j.contains("download") && j["download"].is_object()) {
             const auto& jd = j["download"];
             cfg.download.mirror     = getString(jd, "mirror", "official");
-            cfg.download.maxThreads = getInt(jd, "maxThreads", 64);
+            // M09-015 修复：默认值对齐文档口径（docs/01 附录 D、
+            // docs/08 配置速查、docs/04 均为 4；原默认 64 与文档漂移，
+            // 弱网/低配磁盘上会造成争抢）
+            cfg.download.maxThreads = getInt(jd, "maxThreads", 4);
         }
 
         if (j.contains("logging") && j["logging"].is_object()) {
@@ -311,16 +315,11 @@ namespace NewFogL {
             {"autoChinese", config.accessibility.autoChinese}
         };
 
-        std::ofstream file(std::filesystem::path(utf8ToWide(path)),
-                           std::ios::binary | std::ios::out | std::ios::trunc);
-        if (!file.is_open()) {
-            Logger::instance().error(kLogModule, "无法打开配置文件写入: " + path);
-            return;
-        }
-
-        file << j.dump(4, ' ', false);
-        if (!file.good()) {
-            Logger::instance().error(kLogModule, "写入配置文件失败: " + path);
+        // M09-003 修复：截断直写改为走 FileUtil::writeFile 的
+        // "临时文件 + 原子替换"链路，写一半断电不再留下坏配置
+        const std::string content = j.dump(4, ' ', false);
+        if (!FileUtil::writeFile(path, content)) {
+            Logger::instance().error(kLogModule, "全局配置保存失败: " + path);
             return;
         }
 

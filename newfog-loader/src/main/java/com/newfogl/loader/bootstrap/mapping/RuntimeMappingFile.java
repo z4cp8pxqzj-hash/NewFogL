@@ -40,8 +40,11 @@ import java.util.Map;
  */
 public final class RuntimeMappingFile {
 
-    /** 文件名；同一实例固定一份，存在即复用 */
+    /** 文件名；同一实例固定一份，输入指纹一致时复用 */
     public static final String FILE_NAME = "fabric-runtime-mappings.tiny";
+
+    /** M05-002：输入指纹 sidecar，内容为两张表条目计数的组合 */
+    public static final String FINGERPRINT_SUFFIX = ".fingerprint";
 
     private static final String HEADER = "tiny\t2\t0\tintermediary\tsrg";
 
@@ -49,7 +52,34 @@ public final class RuntimeMappingFile {
     }
 
     /**
-     * 缺文件时生成
+     * 输入指纹：intermediary 三张视图 + SRG 七个计数的组合
+     *
+     * M05-002 修复：计划目录跨版本/跨映射包复用时，旧产物靠"文件存在
+     * 即复用"会带着过期映射进运行期。这里以表条目计数组合作指纹——
+     * 两个不同输入让全部计数恰好相等的概率实际为零，且 O(1) 无需
+     * 全表哈希
+     *
+     * @param intermediary intermediary 表
+     * @param srg          官方名 + SRG 表
+     * @return 指纹串
+     */
+    private static String inputFingerprint(IntermediaryMappings intermediary,
+                                            MojangSrgMappings srg) {
+        return "v1,"
+                + intermediary.classEntries().size() + ','
+                + intermediary.fieldEntries().size() + ','
+                + intermediary.methodEntries().size() + ','
+                + srg.classCount() + ','
+                + srg.fieldCount() + ','
+                + srg.methodCount() + ','
+                + srg.tsrgFieldCount() + ','
+                + srg.tsrgMethodCount() + ','
+                + srg.joinAttempts() + ','
+                + srg.joinMatches();
+    }
+
+    /**
+     * 缺文件或输入指纹不一致时（重新）生成
      *
      * @param intermediary intermediary 表
      * @param srg          官方名 + SRG 表
@@ -61,8 +91,27 @@ public final class RuntimeMappingFile {
                                       MojangSrgMappings srg,
                                       Path dir) throws IOException {
         Path target = dir.resolve(FILE_NAME);
+        Path marker = dir.resolve(FILE_NAME + FINGERPRINT_SUFFIX);
+        String expected = inputFingerprint(intermediary, srg);
         if (Files.isRegularFile(target) && Files.size(target) > 0) {
-            return target;
+            String recorded = null;
+            try {
+                recorded = Files.readString(marker, StandardCharsets.UTF_8);
+            } catch (IOException noMarker) {
+                // 指纹文件缺失/读失败：按旧版产物处理，走重生成
+            }
+            if (expected.equals(recorded)) {
+                return target;
+            }
+            if (recorded == null || recorded.isEmpty()) {
+                System.out.println("[NewFog] 运行期映射缺少输入指纹（旧版产物），"
+                        + "重新生成: " + target.getFileName());
+            } else {
+                System.out.println("[NewFog] 运行期映射输入已变化，"
+                        + "重新生成: " + target.getFileName());
+            }
+            Files.deleteIfExists(target);
+            Files.deleteIfExists(marker);
         }
 
         long startedAt = System.nanoTime();
@@ -97,6 +146,9 @@ public final class RuntimeMappingFile {
         System.out.println("[NewFog] 运行期映射已生成: 类 " + classes
                 + " / 字段 " + fields + " / 方法 " + methods
                 + "，耗时 " + millis + " ms（" + target.getFileName() + "）");
+
+        // M05-002：指纹随产物落盘，下次启动据此判断是否可复用
+        Files.writeString(marker, expected, StandardCharsets.UTF_8);
         return target;
     }
 

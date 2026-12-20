@@ -1476,6 +1476,11 @@ namespace NewFogL {
         if (guardian.joinable()) {
             guardian.join();
         }
+        // M09-019 修复：本次会话的哨兵此刻已无意义——守卫触发时游戏
+        // 已退出，正常路径游戏退出时哨兵本就不该存在；残留哨兵会被
+        // 下次启动误读成"刚被要求退出"，这里统一清掉（启动前的清理保留
+        // 作为异常退出的兜底）
+        deleteStopFile(stopFile);
 
         // 流式回调可能因管道分块漏掉半行，进程结束后按整段输出再扫一次
         if (!multiVersionReported) {

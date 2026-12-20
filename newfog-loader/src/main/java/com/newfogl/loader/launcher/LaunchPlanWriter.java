@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * LaunchPlanWriter - 启动计划写入器
@@ -144,7 +145,11 @@ public class LaunchPlanWriter {
             sb.append("}\n");
 
             Path rulesPath = cacheDir.resolve(RULES_FILE);
-            Files.writeString(rulesPath, sb.toString(), StandardCharsets.UTF_8);
+            // M04-004 修复：newfog-rules.json 是 C++ 侧 RulesParser 在
+            // PLAN_READY 后读取的启动计划，直写截断会拿到半份计划——
+            // 对齐 SandboxPlanWriter 的"临时文件 + 原子替换"模式
+            com.newfogl.loader.util.AtomicFiles.writeString(rulesPath, sb.toString(),
+                    StandardCharsets.UTF_8);
 
             logger.info(LogModule.Launcher,
                     "启动计划已写入: " + rulesPath.getFileName());
@@ -184,7 +189,13 @@ public class LaunchPlanWriter {
                 case '\n': sb.append("\\n"); break;
                 case '\r': sb.append("\\r"); break;
                 case '\t': sb.append("\\t"); break;
-                default:   sb.append(c);
+                // M04-016 修复：其余 C0 控制字符统一转义为反斜杠 u 加 4 位十六进制
+                default:
+                    if (c < 0x20) {
+                        sb.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
             }
         }
         return sb.toString();

@@ -118,6 +118,7 @@ set(SOURCES
     src/pack/ManifestValidator.cpp
     src/pack/PackExporter.h
     src/pack/PackExporter.cpp
+    src/pack/PendingMod.h
     src/pack/PackImporter.h
     src/pack/PackImporter.cpp
 
@@ -165,6 +166,8 @@ set(SOURCES
     src/auth/AvatarLoader.h
     src/auth/AvatarLoader.cpp
     src/ui/InstanceWidgets.h
+    # M09-014：header-only 守卫，补登记以便后续加入 Q_OBJECT 时不漏配 AUTOMOC
+    src/ui/MemoryGuard.h
     src/java/JavaScanner.h
     src/java/JavaScanner.cpp
     src/java/JavaResolver.h
@@ -186,20 +189,11 @@ add_executable(NewFogL ${SOURCES})
 # BIG_RESOURCES 改用 rcc 生成独立二进制 .rcc 并放进单独的目标文件，
 # 不再产生巨型 C 数组，编译期内存占用与 zip 体积无关。
 # 资源路径仍是 :/runtime/<name>.zip，RuntimeDeployer 无需改动。
-set(NF_RUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources/runtime")
-set(NF_RUNTIME_ZIPS "")
-foreach(zip_name jre-17.zip jre-21.zip)
-    set(zip_path "${NF_RUNTIME_DIR}/${zip_name}")
-    if(EXISTS "${zip_path}")
-        list(APPEND NF_RUNTIME_ZIPS "${zip_path}")
-    endif()
-endforeach()
-
-# 内置运行环境：纯 zip，启动时由 RuntimeDeployer 解压到 runtime。
-# 不写注册表、不改环境变量，来源是官方安装包解包后用 jlink 生成的干净运行时。
+#
 # 每个 zip 单独生成一个 qrc 编译单元：两个 50~60MB 的压缩包若合进同一个
 # qrc_nfruntime.cpp，MSVC 编译时会报 C1060（编译器堆空间不足）。
 # 拆开后资源路径仍是 :/runtime/<name>.zip，RuntimeDeployer 无需改动。
+# （M09-014 修复：此前同一段 set/foreach 定义了两遍，删除重复块）
 set(NF_RUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources/runtime")
 set(NF_RUNTIME_ZIPS "")
 foreach(zip_name jre-17.zip jre-21.zip)
@@ -231,16 +225,20 @@ else()
     message(STATUS "未找到 runtime 压缩包，跳过内置（可用 tools/prepare-runtime.ps1 生成）")
 endif()
 
-# 内置加载器：把 newfog-loader.jar 打进 exe，首次启动由 RuntimeDeployer 释放到 NewFogL\core
-set(NF_LOADER_JAR "${CMAKE_CURRENT_SOURCE_DIR}/resources/loader/newfog-loader.jar")
-if(EXISTS "${NF_LOADER_JAR}")
+# 内置加载器 jar：把 loader 本体与 Forge 部署定位器适配 jar 一起打进 exe，
+# 首次启动由 RuntimeDeployer 释放到 NewFogL\core。
+# 适配 jar 必须与 loader 同级分发：ForgeRoomLoader 按 loader 的 code source
+# 同级目录找 newfog-forge-adapter.jar，缺失按 L4 上抛（07 号文档 1.5 节）
+set(NF_LOADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources/loader")
+file(GLOB NF_LOADER_JARS CONFIGURE_DEPENDS "${NF_LOADER_DIR}/*.jar")
+if(NF_LOADER_JARS)
     qt_add_resources(NewFogL "nfloader"
         PREFIX "/loader"
-        BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources/loader"
-        FILES "${NF_LOADER_JAR}")
-    message(STATUS "内置加载器: ${NF_LOADER_JAR}")
+        BASE "${NF_LOADER_DIR}"
+        FILES ${NF_LOADER_JARS})
+    message(STATUS "内置加载器 jar: ${NF_LOADER_JARS}")
 else()
-    message(STATUS "未找到加载器 jar，跳过内置（可用 textNewFogL-jar.bat 生成）")
+    message(STATUS "未找到加载器 jar，跳过内置（可用 build.bat 生成）")
 endif()
 
 # 内置依赖模组：Fabric API 等随 exe 发布，启动 Fabric 实例时释放到实例 mods 目录

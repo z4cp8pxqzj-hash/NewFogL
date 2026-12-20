@@ -534,11 +534,14 @@ QWidget* InstanceSettingsPage::createOverviewPage() {
         if (newName.isEmpty() || newName == oldName) return;
 
         // 实例名会进入目录与命令行，规则必须和新建实例完全一致
-        if (newName.size() > 64
-            || newName.contains('"') || newName.contains('\\')
-            || newName.contains('/') || newName.contains("..")) {
+        // M09-005：统一走 InstanceManager 集中校验（含保留名、
+        // 首尾点/空格、控制字符等 Windows 口径）
+        if (!NewFogL::InstanceManager::isValidInstanceName(
+                newName.toStdString())) {
             NFDialog errDlg("错误",
-                "实例名不能包含引号、斜杠或连续两个点，长度不超过 64 个字符。",
+                "实例名不合法：不能包含引号、斜杠、冒号等特殊字符，"
+                "不能以点号或空格开头结尾，不能用 Windows 保留名，"
+                "长度不超过 64 个字符。",
                 false, this);
             errDlg.exec();
             return;

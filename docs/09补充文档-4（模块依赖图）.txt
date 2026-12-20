@@ -33,14 +33,14 @@ NewFogL 补充文档 4 —— 模块依赖图
 	加载器（Java 侧）：
 		第1层：model（数据模型，被所有层依赖）
 		第1层：util（通用工具，无依赖，被 launcher、scanner 依赖）
-		第2层：version（版本语义，无依赖，被 preflight 依赖）
+		第2层：version（版本语义，依赖 util，被 preflight、installer 依赖）
 		第2层：log（日志，被所有层依赖）
 		第3层：scanner（扫描器，依赖 model + log + util）
 		第4层：preflight（预检，依赖 model + log + scanner + version）
 		第5层：resolver（解析，依赖 model + log + preflight）
 		第6层：deploy（部署，依赖 model + log + resolver）
 		第7层：sandbox（环境规划与类加载，依赖 model）
-		第8层：installer（三大加载器安装，依赖 log）
+		第8层：installer（三大加载器安装，依赖 log + version + util）
 		第9层：launcher（启动，依赖 model + log + util + 以上全部）
 		第10层：Main（入口，依赖所有层）
 
@@ -187,7 +187,8 @@ NewFogL 补充文档 4 —— 模块依赖图
 2.8  installer 包（第8层）
 --------------------------------------------------------------------------------
 
-	依赖：log
+	依赖：log、version（InstallerCatalog 读 RuntimeCatalog 默认版本）、
+		util（SilentLoaderInstaller 用 Json 解析清单与结果）
 
 	被依赖：launcher
 
@@ -207,10 +208,11 @@ NewFogL 补充文档 4 —— 模块依赖图
 
 	依赖：无
 
-	被依赖：launcher
+	被依赖：launcher、scanner、installer、version（RuntimeCatalog）
 
 	类清单：
 		· Json（版本 json 只读解析）
+		· ProxyBootstrap（系统代理应用到加载器 JVM）
 
 
 --------------------------------------------------------------------------------
@@ -248,15 +250,18 @@ NewFogL 补充文档 4 —— 模块依赖图
 2.12  version 包（第2层，与 log 同层）
 --------------------------------------------------------------------------------
 
-	依赖：无
+	依赖：util（RuntimeCatalog 用 Json 读 newfogl-runtime.json）
 
-	被依赖：preflight
+	被依赖：preflight、installer
 
 	类清单：
+		· LoaderVersion（加载器自身版本唯一来源）
 		· ModVersion
 		· VersionPredicate
 		· VersionStyle
-		· VersionRuleSelfTest
+		· RuntimeCatalog（运行时版本清单配置）
+		· RuntimeCatalogSelfTest（离线自检）
+		· VersionRuleSelfTest（离线自检）
 
 	职责：
 		· ModVersion 解析版本号并按加载器语义比较
@@ -524,7 +529,7 @@ NewFogL 补充文档 4 —— 模块依赖图
 	TopologicalSorter.sort()
 		↓ 内部调用
 	DependencyGraph.addNode/addEdge()
-	TarjanSCC.findSCC()
+	TarjanSCC.findCycleGroups()
 		↓
 	CycleGroupResolver.resolve()
 		↓

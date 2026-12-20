@@ -43,7 +43,17 @@ public final class ApprovalPlanReader {
     public static ApprovalPlan read(Path file) throws IOException {
         Map<String, Object> root = Json.parseObject(file);
 
+        // M06-002：planVersion 缺失按 0（比一切已知格式都旧，指纹重算
+        // 必然不匹配，旧单自然整体拒绝重新预检）；loaderVersions 缺失
+        // 按空表，同样导致旧单指纹不匹配
+        int planVersion = Json.integer(root, "planVersion", 0);
         String gameVersion = Json.string(root, "gameVersion", "");
+        List<String> loaderVersions = new ArrayList<>();
+        for (Object item : Json.array(root, "loaderVersions")) {
+            if (item instanceof String) {
+                loaderVersions.add((String) item);
+            }
+        }
         String fingerprint = Json.string(root, "fingerprint", "");
 
         Map<String, ClassApproval> classes = new LinkedHashMap<>();
@@ -75,6 +85,9 @@ public final class ApprovalPlanReader {
             }
 
             classes.put(entry.getKey(), new ClassApproval(entry.getKey(), baseline, steps));
+            // M06-003：单内声明的 finalHash 故意不读回——它由基线与步骤推导
+            // （ClassApproval.deriveFinalHash）。指纹只覆盖模组与版本，
+            // 直接信任单内声明值会让被篡改的"预期结果"变成校验依据
         }
 
         List<ModApproval> mods = new ArrayList<>();
@@ -86,6 +99,7 @@ public final class ApprovalPlanReader {
             mods.add(new ModApproval(
                     Json.string(modNode, "modId", ""),
                     Json.string(modNode, "loader", ""),
+                    Json.string(modNode, "version", ""),
                     Json.string(modNode, "jarHash", ""),
                     Json.integer(modNode, "total", 0),
                     Json.integer(modNode, "approved", 0),
@@ -99,14 +113,21 @@ public final class ApprovalPlanReader {
             }
         }
 
-        return new ApprovalPlan(gameVersion, fingerprint, classes, mods, externalTargets);
+        return new ApprovalPlan(planVersion, gameVersion, loaderVersions,
+                fingerprint, classes, mods, externalTargets);
     }
 
     /**
      * 解析修改类型
      *
+     * M06-018 修复：不认识时按 UNKNOWN 拒绝侧兜底（与裁决的 UNVERIFIED
+     * 同方向）——旧实现兜底 MIXIN，字段损坏 / 被篡改的步骤会被误按
+     * Mixin 路径登记进目标名单；UNKNOWN 不等于任何已知类型，所有按
+     * 类型放行的判断（如 collectMixinTargets 的 kind == MIXIN）天然
+     * 不命中，坏步骤不会生效
+     *
      * @param text 文本
-     * @return 类型；不认识时按 MIXIN 处理（并会在校验阶段被拒绝）
+     * @return 类型；不认识时按 UNKNOWN 处理
      */
     private static TransformKind kindOf(String text) {
         for (TransformKind kind : TransformKind.values()) {
@@ -114,7 +135,7 @@ public final class ApprovalPlanReader {
                 return kind;
             }
         }
-        return TransformKind.MIXIN;
+        return TransformKind.UNKNOWN;
     }
 
     /**

@@ -85,4 +85,15 @@ if exist "%RES_DIR%" (
     echo [INFO] Copying resource files...
     xcopy "%RES_DIR%\*" "%OUT_DIR%\" /E /I /Y >nul
 )
+REM Build the NewFog Forge adapter jar (M08-007 deploy locator).
+REM It ships beside the loader build output and must never be packed
+REM into newfog-loader.jar: the locator class lives only in the BOOT
+REM module layer of the Forge room.
+call newfog-forge-adapter\build-adapter.bat nopause
+if errorlevel 1 (
+    echo.
+    echo [ERROR] Forge adapter build failed
+    pause
+    exit /b 1
+)
 if not "%~1"=="nopause" pause

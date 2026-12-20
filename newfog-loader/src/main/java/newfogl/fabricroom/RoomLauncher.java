@@ -59,7 +59,9 @@ final class RoomLauncher extends FabricLauncherBase {
 
     RoomLauncher(ClassLoader roomEnv, List<Path> classPath, String entrypoint) {
         this.roomEnv = roomEnv;
-        this.classPath = classPath == null ? List.of() : List.copyOf(classPath);
+        // 可变列表：addToClassPath 运行期加入的 jar 必须并入，
+        // 否则官方按 getClassPath 做资源枚举时会漏认（M07-014）
+        this.classPath = classPath == null ? new ArrayList<>() : new ArrayList<>(classPath);
         this.entrypoint = entrypoint;
     }
 
@@ -82,6 +84,7 @@ final class RoomLauncher extends FabricLauncherBase {
         try {
             Method method = roomEnv.getClass().getMethod(name, Path.class);
             method.invoke(roomEnv, path);
+            classPath.add(path);
             return;
         } catch (NoSuchMethodException ignored) {
             // 不是 NewFog 房间加载器：退回标准 URLClassLoader 行为
@@ -94,6 +97,7 @@ final class RoomLauncher extends FabricLauncherBase {
                 Method addUrl = URLClassLoader.class.getDeclaredMethod("addURL", URL.class);
                 addUrl.setAccessible(true);
                 addUrl.invoke(roomEnv, path.toUri().toURL());
+                classPath.add(path);
             } catch (ReflectiveOperationException | IOException e) {
                 throw new IllegalStateException("运行期加入类路径失败: " + path, e);
             }
@@ -112,6 +116,8 @@ final class RoomLauncher extends FabricLauncherBase {
 
     @Override
     public EnvType getEnvironmentType() {
+        // M07-006：当前仅支持客户端；服务端房间出现前恒为 CLIENT。
+        // 未来支持专用服务端时改由计划环境字段注入
         return EnvType.CLIENT;
     }
 

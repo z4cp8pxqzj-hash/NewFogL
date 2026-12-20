@@ -116,21 +116,43 @@ public class FileLinker {
                 Files.createDirectories(parent);
             }
 
-            // 2. 目标已存在 → 删除（硬链接要求目标不存在）
+            // 2. M04-003 修复：旧目标让位而非删除——旧实现"先 delete 再建链"，
+            // 链接与降级复制都失败时（AccessDenied / 磁盘满叠加）旧部署 jar
+            // 已不可恢复，部署区该模组位置为空。让位副本保持到新目标成功
+            // 落地，链接与复制全失败时滚回，恢复上一轮部署现场
+            Path retired = null;
             if (Files.exists(target)) {
-                Files.delete(target);
+                retired = target.resolveSibling(target.getFileName().toString()
+                        + ".retired-" + Long.toHexString(System.nanoTime()));
+                Files.move(target, retired);
             }
 
             // 3. 尝试硬链接
             try {
                 Files.createLink(target, source);
+                if (retired != null) {
+                    Files.deleteIfExists(retired);
+                }
                 return LinkResult.HARD_LINK;
             } catch (IOException | UnsupportedOperationException e) {
                 // 跨盘符、非 NTFS、权限不足 → 降级
             }
 
             // 4. 降级复制：临时文件 → 校验 → 原子替换
-            return copyAtomically(source, target);
+            LinkResult copied = copyAtomically(source, target);
+            if (retired != null) {
+                if (copied == LinkResult.FAILED) {
+                    try {
+                        Files.move(retired, target);
+                    } catch (IOException rollbackFailed) {
+                        // 回滚也失败属磁盘级故障，保持 FAILED 返回，
+                        // 让位路径留在日志外层由部署计数暴露
+                    }
+                } else {
+                    Files.deleteIfExists(retired);
+                }
+            }
+            return copied;
 
         } catch (IOException e) {
             return LinkResult.FAILED;

@@ -12,6 +12,7 @@
 #include <QPainter>
 #include <QScreen>
 #include <QThread>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -170,8 +171,12 @@ void LoginDialog::startPolling() {
     QPointer<LoginDialog> guard(this);
 
     // 线程只捕获共享状态与弱引用，不直接持有本对象；
-    // 窗口提前销毁时，回调在 GUI 线程判断 guard 为空后直接丢弃
-    std::thread([guard, info, cancelled]() {
+    // 窗口提前销毁时，回调在 GUI 线程判断 guard 为空后直接丢弃。
+    // M09-025 修复：游离 detach 改为 QThread::create + deleteLater——
+    // 线程对象由 Qt 管理、可跟踪可等待，避免 detach 后既不可 join
+    // 也不可取消的黑盒状态；取消语义不变（stopPolling 置标志后
+    // pollAndLogin 自行尽快返回）
+    QThread* poller = QThread::create([guard, info, cancelled]() {
         NewFogL::LoginResult result =
             NewFogL::MicrosoftAuth::pollAndLogin(
                 info, [cancelled]() { return cancelled->load(); });
@@ -187,7 +192,9 @@ void LoginDialog::startPolling() {
                 if (guard) guard->onLoginFinished(result);
             }, Qt::QueuedConnection);
         }
-    }).detach();
+    });
+    connect(poller, &QThread::finished, poller, &QObject::deleteLater);
+    poller->start();
 }
 
 void LoginDialog::stopPolling() {

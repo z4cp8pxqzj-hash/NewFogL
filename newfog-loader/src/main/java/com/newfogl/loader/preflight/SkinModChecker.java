@@ -21,7 +21,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
- * SkinModChecker - 红线5：套壳模组拦截
+ * SkinModChecker - 红线4：套壳模组拦截
  *
  * 文档依据：03 号文档（mod加载器开发文档）7.6 节
  *
@@ -44,7 +44,7 @@ import java.util.zip.ZipFile;
  *   · 未变化 → 直接用缓存，跳过重新计算
  *
  * 被依赖：
- *   · PreFlightChecker - 六道红线第五道
+ *   · PreFlightChecker - 五道红线第四道
  */
 public class SkinModChecker {
 
@@ -73,6 +73,9 @@ public class SkinModChecker {
 
         // 3. 计算（或从缓存读取）每个模组的 class 哈希集合
         Map<ModDescriptor, Set<String>> hashCache = new HashMap<>();
+        // M03-009：本次实际用到的缓存键——保存时剔除未命中的旧条目，
+        // 防止 skinmod-cache.txt 单调膨胀（也顺带淘汰旧格式键）
+        Set<String> activeKeys = new HashSet<>();
         for (List<ModDescriptor> group : byLoader.values()) {
             for (ModDescriptor mod : group) {
                 Path jarPath = mod.getJarPath();
@@ -80,6 +83,10 @@ public class SkinModChecker {
                 try {
                     key = cacheKey(jarPath);
                 } catch (IOException e) {
+                    // M03-002 修复：jar 级读取失败不再静默——该 jar 不参与
+                    // 相似度配对属于套壳逃逸面，必须留痕
+                    System.err.println("[NewFog] 警告: 套壳检测跳过不可读 jar（"
+                            + jarPath + "）: " + e);
                     continue;
                 }
 
@@ -90,9 +97,13 @@ public class SkinModChecker {
                         cache.put(key, hashes);
                         cacheChanged = true;
                     } catch (IOException e) {
+                        // M03-002 修复：同上，读不出来的 jar 要有痕迹
+                        System.err.println("[NewFog] 警告: 套壳检测无法读取 class 哈希（"
+                                + jarPath + "）: " + e);
                         continue;
                     }
                 }
+                activeKeys.add(key);
                 hashCache.put(mod, hashes);
             }
         }
@@ -117,15 +128,20 @@ public class SkinModChecker {
                     if (sim > SIMILARITY_THRESHOLD) {
                         // 缓存有更新，先保存再抛异常
                         if (cacheChanged) {
-                            saveCache(cacheDir, cache);
+                            saveCache(cacheDir, cache, activeKeys);
                         }
 
                         List<String> affected = new ArrayList<>();
                         affected.add(a.getJarFileName());
                         affected.add(b.getJarFileName());
 
-                        String message = "模组 " + a.getModId()
-                                + " 与 " + b.getModId()
+                        // M03-013 修复：modId 为 null 时不再出现"null 与 null"，
+                        // 回退 jar 文件名，再兜底"未知模组"
+                        String labelA = displayLabel(a);
+                        String labelB = displayLabel(b);
+
+                        String message = "模组 " + labelA
+                                + " 与 " + labelB
                                 + " 的字节码相似度达 "
                                 + String.format("%.0f%%", sim * 100)
                                 + "，功能高度重叠";
@@ -138,17 +154,36 @@ public class SkinModChecker {
 
         // 5. 保存缓存
         if (cacheChanged) {
-            saveCache(cacheDir, cache);
+            saveCache(cacheDir, cache, activeKeys);
         }
     }
 
     /**
-     * 生成缓存键：jar 文件大小_修改时间
+     * 报错展示名：modId → jar 文件名 → 未知模组（M03-013）
+     *
+     * @param mod 模组描述符
+     * @return 可读的展示名
+     */
+    private static String displayLabel(ModDescriptor mod) {
+        if (mod.getModId() != null && !mod.getModId().isEmpty()) {
+            return mod.getModId();
+        }
+        if (mod.getJarFileName() != null && !mod.getJarFileName().isEmpty()) {
+            return mod.getJarFileName();
+        }
+        return "未知模组";
+    }
+
+    /**
+     * 生成缓存键：jar 文件大小_修改时间_规范化路径
+     *
+     * M03-009 修复：追加路径，两个不同 jar 恰好大小与修改时间相同时
+     * 不再共用缓存键，避免把 A 的哈希集合套到 B 上造成误判 / 漏判
      */
     private static String cacheKey(Path jarPath) throws IOException {
         long size = Files.size(jarPath);
         long mtime = Files.getLastModifiedTime(jarPath).toMillis();
-        return size + "_" + mtime;
+        return size + "_" + mtime + "_" + jarPath.toAbsolutePath().normalize();
     }
 
     /**
@@ -182,7 +217,10 @@ public class SkinModChecker {
                 cache.put(key, hashes);
             }
         } catch (IOException e) {
-            // 缓存读取失败，返回空缓存
+            // M03-002 修复：缓存读取失败必须留痕——空缓存意味着全量重算，
+            // 排查时需要能区分"缓存没建过"与"缓存坏了"
+            System.err.println("[NewFog] 警告: 套壳缓存读取失败，按空缓存处理（"
+                    + cacheFile + "）: " + e);
         }
 
         return cache;
@@ -190,8 +228,12 @@ public class SkinModChecker {
 
     /**
      * 保存缓存到磁盘
+     *
+     * M03-009 修复：只保留本次命中的活跃键——未命中的旧条目
+     * 随保存被剔除，缓存文件不再单调增长（旧格式键一并淘汰）
      */
-    private static void saveCache(Path cacheDir, Map<String, Set<String>> cache) {
+    private static void saveCache(Path cacheDir, Map<String, Set<String>> cache,
+                                   Set<String> activeKeys) {
         if (cacheDir == null) {
             return;
         }
@@ -205,6 +247,9 @@ public class SkinModChecker {
             List<String> lines = new ArrayList<>();
 
             for (Map.Entry<String, Set<String>> entry : cache.entrySet()) {
+                if (!activeKeys.contains(entry.getKey())) {
+                    continue;
+                }
                 StringBuilder sb = new StringBuilder();
                 sb.append(entry.getKey()).append('|');
                 sb.append(String.join(",", entry.getValue()));
@@ -213,7 +258,10 @@ public class SkinModChecker {
 
             Files.write(cacheFile, lines, StandardCharsets.UTF_8);
         } catch (IOException e) {
-            // 缓存写入失败，不影响主流程
+            // M03-002 修复：缓存写入失败不再静默——失败意味着每次预检
+            // 都要全量重算 class 哈希，性能劣化要有痕迹
+            System.err.println("[NewFog] 警告: 套壳缓存写入失败，下次将全量重算（"
+                    + cacheDir + "）: " + e);
         }
     }
 

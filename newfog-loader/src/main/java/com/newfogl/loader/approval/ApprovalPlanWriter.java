@@ -57,7 +57,17 @@ public final class ApprovalPlanWriter {
     private static String toJson(ApprovalPlan plan) {
         StringBuilder sb = new StringBuilder();
         sb.append("{\n");
+        // M06-002：planVersion + loaderVersions 随单写盘，运行期重算指纹用
+        sb.append("  \"planVersion\": ").append(plan.planVersion).append(",\n");
         sb.append("  \"gameVersion\": \"").append(esc(plan.gameVersion)).append("\",\n");
+        sb.append("  \"loaderVersions\": [");
+        for (int l = 0; l < plan.loaderVersions.size(); l++) {
+            if (l > 0) {
+                sb.append(", ");
+            }
+            sb.append('"').append(esc(plan.loaderVersions.get(l))).append('"');
+        }
+        sb.append("],\n");
         sb.append("  \"fingerprint\": \"").append(esc(plan.fingerprint)).append("\",\n");
         sb.append("  \"classes\": {\n");
 
@@ -67,6 +77,10 @@ public final class ApprovalPlanWriter {
             ClassApproval approval = entry.getValue();
             sb.append("    \"").append(esc(entry.getKey())).append("\": {\n");
             sb.append("      \"baseline\": \"").append(esc(approval.baselineSha1))
+                    .append("\",\n");
+            // M06-003（11 号文档 3.4 节）：finalHash 是全部通过步骤执行完的预期结果，
+            // 与步骤同源（由 ClassApproval 推导），写出来便于人工核对与后续试用校验
+            sb.append("      \"finalHash\": \"").append(esc(approval.finalHash))
                     .append("\",\n");
             sb.append("      \"steps\": [");
 
@@ -107,6 +121,7 @@ public final class ApprovalPlanWriter {
             }
             sb.append("{\"modId\": \"").append(esc(mod.modId))
                     .append("\", \"loader\": \"").append(esc(mod.loader))
+                    .append("\", \"version\": \"").append(esc(mod.version))
                     .append("\", \"jarHash\": \"").append(esc(mod.jarHash))
                     .append("\", \"total\": ").append(mod.total)
                     .append(", \"approved\": ").append(mod.approved)
@@ -133,6 +148,11 @@ public final class ApprovalPlanWriter {
     /**
      * JSON 字符串转义
      *
+     * M06-008 修复：补齐控制字符转义（\n \r \t \b \f 及其余
+     * U+0000–U+001F 的 \\u00XX 形式）。旧实现只转义反斜杠与双引号，
+     * 异常 modId / 类名 / 裁决原因带裸控制字符时会写出非法 JSON，
+     * 审批单读回解析失败。
+     *
      * @param s 原始文本
      * @return 可放进 JSON 字符串的文本
      */
@@ -140,6 +160,41 @@ public final class ApprovalPlanWriter {
         if (s == null) {
             return "";
         }
-        return s.replace("\\", "\\\\").replace("\"", "\\\"");
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\':
+                    sb.append("\\\\");
+                    break;
+                case '"':
+                    sb.append("\\\"");
+                    break;
+                case '\n':
+                    sb.append("\\n");
+                    break;
+                case '\r':
+                    sb.append("\\r");
+                    break;
+                case '\t':
+                    sb.append("\\t");
+                    break;
+                case '\b':
+                    sb.append("\\b");
+                    break;
+                case '\f':
+                    sb.append("\\f");
+                    break;
+                default:
+                    if (c < 0x20) {
+                        // 其余 C0 控制字符统一转义为反斜杠 u 加 4 位十六进制，
+                        // 保证写出的一定是合法 JSON
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+            }
+        }
+        return sb.toString();
     }
 }

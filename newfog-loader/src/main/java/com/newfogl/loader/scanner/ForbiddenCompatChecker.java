@@ -88,9 +88,13 @@ public class ForbiddenCompatChecker {
         if (loader == LoaderTag.FORGE || loader == LoaderTag.NEOFORGE) {
             for (Dependency dep : allDeps) {
                 String depId = dep.getModId();
-                if ("fabric-api".equals(depId)
-                        || "fabric".equals(depId)
-                        || "fabricloader".equals(depId)) {
+                // M02-010 修复：比较前大小写归一，与规则 1 口径一致，
+                // 不规范打包的大写依赖 id 不再漏判
+                String depKey = depId == null
+                        ? "" : depId.toLowerCase(Locale.ROOT);
+                if ("fabric-api".equals(depKey)
+                        || "fabric".equals(depKey)
+                        || "fabricloader".equals(depKey)) {
                     return "Forge/NeoForge 模组依赖了 Fabric API: " + depId;
                 }
             }
@@ -100,7 +104,10 @@ public class ForbiddenCompatChecker {
         if (loader == LoaderTag.FABRIC) {
             for (Dependency dep : allDeps) {
                 String depId = dep.getModId();
-                if ("forge".equals(depId) || "neoforge".equals(depId)) {
+                // M02-010 修复：同规则 2，比较前大小写归一
+                String depKey = depId == null
+                        ? "" : depId.toLowerCase(Locale.ROOT);
+                if ("forge".equals(depKey) || "neoforge".equals(depKey)) {
                     return "Fabric 模组依赖了 " + depId;
                 }
             }
@@ -158,7 +165,11 @@ public class ForbiddenCompatChecker {
                     }
                 }
             } catch (IOException e) {
-                // 模组 jar 打不开由扫描阶段负责，这里不重复报
+                // M02-011 修复：jar 打不开不再静默——留痕提示类包前缀
+                // 检查被跳过，让降级可从日志对账（红线 2 的其他证据仍生效）
+                System.err.println("[ForbiddenCompatChecker] 无法读取 jar，"
+                        + "类包前缀检查跳过: " + mod.getJarPath()
+                        + " (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")");
             }
         }
         return null;

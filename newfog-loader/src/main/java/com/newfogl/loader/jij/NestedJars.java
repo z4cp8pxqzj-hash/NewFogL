@@ -70,6 +70,9 @@ public final class NestedJars {
     /** 去重样例上限 */
     private static final int MAX_SAMPLES = 10;
 
+    /** M06-013：内嵌 jar 解压总量上限（128 MB），防压缩炸弹 */
+    private static final long MAX_UNPACKED_BYTES = 128L * 1024 * 1024;
+
     private NestedJars() {
     }
 
@@ -278,11 +281,17 @@ public final class NestedJars {
     /**
      * 读一个内嵌 jar 的条目表
      *
+     * M06-013 修复：条目名做路径安全校验（拒绝绝对路径、盘符与 ".."
+     * 穿越），解压总量设上限——恶意内嵌 jar 不能再用压缩炸弹或路径
+     * 注入撑爆扫描进程；任何一条命中即整包按损坏处理（空表，由调用
+     * 方计数）
+     *
      * @param bytes 内嵌 jar 字节
      * @return 条目名 → 字节；损坏的 jar 返回空表
      */
     private static Map<String, byte[]> readEntries(byte[] bytes) {
         Map<String, byte[]> entries = new LinkedHashMap<>();
+        long totalUnpacked = 0L;
         try (ZipInputStream zin = new ZipInputStream(
                 new java.io.ByteArrayInputStream(bytes))) {
             ZipEntry entry;
@@ -290,13 +299,44 @@ public final class NestedJars {
                 if (entry.isDirectory()) {
                     continue;
                 }
-                entries.put(entry.getName(), zin.readAllBytes());
+                String name = entry.getName();
+                if (isUnsafeEntryName(name)) {
+                    throw new IllegalStateException("内嵌 jar 条目名不安全: " + name);
+                }
+                byte[] data = zin.readAllBytes();
+                totalUnpacked += data.length;
+                if (totalUnpacked > MAX_UNPACKED_BYTES) {
+                    throw new IllegalStateException(
+                            "内嵌 jar 解压总量超上限 " + MAX_UNPACKED_BYTES + " 字节");
+                }
+                entries.put(name, data);
             }
         } catch (IOException | RuntimeException e) {
             // 损坏的内嵌 jar 按空表处理，由调用方计数
             return new LinkedHashMap<>();
         }
         return entries;
+    }
+
+    /**
+     * 条目名是否不安全
+     *
+     * @param name zip 条目名
+     * @return 绝对路径、盘符或 ".." 路径段时为 true
+     */
+    private static boolean isUnsafeEntryName(String name) {
+        if (name == null || name.isEmpty()) {
+            return true;
+        }
+        if (name.startsWith("/") || name.startsWith("\\") || name.contains(":")) {
+            return true;
+        }
+        for (String part : name.split("[/\\\\]")) {
+            if ("..".equals(part)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

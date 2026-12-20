@@ -34,7 +34,7 @@ import java.util.Map;
  *     （例：Forge 模组的必装前置是本地已有的 Fabric 模组）
  *
  * 被依赖：
- *   · PreFlightChecker - 六道红线第二道
+ *   · PreFlightChecker - 五道红线第二道
  */
 public class CrossLoaderChecker {
 

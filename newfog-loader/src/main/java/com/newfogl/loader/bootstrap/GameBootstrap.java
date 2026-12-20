@@ -29,7 +29,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -41,7 +40,8 @@ import java.util.stream.Stream;
 /**
  * GameBootstrap - 游戏进程内的引导入口
  *
- * 文档依据：03 号文档 11.2 节（沙盒隔离）、12.3 节（拉起游戏）、04 号文档 13.8 节（环境缺失处理）
+ * 文档依据：03 号文档 10.2 节（共享父与环境加载器）、12.3 节（GameProcessLauncher 拉起游戏）、
+ * 04 号文档 13.8 节（LaunchFlow 编排里的 onEnvMissing 环境缺失回调）、11 号文档 3.1 节（共享层与环境层）
  *
  * 职责：
  *   · 在游戏主类之前运行，按部署区的加载器子目录建立多个环境类加载器
@@ -319,7 +319,7 @@ public final class GameBootstrap {
                     ShimMods.container("fabricloader", fabricLoaderVersion(),
                             "Fabric Loader", null));
             addSyntheticContainer(containers, containersById,
-                    ShimMods.container("minecraft", "1.20.1",
+                    ShimMods.container("minecraft", planGameVersion(plan),
                             "Minecraft", null));
             addSyntheticContainer(containers, containersById,
                     ShimMods.container("java",
@@ -356,7 +356,8 @@ public final class GameBootstrap {
                 }
             }
 
-            FabricLoader.getInstance().newfoglRegister(gameDirOf(gameArgs), containers);
+            FabricLoader.getInstance().newfoglRegister(gameDirOf(gameArgs), containers,
+                    planGameVersion(plan));
 
             // 共享父只建一个：原版类、共享接口和后续转换后的类都由它定义。
             // 审批单存在时，defineClass 之前多一道校验（文档 3.6 节）
@@ -386,8 +387,8 @@ public final class GameBootstrap {
                 ForgeRoomBridge.ensureReady();
                 try {
                     Map<String, Object> forgeParams = officialForgeParams(
-                            forgeRoom, plan.sharedLibs,
-                            List.of(), gameArgs, plan.librariesDir, forgeModulePath);
+                            forgeRoom, plan.sharedLibs, gameArgs, plan.librariesDir,
+                            forgeModulePath, planGameVersion(plan));
                     forgeScopedCtx = ForgeRoomBridge.startRoom(forgeParams, gameLoader);
                     forgeScopedLoader = ForgeRoomBridge.roomClassLoader(forgeScopedCtx);
                     forgeScopedIndex = plan.rooms.indexOf(forgeRoom);
@@ -460,7 +461,11 @@ public final class GameBootstrap {
             // Forge 房间补上 FML 的路径部分：插件的 onLoad 会直接读
             // FMLPaths.CONFIGDIR，未初始化时是 null，抛的是 Error，
             // Mixin 只兜 Exception，整轮配置选择会被打断（其余配置全部失效）
-            prepareForgePaths(environments, gameDirOf(gameArgs));
+            // M07-010 修复：遍历 roomFallbacks 而不是 environments —— Forge 房间
+            // 在 environments 里是 null 槽位，FMLPaths 实际住在官方
+            // TransformingClassLoader（forgeScopedLoader）里，只遍历 environments
+            // 会落到引导类加载器、ClassNotFoundException 被吞，TCL 那份始终没初始化
+            prepareForgePaths(roomFallbacks, gameDirOf(gameArgs));
 
             // 入口点登记：容器与房间类加载器都就绪后、任何入口实例化之前完成。
             // 模组或 Fabric API 调 getEntrypointContainers 时返回的就是这一批。
@@ -501,7 +506,8 @@ public final class GameBootstrap {
                 fabricEnv = environments.get(i);
                 FabricRoomBridge.prepare(fabricEnv,
                         officialFabricParams(room, fabricModsDir, runtimeMappings,
-                                gameDirOf(gameArgs), gameArgs));
+                                gameDirOf(gameArgs), gameArgs,
+                                planGameVersion(plan)));
             }
 
             // 所有房间的配置一次性登记到同一个引擎，再开始初始化模组；
@@ -563,6 +569,16 @@ public final class GameBootstrap {
                 if (!mixin.isEmpty()) {
                     System.out.println(PREFIX + "沙盒 " + room.name + " " + mixin);
                 }
+                // M05-006：口径外共享类回退是共享层收口前的整改清单，必须随摘要可见
+                String fallback = environment.fallbackSummary();
+                if (!fallback.isEmpty()) {
+                    System.out.println(PREFIX + "沙盒 " + room.name + " " + fallback);
+                }
+                // M05-007：同包跨层可见，供核对规划闭包是否漏项
+                String crossLayer = environment.crossLayerSummary();
+                if (!crossLayer.isEmpty()) {
+                    System.out.println(PREFIX + "沙盒 " + room.name + " " + crossLayer);
+                }
             }
 
             if (fabricModsDir != null) {
@@ -601,7 +617,9 @@ public final class GameBootstrap {
      *
      * 职责：
      *   · 轮询启动器写下的停止哨兵文件
-     *   · 命中后在游戏主线程调用 Minecraft.stop()，让存档与资源正常收尾
+     *   · 命中后在守护线程直调 Minecraft.stop()（M07-003 口径修订：
+     *     未做主线程投递，stop() 离线线程调用的线程安全性属
+     *     审计 M07-V3 待运行验证项；确认需要主线程后再投递 execute）
      *
      * 不负责：
      *   · 强制结束进程（由启动器宽限期后按精确 PID 执行）
@@ -665,7 +683,7 @@ public final class GameBootstrap {
     }
 
     /**
-     * 在游戏主线程请求安全停机
+     * 请求安全停机（M07-003：在守护线程直调，未切换主线程）
      *
      * @param loader 共享父
      * @return 已发出请求或已确定无法请求返回 true；实例尚未建立返回 false
@@ -755,7 +773,11 @@ public final class GameBootstrap {
      *   · 只在 -javaagent 的 premain 里调用（见 HostAgent）
      *   · Fabric 房间必须跳过：宿主是官方 Fabric 加载器，重复初始化会重复注册
      *   · 不注入 FabricLoader 清单，也不切主线程上下文类加载器：
-     *     主线程随后要交给宿主，动了会干扰它的类加载
+     *     主线程随后要交给宿主，动了会干扰它的类加载。
+     *     边界（M07-015）：因此宿主房间里的模组经 FabricLoader 查不到本房间容器，
+     *     这是有意取舍，不是隔离缺陷；宿主房间需要容器视图时另设接线
+     *   · 审批门、精确白名单与 loaderKey 与主链路同口径（M07-015 修复）：
+     *     同一份计划里的 approvalPlan / sharedWhitelist 在宿主路径同样生效
      *
      * @param planFile 沙盒计划文件
      * @return 至少挂载了一个房间返回 true
@@ -779,11 +801,18 @@ public final class GameBootstrap {
         FabricLoader.getInstance().newfoglRegisterMappingResolver(
                 new FabricMappingResolver(mappings, srgMappings));
 
-        // 父加载器用系统类加载器：宿主进程的原版类与加载器库都在系统类路径上
+        // 父加载器用系统类加载器：宿主进程的原版类与加载器库都在系统类路径上。
+        // M07-015：审批门与精确白名单与主链路同一口径——同一份计划里的
+        // approvalPlan / sharedWhitelist 在这里同样生效，宿主房间不是免审通道
+        ApprovalPlan hostApproval = readApprovalPlan(plan.approvalPlan);
+        RuntimeApprovalGate hostGate = hostApproval == null
+                ? null : new RuntimeApprovalGate(hostApproval);
         NewFogSharedClassLoader shared = new NewFogSharedClassLoader(
                 "NewFogSharedClassLoader-Host-1",
                 toUrls(plan.sharedLibs),
-                ClassLoader.getSystemClassLoader());
+                ClassLoader.getSystemClassLoader(),
+                hostGate,
+                plan.sharedWhitelist);
 
         LoadOrderRecorder recorder = new LoadOrderRecorder();
         // 房间键必须唯一：重复会让同一个模组被扫两遍、入口被调两次
@@ -806,7 +835,7 @@ public final class GameBootstrap {
             NewFogEnvironmentClassLoader environment =
                     new NewFogEnvironmentClassLoader(
                             room.name, toUrls(room.classpath()), shared,
-                            mapperFor(room.remap));
+                            mapperFor(room.remap), room.key);
 
             System.out.println(PREFIX + "宿主挂载 " + room.name
                     + "，模组 " + room.mods.size() + " 个、加载器库 "
@@ -824,6 +853,16 @@ public final class GameBootstrap {
             if (!remap.isEmpty()) {
                 System.out.println(PREFIX + "宿主房间 " + room.name + " " + remap);
             }
+            // M05-006：同上，口径外回退必须可见
+            String fallback = environment.fallbackSummary();
+            if (!fallback.isEmpty()) {
+                System.out.println(PREFIX + "宿主房间 " + room.name + " " + fallback);
+            }
+            // M05-007：同上，同包跨层可见
+            String crossLayer = environment.crossLayerSummary();
+            if (!crossLayer.isEmpty()) {
+                System.out.println(PREFIX + "宿主房间 " + room.name + " " + crossLayer);
+            }
             attached++;
         }
 
@@ -832,6 +871,7 @@ public final class GameBootstrap {
         }
 
         recorder.write(loadOrderFile(planFile.toString()));
+        reportApprovalOnExit(shared);
         System.out.println(PREFIX + "宿主进程额外挂载 " + attached + " 个房间");
         return true;
     }
@@ -852,6 +892,11 @@ public final class GameBootstrap {
             System.out.println(PREFIX + "审批摘要: " + shared.approvalSummary());
             for (String sample : shared.approvalRejectSamples()) {
                 System.out.println(PREFIX + "审批拒绝样例: " + sample);
+            }
+            // M05-005：无基线放行的类也要给样例（前 5 条），
+            // 让"哪些共享类没有基线可核对"可核对而不是只有一个数字
+            for (String sample : shared.approvalExemptSamples()) {
+                System.out.println(PREFIX + "无基线放行样例: " + sample);
             }
         }, "NewFog-Approval-Report"));
     }
@@ -1126,13 +1171,17 @@ public final class GameBootstrap {
      *     任何在 Mixin 插件 onLoad 里读配置目录的模组都会抛 NPE → EIIE，
      *     而 Mixin 的选择循环只兜 Exception，会把后续全部配置一起带走
      *   · 只做"纯路径"这一块，不冒充 FML 的加载流程
+     *   · 入参是 roomFallbacks：Forge 房间的真实加载器是官方
+     *     TransformingClassLoader，不在 environments 里（那边是 null 槽位）
      *
-     * @param environments 房间环境
-     * @param gameDir      游戏目录
+     * @param loaders 房间类加载器列表，含官方接管的那一份
+     * @param gameDir 游戏目录
      */
-    private static void prepareForgePaths(List<NewFogEnvironmentClassLoader> environments,
-                                          Path gameDir) {
-        for (ClassLoader environment : environments) {
+    private static void prepareForgePaths(List<ClassLoader> loaders, Path gameDir) {
+        for (ClassLoader environment : loaders) {
+            if (environment == null) {
+                continue;
+            }
             try {
                 Class<?> fmlPaths = Class.forName(
                         "net.minecraftforge.fml.loading.FMLPaths", true, environment);
@@ -1669,15 +1718,6 @@ public final class GameBootstrap {
     private static MojangSrgMappings srgMappings;
 
     /**
-     * 载入 intermediary 映射表
-     *
-     * 说明：
-     *   · 映射表来自 Fabric 安装产物里的 libraries\net\fabricmc\intermediary\*
-     *   · 找不到只打一行日志，不阻断启动：重映射是 B 路线的增强，不是启动前提
-     *
-     * @param librariesDir libraries 目录，可为空
-     */
-    /**
      * Fabric 加载器版本
      *
      * @return 清单里的版本；清单缺失时用内置默认
@@ -1687,6 +1727,17 @@ public final class GameBootstrap {
                 ? "0.20.1" : fabricLoaderVersion;
     }
 
+    /**
+     * 载入 intermediary 映射表，顺带把 intermediary 与 SRG 两张表一起填好
+     *
+     * 说明：
+     *   · 映射表来自 Fabric 安装产物里的 libraries\net\fabricmc\intermediary\*
+     *   · 找不到只打一行日志，不阻断启动：重映射是 B 路线的增强，不是启动前提
+     *   · SRG 表由同一个提供者产出（provider.load 的 srg 半边），
+     *     没有第二条载入路径
+     *
+     * @param librariesDir libraries 目录，可为空
+     */
     private static void prepareMappings(Path librariesDir) {
         if (librariesDir == null) {
             System.out.println(PREFIX + "计划里没有 libraries 目录，跳过映射表加载");
@@ -1733,43 +1784,6 @@ public final class GameBootstrap {
         } catch (IOException | RuntimeException e) {
             // 映射表存在却解析失败，说明解析器或产物有缺口（L4）
             throw new IllegalStateException("映射链载入失败（" + jar.getFileName() + "）", e);
-        }
-    }
-
-    /**
-     * 载入 Mojang 官方名 + SRG 映射表
-     *
-     * 说明：
-     *   · 数据来自 Forge / NeoForge 安装产物：
-     *     libraries\de\oceanlabs\mcp\mcp_config\* 的 joined.tsrg
-     *     libraries\net\minecraft\client\* 的 client-*-mappings.txt
-     *   · 找不到只打一行日志，不阻断启动：没装 Forge 时本来就该没有
-     *
-     * @param librariesDir libraries 目录，可为空
-     */
-    private static void prepareSrgMappings(Path librariesDir) {
-        if (librariesDir == null) {
-            System.out.println(PREFIX + "计划里没有 libraries 目录，跳过 SRG 映射表加载");
-            return;
-        }
-
-        if (!MojangSrgMappings.isAvailable(librariesDir)) {
-            // 没装 Forge / NeoForge 时本来就没有这些文件，属于正常缺席
-            System.out.println(PREFIX + "没有 SRG 映射数据，跳过（未装 Forge / NeoForge 时会这样）");
-            return;
-        }
-
-        try {
-            long startedAt = System.nanoTime();
-            srgMappings = MojangSrgMappings.load(librariesDir);
-            long millis = (System.nanoTime() - startedAt) / 1_000_000L;
-            System.out.println(PREFIX + "SRG 映射表已载入: 类 " + srgMappings.classCount()
-                    + " / 字段 " + srgMappings.fieldCount()
-                    + " / 方法 " + srgMappings.methodCount()
-                    + "，耗时 " + millis + " ms");
-        } catch (IOException | RuntimeException e) {
-            // 文件齐全却解析失败，说明解析器或产物有缺口（L4）
-            throw new IllegalStateException("SRG 映射表解析失败", e);
         }
     }
 
@@ -1844,6 +1858,10 @@ public final class GameBootstrap {
             Path librariesDir = librariesText.isEmpty() ? null : Path.of(librariesText);
 
             List<Room> rooms = new ArrayList<>();
+            // M07-002 修复：主链路与宿主路径同一口径——房间键重复时跳过
+            // 重复项。多 fabric 房间会触发官方 FabricLoaderImpl 进程单例
+            // 的二次 load/freeze，静态转接缓存也会绑到首房间，去重是最低成本防线
+            java.util.Set<String> seenKeys = new java.util.HashSet<>();
             for (Object item : Json.array(root, "rooms")) {
                 Map<String, Object> node = Json.asObject(item);
                 if (node.isEmpty()) {
@@ -1851,6 +1869,10 @@ public final class GameBootstrap {
                 }
 
                 String key = Json.string(node, "loader", "newfog");
+                if (!seenKeys.add(key.toLowerCase(Locale.ROOT))) {
+                    System.out.println(PREFIX + "计划里房间键重复，跳过重复项: " + key);
+                    continue;
+                }
                 String name = Json.string(node, "classLoaderName", "");
                 if (name.isEmpty()) {
                     name = sandboxName(key);
@@ -1985,20 +2007,31 @@ public final class GameBootstrap {
      *
      * @param room      Forge 房间
      * @param baseJars  共享层（含官方补丁基座，其中的基座 jar 作原版加入 GAME 层）
-     * @param supportJars 需追加到系统类加载器的支持 jar
      * @param gameArgs  游戏参数
-     * @param modulePath 官方核心 jar 的模块路径（Windows 分隔符），来自启动器
+     * @param modulePath 官方核心 jar 的模块路径（Windows 分隔符），来自启动器；
+     *                   官方加载器与启动插件全部由这条模块路径提供，
+     *                   进程 -cp 里没有它们（11 号文档 5.1.1 节），
+     *                   M08-006 的死形参 supportJars 已删除
      * @return 参数表
      */
     private static Map<String, Object> officialForgeParams(Room room,
                                                            List<Path> baseJars,
-                                                           List<Path> supportJars,
                                                            List<String> gameArgs,
                                                            Path librariesDir,
-                                                           String modulePath) {
+                                                           String modulePath,
+                                                           String gameVersion) {
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("forgeVersion", "47.4.28");
-        params.put("mcVersion", "1.20.1");
+        // M08-005 修复：forgeVersion 不再写死。版本 json 是运行时版本的唯一入口
+        // （RuntimeCatalog 契约），librariesDir 的上层就是 .minecraft 根，与
+        // prepareMappings 里读 catalog 用的是同一个位置
+        Path mcDir = librariesDir == null ? null : librariesDir.getParent();
+        RuntimeCatalog catalog = RuntimeCatalog.load(mcDir);
+        String forgeVersion = catalog.forgeVersion();
+        params.put("forgeVersion", forgeVersion);
+        // M07-009 修复：mcVersion 由计划 gameVersion 注入，缺省回退 1.20.1
+        String mcVersion = gameVersion == null || gameVersion.isEmpty()
+                ? "1.20.1" : gameVersion;
+        params.put("mcVersion", mcVersion);
         params.put("modulePath", modulePath == null ? "" : modulePath);
         params.put("vanillaJar", baseJars.isEmpty()
                 ? "" : baseJars.get(0).toAbsolutePath().normalize().toString());
@@ -2007,14 +2040,32 @@ public final class GameBootstrap {
         params.put("librariesDir", librariesDir == null
                 ? null : librariesDir.toAbsolutePath().normalize().toString());
         // FML 的 arguments 注册了必填的 forgeVersion / mcVersion / mcpVersion，
-        // 启动目标必须是 forgeclient；这里保证它们都在参数里
+        // 启动目标必须是 forgeclient；这里保证它们都在参数里。
+        // M08-005：mcpVersion 不在这里写死 —— ForgeRoomLoader 从已装
+        // libraries/de/oceanlabs/mcp/mcp_config 目录推导并补进参数，
+        // 与它写入官方坐标用的是同一个值；这里给硬编码会让两边脱钩
         List<String> fmlArgs = new ArrayList<>(gameArgs);
         fmlArgs.add("--launchTarget=forgeclient");
-        fmlArgs.add("--forgeVersion=47.4.28");
-        fmlArgs.add("--mcVersion=1.20.1");
-        fmlArgs.add("--mcpVersion=20230612.082706");
+        fmlArgs.add("--forgeVersion=" + forgeVersion);
+        fmlArgs.add("--mcVersion=" + mcVersion);
         params.put("args", fmlArgs.toArray(new String[0]));
         return params;
+    }
+
+    /**
+     * 计划里的游戏版本（M07-009）
+     *
+     * 沙盒计划 gameVersion 字段读出后贯穿到合成 minecraft 容器与
+     * 官方 Forge / Fabric 房间参数；计划未写时回退内置默认 1.20.1
+     *
+     * @param plan 沙盒计划
+     * @return 游戏版本字符串，非空
+     */
+    private static String planGameVersion(Plan plan) {
+        if (plan != null && plan.gameVersion != null && !plan.gameVersion.isEmpty()) {
+            return plan.gameVersion;
+        }
+        return "1.20.1";
     }
 
     /**
@@ -2063,26 +2114,6 @@ public final class GameBootstrap {
 
 
     /**
-     * 需追加到系统类加载器的 Forge 支持 jar
-     *
-     * = 房间自带的加载器库 + 共享层基座。官方 ModLauncher 的 BOOT 层 SPI
-     * 要能发现启动插件与转换服务，这些 jar 必须在系统类路径上。
-     *
-     * @param room     Forge 房间
-     * @param baseJars 共享层（含官方补丁基座）
-     * @return 支持 jar 列表
-     */
-    private static List<Path> forgeSupportJars(Room room, List<Path> baseJars) {
-        List<Path> support = new ArrayList<>(room.libs);
-        for (Path base : baseJars) {
-            if (!support.contains(base)) {
-                support.add(base);
-            }
-        }
-        return support;
-    }
-
-    /**
      * 官方加载器只从"一个模组目录"发现模组
      *
      * 计划里的模组必须都落在同一个目录下；分散部署时官方会漏读，
@@ -2126,7 +2157,8 @@ public final class GameBootstrap {
      */
     private static Map<String, Object> officialFabricParams(Room room, Path modsDir,
                                                             Path mappings, Path gameDir,
-                                                            List<String> gameArgs) {
+                                                            List<String> gameArgs,
+                                                            String gameVersion) {
         List<String> libs = new ArrayList<>();
         for (Path lib : room.libs) {
             libs.add(lib.toAbsolutePath().normalize().toString());
@@ -2138,7 +2170,9 @@ public final class GameBootstrap {
         params.put("mappingPath", mappings == null ? null : mappings.toString());
         params.put("args", gameArgs.toArray(new String[0]));
         params.put("entrypoint", MAIN_CLASS);
-        params.put("gameVersion", "1.20.1");
+        // M07-009 修复：gameVersion 由计划注入，缺省回退 1.20.1
+        params.put("gameVersion", gameVersion == null || gameVersion.isEmpty()
+                ? "1.20.1" : gameVersion);
         return params;
     }
 

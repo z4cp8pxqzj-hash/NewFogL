@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * DuplicateChecker - 红线6：跨加载器重复拦截
+ * DuplicateChecker - 红线5：跨加载器重复拦截
  *
  * 文档依据：03 号文档（mod加载器开发文档）7.7 节
  *
@@ -30,7 +30,7 @@ import java.util.Set;
  *   · 核心库白名单跳过检查
  *
  * 被依赖：
- *   · PreFlightChecker - 六道红线第六道
+ *   · PreFlightChecker - 五道红线第五道
  */
 public class DuplicateChecker {
 

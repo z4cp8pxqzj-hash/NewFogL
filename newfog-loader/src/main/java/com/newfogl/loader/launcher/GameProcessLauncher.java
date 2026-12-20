@@ -19,8 +19,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * GameProcessLauncher - 游戏进程拉起
@@ -60,26 +58,48 @@ public class GameProcessLauncher {
     private static final String PLAN_ARG = "--newfogl-plan=";
 
     /**
-     * 官方 Forge 启动链的核心 artifact 名前缀
+     * 官方 Forge 启动链的 maven 坐标（libraries 相对路径里的 group 目录 + artifact 目录）
      *
-     * 只有这些 jar 进 module path 建 BOOT 层（11 号文档 5.1.1 节）。
+     * 只有这些坐标的 jar 进 module path 建 BOOT 层（11 号文档 5.1.1 节）。
      * 共享层里的原版补丁基座（client-srg-forge*.jar）和房间里的业务模组
      * 都不属于模块。
+     *
+     * M08-012：旧实现按文件名宽前缀匹配（含 "core-"、"forge-"、"fml_"、"fml-"、
+     * "mixin-"），按当前 DualTest 计划实测会命中 32 个坐标，其中
+     * com/electronwill/night-config/core/core-3.6.4.jar 是靠前缀侥幸对上的，
+     * 而任何叫 core-1.0.jar / forge-2.0.jar 的业务库都会被误判成官方启动链。
+     * 现按 group 目录 + artifact 目录精确匹配，再校验文件名以 <artifact>- 开头。
      */
-    private static final List<String> FORGE_MODULE_ARTIFACTS = List.of(
-            "modlauncher-", "securejarhandler-", "bootstraplauncher-",
-            "fmlloader-", "fmlcore-", "javafmllanguage-", "lowcodelanguage-",
-            "mclanguage-", "forge-", "neoforge-", "fml_", "fml-",
-            "jarjarselector-", "jarjarmetadata-", "jarjarfilessystems-",
-            "accesstransformers-", "coremods-", "eventbus-", "forgespi-",
-            "mergetool-", "unsafe-", "nightconfig-", "toml-", "typetools-",
-            "antlr4-runtime-", "maven-artifact-", "nashorn-core-",
-            "terminalconsoleappender-", "jline-reader-", "jline-terminal-",
-            "core-", "javafmllanguage", "lowcodelanguage", "mclanguage",
-            "asm-", "asm-tree-", "asm-commons-", "asm-util-", "asm-analysis-",
-            "jopt-simple-", "log4j-api-", "log4j-core-", "gson-", "guava-",
-            "failureaccess-", "commons-lang3-", "slf4j-api-", "mixin-",
-            "mixinextras-");
+    private static final List<String> FORGE_MODULE_COORDINATES = List.of(
+            "cpw/mods/modlauncher/", "cpw/mods/securejarhandler/",
+            "cpw/mods/bootstraplauncher/",
+            "net/minecraftforge/fmlloader/", "net/minecraftforge/fmlcore/",
+            "net/minecraftforge/javafmllanguage/", "net/minecraftforge/lowcodelanguage/",
+            "net/minecraftforge/mclanguage/", "net/minecraftforge/forge/",
+            "net/minecraftforge/accesstransformers/", "net/minecraftforge/coremods/",
+            "net/minecraftforge/eventbus/", "net/minecraftforge/forgespi/",
+            "net/minecraftforge/jarjarselector/", "net/minecraftforge/jarjarmetadata/",
+            "net/minecraftforge/jarjarfilessystems/", "net/minecraftforge/mergetool/",
+            "net/minecraftforge/unsafe/", "net/minecraftforge/mixinextras/",
+            "net/minecraftforge/srgutils/",
+            // Mixin 是 Forge 的 launch plugin：mixin jar 自带
+            // META-INF/services/cpw.mods.modlauncher.api.ITransformationService 与
+            // ILaunchPluginService（实测 jar 内容），不进 module path 就发现不到，
+            // Forge 侧 Mixin 不生效
+            "org/spongepowered/mixin/",
+            "org/ow2/asm/asm/", "org/ow2/asm/asm-tree/", "org/ow2/asm/asm-commons/",
+            "org/ow2/asm/asm-util/", "org/ow2/asm/asm-analysis/",
+            "org/jline/jline-reader/", "org/jline/jline-terminal/",
+            "net/minecrell/terminalconsoleappender/",
+            "org/openjdk/nashorn/nashorn-core/",
+            "org/apache/maven/maven-artifact/",
+            "net/jodah/typetools/", "org/antlr/antlr4-runtime/",
+            "com/electronwill/night-config/core/", "com/electronwill/night-config/toml/",
+            "net/sf/jopt-simple/jopt-simple/",
+            "org/apache/logging/log4j/log4j-api/", "org/apache/logging/log4j/log4j-core/",
+            "com/google/code/gson/gson/", "com/google/guava/guava/",
+            "com/google/guava/failureaccess/",
+            "org/apache/commons/commons-lang3/", "org/slf4j/slf4j-api/");
 
     /**
      * 运行环境缺失标记的前缀
@@ -222,6 +242,10 @@ public class GameProcessLauncher {
             String assetIndex = readAssetIndex(versionJsonText);
             logger.info(LogModule.Game, "assetIndex: " + assetIndex);
 
+            // M04-017 修复：库定位改走 json 声明的路径，不再 Files.walk 全目录。
+            // json 既读原文（给 assetIndex 用）也解析成对象（给库定位用）
+            Map<String, Object> versionJsonData = Json.parseObject(versionJson);
+
             Files.createDirectories(gameDir);
             Path nativesDir = gameDir.resolve("natives");
 
@@ -230,12 +254,54 @@ public class GameProcessLauncher {
             if (NativeExtractor.isExtracted(nativesDir)) {
                 logger.info(LogModule.Game, "natives 已存在，跳过解压");
             } else {
-                int extracted = NativeExtractor.extractFromVersionJson(
-                        librariesDir, versionJsonText, nativesDir);
+                // M04-017 修复：改走版本 json 声明的库列表逐个定位，
+                // 不再 Files.walk 整个 libraries 目录再拿 json 原文做子串匹配
+                List<Map<String, Object>> declaredLibraries = new ArrayList<>();
+                for (Object raw : Json.array(versionJsonData, "libraries")) {
+                    Map<String, Object> library = Json.asObject(raw);
+                    if (!library.isEmpty()) {
+                        declaredLibraries.add(library);
+                    }
+                }
+                int extracted = NativeExtractor.extract(
+                        librariesDir, declaredLibraries, nativesDir);
                 logger.info(LogModule.Game, "natives 解压完成: " + extracted + " 个 dll");
             }
 
-            List<Path> libJars = findJarsDeclaredInManifest(librariesDir, versionJsonText);
+            // M04-017 修复：声明缺失的库要计数 + 前 5 条样例，
+            // 不允许"少一个 jar"静默发生（07 号文档补充文档-2 1.5 节兜底口径）
+            List<String> missingLibs = new ArrayList<>();
+            List<Path> libJars = LibraryChecker.declaredJars(
+                    librariesDir, versionJsonData, missingLibs);
+            if (!missingLibs.isEmpty()) {
+                int shown = Math.min(missingLibs.size(), 5);
+                logger.warn(LogModule.Game, "版本 json 声明的库缺失 "
+                        + missingLibs.size() + " 个（样例 " + shown + " 个）: "
+                        + String.join(" / ", missingLibs.subList(0, shown)));
+            }
+            // M08-008：官方启动链核心 jar 只允许有一条类身份 —— 走 module path 建 BOOT 层。
+            // version json 的 libraries 里若也列了它们，同一个 jar 会同时进应用 -cp，
+            // 系统类加载器和 BOOT 层各定义一份，反射句柄 / 事件总线会撞
+            // ClassCastException（11 号文档 2.7 节启动所有权）。这里先把模块 jar 从
+            // -cp 候选里剔掉，两边取同一份列表，不可能脱钩。
+            List<Path> forgeModuleJars = forgeModuleJarsOf(sandboxPlanFile);
+            List<Path> moduleOnClasspath = new ArrayList<>();
+            for (Path jar : libJars) {
+                if (forgeModuleJars.contains(jar)) {
+                    moduleOnClasspath.add(jar);
+                }
+            }
+            libJars.removeAll(moduleOnClasspath);
+            if (!moduleOnClasspath.isEmpty()) {
+                List<String> samples = new ArrayList<>();
+                for (Path jar : moduleOnClasspath) {
+                    if (samples.size() < 5) {
+                        samples.add(jar.getFileName().toString());
+                    }
+                }
+                logger.info(LogModule.Game, "已从 -cp 剔除模块路径 jar "
+                        + moduleOnClasspath.size() + " 个: " + String.join(" / ", samples));
+            }
             logger.info(LogModule.Game, "classpath jar 数量: " + libJars.size()
                     + "（已从 libraries 全集中过滤）");
 
@@ -294,7 +360,7 @@ public class GameProcessLauncher {
             // 绝不能同时出现在应用 -cp 上，否则同一模块会有两份类（类型身份冲突）。
             // 这里只声明路径，由 GameBootstrap 用 ModuleLayer.boot()
             // .defineModulesWithOneLoader 定义，不挂到系统类加载器。
-            String forgeModulePath = forgeModulePathOf(sandboxPlanFile);
+            String forgeModulePath = joinModulePath(forgeModuleJars);
             if (!forgeModulePath.isEmpty()) {
                 argLines.add("-Dnewfogl.forgeModulePath=" + forgeModulePath);
             }
@@ -415,7 +481,15 @@ public class GameProcessLauncher {
             reader.start();
 
             int exitCode = process.waitFor();
-            reader.join(2000);
+            // M04-022 修复：进程退出后 stdout 里仍可能有未转发的缓冲行。
+            // 进程结束后流必然关闭，读取线程会读到 null 自行退出，
+            // 所以放宽到 10 秒并显式检查：仍未结束就告警，
+            // 让"尾部日志缺失"变成可见事件而不是静默丢失
+            reader.join(10000);
+            if (reader.isAlive()) {
+                logger.warn(LogModule.Game,
+                        "输出读取线程 10 秒内未结束，游戏进程尾部日志可能不完整");
+            }
 
             logger.info(LogModule.Game, "游戏进程退出, 退出码=" + exitCode);
             return exitCode;
@@ -446,7 +520,11 @@ public class GameProcessLauncher {
         }
 
         int appended = 0;
-        for (String arg : extra) {
+        // M04-009 修复：改索引遍历——保留键若为 "key value" 两参数形式，
+        // 其取值令牌一并跳过；旧实现只拦键，取值会作为位置参数漏进
+        // 游戏命令行
+        for (int i = 0; i < extra.size(); i++) {
+            String arg = extra.get(i);
             if (arg == null || arg.isEmpty()) continue;
 
             if (appended >= MAX_EXTRA_ARGS) {
@@ -464,6 +542,12 @@ public class GameProcessLauncher {
 
             if (RESERVED_GAME_ARGS.contains(key)) {
                 logger.warn(LogModule.Game, "拒绝覆盖关键游戏参数: " + arg);
+                // key 不含 = 且下一令牌不是旗标时，视其为该键的取值，一并丢弃
+                if (eq <= 0 && i + 1 < extra.size()
+                        && extra.get(i + 1) != null
+                        && !extra.get(i + 1).startsWith("--")) {
+                    ++i;
+                }
                 continue;
             }
 
@@ -490,50 +574,58 @@ public class GameProcessLauncher {
      * @param planFile 沙盒计划文件，可为空
      * @return Windows 风格分隔的模块路径；无 Forge 房间或文件缺失时返回空串
      */
-    private static String forgeModulePathOf(Path planFile) {
+    private static List<Path> forgeModuleJarsOf(Path planFile) throws IOException {
         if (planFile == null || !Files.isRegularFile(planFile)) {
-            return "";
+            return List.of();
         }
-        try {
-            Map<String, Object> root = Json.parseObject(planFile);
-            Path baseDir = planFile.toAbsolutePath().normalize().getParent();
+        Map<String, Object> root = Json.parseObject(planFile);
+        Path baseDir = planFile.toAbsolutePath().normalize().getParent();
 
-            List<Path> modules = new ArrayList<>();
-            boolean hasForgeRoom = false;
-            for (Object item : Json.array(root, "rooms")) {
-                Map<String, Object> node = Json.asObject(item);
-                String loader = Json.string(node, "loader", "");
-                if (!"forge".equalsIgnoreCase(loader)
-                        && !"neoforge".equalsIgnoreCase(loader)) {
-                    continue;
-                }
-                hasForgeRoom = true;
-                for (Object lib : Json.array(node, "libs")) {
-                    addIfOfficialModule(modules, lib, baseDir);
-                }
+        List<Path> modules = new ArrayList<>();
+        boolean hasForgeRoom = false;
+        for (Object item : Json.array(root, "rooms")) {
+            Map<String, Object> node = Json.asObject(item);
+            String loader = Json.string(node, "loader", "");
+            // M08-004：只有真正接了官方链的 Forge 房间才需要 module path。
+            // NeoForge 房间当前由 NewFog 自研发现 / 入口兜底（官方 FML 生命周期属 K4，
+            // docs/11 36 行），把它的官方 jar 收进 module path 会造成"半接线"：
+            // jar 被写进属性却无人消费，同时又被 -cp 剔除，房间实际拿不到它们。
+            if (!"forge".equalsIgnoreCase(loader)) {
+                continue;
             }
-            if (!hasForgeRoom) {
-                return "";
+            hasForgeRoom = true;
+            for (Object lib : Json.array(node, "libs")) {
+                addIfOfficialModule(modules, lib, baseDir);
             }
-            for (Object item : Json.array(root, "sharedLibs")) {
-                addIfOfficialModule(modules, item, baseDir);
-            }
-
-            StringBuilder sb = new StringBuilder();
-            for (Path p : modules) {
-                if (sb.length() > 0) {
-                    sb.append(File.pathSeparatorChar);
-                }
-                sb.append(p);
-            }
-            return sb.toString();
-        } catch (IOException e) {
-            return "";
         }
+        if (!hasForgeRoom) {
+            return List.of();
+        }
+        for (Object item : Json.array(root, "sharedLibs")) {
+            addIfOfficialModule(modules, item, baseDir);
+        }
+        return modules;
     }
 
     /**
-     * 若该条目是官方启动链核心 jar，则加入模块列表（去重）
+     * 把模块 jar 列表拼成 module path 字符串
+     */
+    private static String joinModulePath(List<Path> modules) {
+        StringBuilder sb = new StringBuilder();
+        for (Path p : modules) {
+            if (sb.length() > 0) {
+                sb.append(File.pathSeparatorChar);
+            }
+            sb.append(p);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 若该条目是官方启动链核心坐标下的 jar，则加入模块列表（去重）
+     *
+     * 匹配口径见 FORGE_MODULE_COORDINATES 注释（M08-012）：
+     * 相对 libraries 的 group/artifact 目录精确匹配 + 文件名以 <artifact>- 开头。
      */
     private static void addIfOfficialModule(List<Path> target, Object item, Path baseDir) {
         if (!(item instanceof String)) {
@@ -551,10 +643,35 @@ public class GameProcessLauncher {
         if (!Files.isRegularFile(abs) || target.contains(abs)) {
             return;
         }
-        String name = abs.getFileName().toString().toLowerCase(Locale.ROOT);
-        if (FORGE_MODULE_ARTIFACTS.stream().anyMatch(name::startsWith)) {
+        if (officialModuleCoordinate(abs) != null) {
             target.add(abs);
         }
+    }
+
+    /**
+     * 返回该 jar 的官方模块坐标（group/artifact），不是官方模块时返回 null
+     *
+     * @param jar 已绝对化的 jar 路径
+     * @return 命中的坐标片段，未命中返回 null
+     */
+    private static String officialModuleCoordinate(Path jar) {
+        String normalized = jar.toString().replace('\\', '/').toLowerCase(Locale.ROOT);
+        String fileName = jar.getFileName().toString().toLowerCase(Locale.ROOT);
+        if (!fileName.endsWith(".jar")) {
+            return null;
+        }
+        for (String coordinate : FORGE_MODULE_COORDINATES) {
+            int at = normalized.lastIndexOf("/" + coordinate);
+            if (at < 0) {
+                continue;
+            }
+            String groupAndArtifact = coordinate.substring(0, coordinate.length() - 1);
+            String artifact = groupAndArtifact.substring(groupAndArtifact.lastIndexOf('/') + 1);
+            if (fileName.startsWith(artifact + "-")) {
+                return coordinate;
+            }
+        }
+        return null;
     }
 
     /**
@@ -579,31 +696,6 @@ public class GameProcessLauncher {
                     .toString().replace('\\', '/'));
         }
         return sb.toString();
-    }
-
-    private static List<Path> findJarsDeclaredInManifest(Path librariesDir,
-                                                         String versionJsonText) throws IOException {
-        List<Path> result = new ArrayList<>();
-
-        try (Stream<Path> stream = Files.walk(librariesDir)) {
-            List<Path> all = stream
-                    .filter(Files::isRegularFile)
-                    .filter(p -> p.getFileName().toString().endsWith(".jar"))
-                    .filter(p -> {
-                        String n = p.getFileName().toString().toLowerCase();
-                        return !n.contains("natives-windows-arm64")
-                                && !n.contains("natives-windows-x86");
-                    })
-                    .collect(Collectors.toList());
-
-            for (Path jar : all) {
-                String rel = librariesDir.relativize(jar).toString().replace('\\', '/');
-                if (versionJsonText.contains("\"" + rel + "\"")) {
-                    result.add(jar);
-                }
-            }
-        }
-        return result;
     }
 
     private static String readAssetIndex(String versionJsonText) {

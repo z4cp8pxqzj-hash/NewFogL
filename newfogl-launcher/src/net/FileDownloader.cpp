@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <winhttp.h>
 
+#include "core/Logger.h"
 #include "core/Sha1.h"
 #include "net/WinHttpProxy.h"
 
@@ -17,6 +18,10 @@
  *   · 先写 .part，校验通过后才改名为正式文件
  *   · 已存在且 SHA-1 匹配的文件直接跳过
  *   · 接收超时 30 秒，适合大文件
+ *   · M09-002：接收结束必须与 Content-Length 相符（可得时），
+ *     空响应一律按失败处理；SHA-1 缺失的任务记录告警
+ *   · M09-003：.part → 正式文件用 MoveFileExW 原子替换，
+ *     不再"先删目标再改名"留下断电窗口
  *
  * @author NewFogL
  * @since 1.0.0
@@ -26,6 +31,7 @@ namespace NewFogL {
     namespace {
 
         constexpr int kChunkSize = 64 * 1024;
+        constexpr const char* kLogModule = "Launcher";
 
         std::wstring toWide(const std::string& s) {
             if (s.empty()) return std::wstring();
@@ -45,20 +51,35 @@ namespace NewFogL {
         /**
          * 判断文件是否已存在且校验通过
          *
+         * M09-002：无哈希任务不再无条件放行——先做非空长度检查，
+         * 并记录告警，让"损坏包被当成已完好"至少可见
+         *
          * @param task 下载任务
          * @return 可跳过返回 true
          */
         bool alreadyValid(const DownloadTask& task) {
             std::error_code ec;
             if (!std::filesystem::exists(std::filesystem::path(toWide(task.savePath)), ec)) return false;
-            if (task.sha1.empty()) return true;
+            if (task.sha1.empty()) {
+                const auto size = std::filesystem::file_size(
+                    std::filesystem::path(toWide(task.savePath)), ec);
+                if (ec || size == 0) return false;
+                Logger::instance().warn(kLogModule,
+                    "下载任务未提供 SHA-1，跳过校验按现有文件复用: "
+                    + task.savePath);
+                return true;
+            }
             return Sha1::ofFile(task.savePath) == task.sha1;
         }
 
     }
 
     bool FileDownloader::verifySha1(const DownloadTask& task) {
-        if (task.sha1.empty()) return true;
+        if (task.sha1.empty()) {
+            Logger::instance().warn(kLogModule,
+                "下载任务未提供 SHA-1，无法校验: " + task.savePath);
+            return true;
+        }
         return Sha1::ofFile(task.savePath) == task.sha1;
     }
 
@@ -105,6 +126,15 @@ namespace NewFogL {
         // 这里显式套用系统代理，否则资源站下载会直连超时
         WinHttpProxy::applyFromSystem(session.h, wurl);
         WinHttpSetTimeouts(session.h, 10000, 10000, 30000, 60000);
+        // M09-009：TLS 下限显式约束（位集语义：可接受协议全部列入）
+        {
+            DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+#ifdef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
+            protocols |= WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+#endif
+            WinHttpSetOption(session.h, WINHTTP_OPTION_SECURE_PROTOCOLS,
+                             &protocols, sizeof(protocols));
+        }
 
         Handle conn;
         conn.h = WinHttpConnect(session.h, host.c_str(), uc.nPort, 0);
@@ -166,13 +196,15 @@ namespace NewFogL {
         }
 
         long long total = task.size;
-        DWORD headerLength = sizeof(total);
+        DWORD headerLength = sizeof(long long);
         long long headerValue = 0;
+        bool hasContentLength = false;
         if (WinHttpQueryHeaders(request.h,
                                 WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
                                 WINHTTP_HEADER_NAME_BY_INDEX, &headerValue,
                                 &headerLength, WINHTTP_NO_HEADER_INDEX)) {
             total = headerValue;
+            hasContentLength = true;
         }
 
         long long done = 0;
@@ -225,6 +257,22 @@ namespace NewFogL {
             return false;
         }
 
+        // M09-002 修复：接收完整性必须闭环——空响应、以及与
+        // Content-Length 不符的截断包都按失败处理；此前只有
+        // 上限保护，缺下限校验，截断的 .part 能带着"下载成功"落地
+        if (done == 0) {
+            std::filesystem::remove(std::filesystem::path(toWide(partPath)), ec);
+            error = "响应体为空: " + task.url;
+            return false;
+        }
+        if (hasContentLength && done != total) {
+            std::filesystem::remove(std::filesystem::path(toWide(partPath)), ec);
+            error = "接收不完整（实际 " + std::to_string(done)
+                    + " 字节，应答头声明 " + std::to_string(total) + "）: "
+                    + task.url;
+            return false;
+        }
+
         // 校验通过后才改名为正式文件
         if (!task.sha1.empty()) {
             const std::string actual = Sha1::ofFile(partPath);
@@ -233,15 +281,20 @@ namespace NewFogL {
                 error = "SHA-1 校验失败: " + task.savePath;
                 return false;
             }
+        } else {
+            Logger::instance().warn(kLogModule,
+                "下载任务未提供 SHA-1，仅完成长度校验: " + task.savePath);
         }
 
-        std::filesystem::remove(std::filesystem::path(toWide(task.savePath)), ec);
-        std::filesystem::rename(
-            std::filesystem::path(toWide(partPath)),
-            std::filesystem::path(toWide(task.savePath)),
-            ec);
-        if (ec) {
-            error = "重命名失败: " + task.savePath;
+        // M09-003 修复：同卷原子替换（NTFS 上 MOVEFILE_REPLACE_EXISTING
+        // 是原子操作），不再"先删目标再改名"——旧文件在替换完成前
+        // 始终完整存在，断电/崩溃不会两头皆失
+        if (!MoveFileExW(toWide(partPath).c_str(),
+                         toWide(task.savePath).c_str(),
+                         MOVEFILE_REPLACE_EXISTING)) {
+            std::filesystem::remove(std::filesystem::path(toWide(partPath)), ec);
+            error = "原子替换失败（GetLastError=" + std::to_string(GetLastError())
+                    + "）: " + task.savePath;
             return false;
         }
 

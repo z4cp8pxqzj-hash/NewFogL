@@ -219,7 +219,14 @@ public final class ExternalLauncher {
         if (index + 1 >= args.length) {
             throw new IllegalArgumentException("参数缺少取值: " + token);
         }
-        return args[index + 1];
+        // M04-023 修复：下一个令牌仍是旗标说明漏了取值，
+        // 按参数错误中止，不再把旗标名吞成值
+        String value = args[index + 1];
+        if (value.startsWith("--")) {
+            throw new IllegalArgumentException(
+                    "参数缺少取值: " + token + "（下一个是参数名 " + value + "）");
+        }
+        return value;
     }
 
     /**

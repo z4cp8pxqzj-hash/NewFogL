@@ -88,17 +88,23 @@ public class ModDeployer {
         private final int copied;
         private final int failed;
 
-        public Result(List<Mapping> mappings, int hardLinks, int copied, int failed) {
+        /** 失败样例（最多 5 条，M04-001：失败必须计数+样例上报，不静默） */
+        private final List<String> failedSamples;
+
+        public Result(List<Mapping> mappings, int hardLinks, int copied, int failed,
+                      List<String> failedSamples) {
             this.mappings = mappings;
             this.hardLinks = hardLinks;
             this.copied = copied;
             this.failed = failed;
+            this.failedSamples = failedSamples == null ? List.of() : failedSamples;
         }
 
         public List<Mapping> getMappings() { return mappings; }
         public int getHardLinks() { return hardLinks; }
         public int getCopied() { return copied; }
         public int getFailed() { return failed; }
+        public List<String> getFailedSamples() { return failedSamples; }
     }
 
     private final NewFogLogger logger;
@@ -132,6 +138,8 @@ public class ModDeployer {
         int crossStore = 0;
         boolean crossWarned = false;
         List<String> copiedSamples = new ArrayList<>();
+        // M04-001：失败必须计数+样例，交给上层判定是否阻断（不静默降级铁律）
+        List<String> failedSamples = new ArrayList<>();
 
         for (ModDescriptor mod : sorted) {
             if (mod.getShortId() == null || mod.getJarPath() == null) {
@@ -147,6 +155,10 @@ public class ModDeployer {
                 Files.createDirectories(targetDir);
             } catch (IOException e) {
                 failed++;
+                if (failedSamples.size() < 5) {
+                    failedSamples.add(mod.getJarFileName()
+                            + "（创建部署子目录失败: " + targetDir + "）");
+                }
                 logger.error(LogModule.Deploy,
                         "创建部署子目录失败: " + targetDir + "，" + e.getMessage());
                 continue;
@@ -181,6 +193,9 @@ public class ModDeployer {
                     break;
                 case FAILED:
                     failed++;
+                    if (failedSamples.size() < 5) {
+                        failedSamples.add(mod.getJarFileName() + "（硬链接与复制均失败）");
+                    }
                     logger.error(LogModule.Deploy,
                             "部署失败: " + mod.getJarFileName());
                     continue;
@@ -207,7 +222,7 @@ public class ModDeployer {
                     "复制部署样例: " + String.join("；", copiedSamples));
         }
 
-        return new Result(mappings, hardLinks, copied, failed);
+        return new Result(mappings, hardLinks, copied, failed, failedSamples);
     }
 
     /**
@@ -216,8 +231,37 @@ public class ModDeployer {
      */
     private String buildNewFileName(ModDescriptor mod) {
         String shortId = mod.getShortId().replace("-", "");
-        String modId = mod.getModId() == null ? "unknown" : mod.getModId();
+        String modId = mod.getModId() == null ? "unknown" : sanitizeFileToken(mod.getModId());
         return shortId + "_" + modId + ".jar";
+    }
+
+    /**
+     * 部署文件名成分清洗（M04-025）
+     *
+     * modId 来自模组清单（fabric.modjson / mods.toml），可能携带路径
+     * 分隔符、盘符、冒号等 Windows 文件名非法字符，直接拼进部署文件名
+     * 会写出部署子目录之外。白名单保留字母数字与 . _，其余替换 '_'；
+     * 清洗发生时 WARN，全空回退 "unknown"
+     */
+    private String sanitizeFileToken(String raw) {
+        StringBuilder sb = new StringBuilder(raw.length());
+        boolean changed = false;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '.' || c == '_') {
+                sb.append(c);
+            } else {
+                sb.append('_');
+                changed = true;
+            }
+        }
+        if (changed) {
+            logger.warn(LogModule.Deploy,
+                    "modId 含文件名非法字符，部署名已清洗: "
+                            + raw + " -> " + sb);
+        }
+        return sb.length() == 0 ? "unknown" : sb.toString();
     }
 
     /**
@@ -264,7 +308,10 @@ public class ModDeployer {
 
         for (Path child : children) {
             String name = child.getFileName().toString();
-            if (Files.isDirectory(child)) {
+            // M04-008 修复：不跟随符号链接判定——指向外部目录的链接不再
+            // 被当子目录清理，作为部署区内的普通条目删除（只删链接本体）
+            if (Files.isDirectory(child, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    && !Files.isSymbolicLink(child)) {
                 if (LOADER_DIRS.contains(name)) {
                     clearDirectory(child);
                 }
@@ -280,7 +327,10 @@ public class ModDeployer {
     }
 
     /**
-     * 清空目录（保留空目录）
+     * 清空目录内容（目录本身保留）
+     *
+     * M04-024：嵌套子目录按 03 号文档 9.3"递归删除"口径清空，
+     * 不再残留旧版布局的非空子目录
      */
     private void clearDirectory(Path dir) {
         if (dir == null || !Files.exists(dir)) {
@@ -295,16 +345,38 @@ public class ModDeployer {
         }
 
         try (Stream<Path> stream = Files.list(dir)) {
-            stream.forEach(path -> {
-                try {
-                    Files.delete(path);
-                } catch (IOException e) {
-                    logger.warn(LogModule.Deploy,
-                            "删除旧文件失败: " + path.getFileName());
-                }
-            });
+            stream.forEach(this::deleteRecursively);
         } catch (IOException e) {
-            logger.error(LogModule.Deploy, "清理部署目录失败: " + e.getMessage());
+            logger.warn(LogModule.Deploy, "清空部署目录失败: " + dir);
+        }
+    }
+
+    /**
+     * 递归删除一个条目（M04-008 / M04-024）
+     *
+     * 先尝试直接 delete：常规文件、链接、空目录一步完成；
+     * 只有真实挂在本位的非空目录才抛 DirectoryNotEmptyException，
+     * 届时再递归清空内容后删目录。符号链接 / 目录联接（junction）的
+     * Files.delete 只删链接本体、不进入目标，天然不会越界删除部署区
+     * 之外的目录；非空子目录按 03 号文档 9.3"递归删除"口径清空，
+     * 不再残留嵌套旧目录。
+     */
+    private void deleteRecursively(Path path) {
+        try {
+            Files.delete(path);
+        } catch (java.nio.file.DirectoryNotEmptyException nonEmpty) {
+            try (Stream<Path> stream = Files.list(path)) {
+                stream.forEach(this::deleteRecursively);
+            } catch (IOException e) {
+                logger.warn(LogModule.Deploy, "枚举部署子目录失败: " + path);
+            }
+            try {
+                Files.delete(path);
+            } catch (IOException e) {
+                logger.warn(LogModule.Deploy, "删除部署子目录失败: " + path);
+            }
+        } catch (IOException e) {
+            logger.warn(LogModule.Deploy, "删除旧文件失败: " + path);
         }
     }
 }

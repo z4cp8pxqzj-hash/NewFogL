@@ -14,6 +14,8 @@
  *   · 扫描 NewFogL\instances\ 下的所有实例
  *   · 读取、保存、删除实例配置与目录
  *   · 创建实例所需的标准目录结构
+ *   · 集中校验实例名合法性（M09-005：UI 新建/重命名与导入共用
+ *     同一口径，不再各自维护一份宽松版规则）
  *
  * 不负责：
  *   · 实例配置字段的解析细节（由 InstanceConfigIO 负责）
@@ -29,6 +31,7 @@
  * 被依赖：
  *   · main 流程 - 加载实例列表
  *   · pack/PackImporter - 创建新实例
+ *   · UI（VersionSelectPage / InstanceSettingsPage）- 新建与重命名校验
  *
  * 说明：
  *   · 全部方法为静态方法，无需实例化
@@ -43,6 +46,22 @@ namespace NewFogL {
 
     class InstanceManager {
     public:
+        /**
+         * 校验实例名是否合法（M09-005 集中口径）
+         *
+         * @param name 待校验的实例名（应为已 trim 的字符串）
+         * @return 合法返回 true
+         *
+         * 规则：
+         *   · 非空且长度 ≤ 64
+         *   · 不含 " \ / : * ? < > | 与控制字符（< 0x20）
+         *   · 不含 ".."
+         *   · 首尾不是点号或空格（Windows 会静默剥除，造成路径错位）
+         *   · 不是 Windows 保留名（CON/PRN/AUX/NUL/COM1-9/LPT1-9，
+         *     大小写不敏感，按第一个点号前的基名比较）
+         */
+        static bool isValidInstanceName(const std::string& name);
+
         /**
          * 扫描所有实例
          *

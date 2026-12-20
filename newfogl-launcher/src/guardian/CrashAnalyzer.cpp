@@ -136,7 +136,12 @@ namespace NewFogL {
     }
 
     std::string CrashAnalyzer::analyze(const std::string& logFilePath) {
-        std::string content = FileUtil::readFile(logFilePath);
+        // M09-013 修复：此前整文件读入内存后才取末尾 kScanLines 行，
+        // 几十上百 MB 的日志会把内存顶高。现在只从尾部读固定窗口
+        // （kScanLines 所需内容必在窗口内），文件不超窗口时与原行为一致
+        constexpr unsigned long long kAnalyzeWindowBytes = 4ull * 1024 * 1024;
+        std::string content = FileUtil::readFileTail(logFilePath,
+                                                     kAnalyzeWindowBytes);
         if (content.empty()) {
             Logger::instance().warn(kLogModule,
                 "CrashAnalyzer 读取日志失败或为空: " + logFilePath);

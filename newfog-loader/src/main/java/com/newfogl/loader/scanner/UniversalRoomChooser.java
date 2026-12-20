@@ -117,6 +117,11 @@ public final class UniversalRoomChooser {
 
             // 1. 整个模组包以某一家为主时，双清单包跟着主加载器走。
             //    Forge / NeoForge 包里的通用 jar 不应该被塞进 Fabric 房间
+            //    M02-006 口径：两个倾向分支刻意不对称，依据 03 号文档 6.2 节
+            //    "包倾向"条目。跟 Fabric 必须本 jar 拿得出真实入口，否则进了
+            //    Fabric 房间没人补它的依赖；跟 Forge / NeoForge 只要求本 jar
+            //    自己也带该家清单（tags.contains），代价是"Forge 包里带可用
+            //    Fabric 入口的通用 jar"留在 Forge 房间，属文档已声明的取舍
             if (preferred == LoaderTag.FABRIC
                     && fabricRoot != null
                     && hasUsableFabricEntrypoint(zip, fabricRoot)) {
@@ -174,7 +179,9 @@ public final class UniversalRoomChooser {
     private static boolean hasUsableFabricEntrypoint(ZipFile zip, Map<String, Object> root) {
         Map<String, Object> entrypoints = Json.object(root, "entrypoints");
         boolean found = false;
-        for (String group : new String[]{"main", "client", "preLaunch"}) {
+        // M02-016 修复：补齐 Fabric 官方入口组——仅声明 server 入口的
+        // Fabric 包不再被误判"入口不可用"而落进 Forge 房间
+        for (String group : new String[]{"main", "client", "preLaunch", "server"}) {
             for (Object item : Json.array(entrypoints, group)) {
                 String className = null;
                 if (item instanceof String) {
@@ -209,8 +216,11 @@ public final class UniversalRoomChooser {
      * @return 出现返回 true
      */
     private static boolean containsDep(String toml, String modId) {
-        return toml.contains("modId=\"" + modId + "\"")
-                || toml.contains("modId = \"" + modId + "\"");
+        // M02-007 修复：压缩空白并兼容单/双引号两种 TOML 写法，
+        // modId='forge' / modId =  "forge" 不再漏判
+        String flat = toml.replaceAll("\\s+", "");
+        return flat.contains("modId=\"" + modId + "\"")
+                || flat.contains("modId='" + modId + "'");
     }
 
     /**

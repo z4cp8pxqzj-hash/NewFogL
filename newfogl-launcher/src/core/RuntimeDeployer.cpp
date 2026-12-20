@@ -71,12 +71,13 @@ bool jreUsable(const QString& dir, QString* missing = nullptr) {
 }
 
 /**
- * 读取内嵌加载器 jar 的 SHA-1
+ * 读取内嵌加载器目录 jar 的 SHA-1
  *
+ * @param fileName 资源文件名（newfog-loader.jar / newfog-forge-adapter.jar）
  * @return SHA-1；未内嵌或读取失败返回空串
  */
-std::string embeddedLoaderSha() {
-    const QString resource = ":/loader/newfog-loader.jar";
+std::string embeddedLoaderJarSha(const QString& fileName) {
+    const QString resource = QString(":/loader/") + fileName;
     if (!QFileInfo::exists(resource)) return "";
 
     QFile file(resource);
@@ -108,19 +109,40 @@ std::string embeddedRuntimeSha(const QString& name) {
 }
 
 /**
- * 校验加载器 jar
+ * 校验 core 目录里的加载器 jar 与内嵌版本是否一致
  *
- * @return 与内嵌版本一致（或开发期未内嵌）返回 true
+ * 口径（与 07 号文档"兜底必须可见"一致）：
+ *   · 内嵌了：core 目录里必须存在且 SHA-1 一致，否则不一致
+ *   · 未内嵌：按开发期外部 jar 处理，只有 core 目录里也没有才算缺失
+ *     （ForgeRoomLoader 找不到适配 jar 会按 L4 让 Forge 房间崩，
+ *      这里必须提前把缺失说出来，不能让它变成运行期才炸的哑弹）
+ *
+ * @param fileName  jar 文件名
+ * @param detail    输出：缺失或不一致的原因；可为空指针
+ * @return 可用返回 true
  */
-bool loaderUsable() {
-    const std::string expected = embeddedLoaderSha();
-    if (expected.empty()) return true;   // 未内嵌，交给外部 jar
+bool loaderJarUsable(const QString& fileName, QString* detail = nullptr) {
+    if (detail != nullptr) detail->clear();
 
-    const QString target = QString::fromStdString(PathResolver::getNewFogLDir())
-                         + "/core/newfog-loader.jar";
-    if (!QFileInfo::exists(target)) return false;
+    const QString target =
+        QString::fromStdString(PathResolver::getNewFogLDir()) + "/core/" + fileName;
+    const std::string expected = embeddedLoaderJarSha(fileName);
 
-    return Sha1::ofFile(target.toStdString()) == expected;
+    if (expected.empty()) {
+        if (QFileInfo::exists(target)) return true;   // 未内嵌，交给外部 jar
+        if (detail != nullptr) *detail = fileName + " 未内置且 core 目录里也没有";
+        return false;
+    }
+
+    if (!QFileInfo::exists(target)) {
+        if (detail != nullptr) *detail = fileName + " 未释放到 core 目录";
+        return false;
+    }
+    if (Sha1::ofFile(target.toStdString()) != expected) {
+        if (detail != nullptr) *detail = fileName + " 与内置版本不一致";
+        return false;
+    }
+    return true;
 }
 
 /**
@@ -227,13 +249,30 @@ bool deployOne(const QString& runtimeRoot,
         return false;
     }
 
-    // 半成品目录先清掉，再整体改名，避免残留旧文件
-    if (QDir(target).exists()) QDir(target).removeRecursively();
+    // M09-003 修复：目录替换改为"旧目录先让位成 .old → 新目录就位 →
+    // 删 .old"三步——断电时要么旧运行时完整可用、要么新版完整就位，
+    // 不再出现先删后改名两头皆失的窗口；新目录就位失败时把 .old
+    // 改回原名保住旧版
+    const QString oldDir = target + ".old";
+    if (QDir(oldDir).exists()) QDir(oldDir).removeRecursively();
+    bool movedOld = false;
+    if (QDir(target).exists()) {
+        movedOld = QDir().rename(target, oldDir);
+        if (!movedOld) {
+            error = "无法备份旧运行时目录: " + target.toStdString();
+            QDir(tmpDir).removeRecursively();
+            return false;
+        }
+    }
     if (!QDir().rename(tmpDir, target)) {
         error = "无法重命名 " + tmpDir.toStdString() + " 为 " + target.toStdString();
+        if (movedOld) {
+            QDir().rename(oldDir, target);
+        }
         QDir(tmpDir).removeRecursively();
         return false;
     }
+    if (movedOld) QDir(oldDir).removeRecursively();
 
     // 记录内嵌包指纹：下次 exe 升级、内嵌 zip 变化时据此判断是否需要重新释放
     if (!expectedSha.empty()) {
@@ -258,6 +297,10 @@ std::string EnvironmentStatus::summary() const {
     if (!jre17Ok) text += "· JRE 17 缺失、无法运行或缺少必需模块\n";
     if (!jre21Ok) text += "· JRE 21 缺失、无法运行或缺少必需模块\n";
     if (!loaderOk) text += "· NewFog 加载器 jar 缺失或与内置版本不一致\n";
+    if (!adapterOk) {
+        text += "· Forge 部署定位器 jar 缺失或与内置版本不一致"
+                "（Forge 房间的部署区模组无法进官方发现链）\n";
+    }
 
     if (!text.empty() && text.back() == '\n') text.pop_back();
     return text;
@@ -270,9 +313,12 @@ EnvironmentStatus RuntimeDeployer::verify() {
 
     QString lack17;
     QString lack21;
-    status.jre17Ok  = jreUsable(root + "/jre-17", &lack17);
-    status.jre21Ok  = jreUsable(root + "/jre-21", &lack21);
-    status.loaderOk = loaderUsable();
+    QString lackLoader;
+    QString lackAdapter;
+    status.jre17Ok    = jreUsable(root + "/jre-17", &lack17);
+    status.jre21Ok    = jreUsable(root + "/jre-21", &lack21);
+    status.loaderOk   = loaderJarUsable("newfog-loader.jar", &lackLoader);
+    status.adapterOk  = loaderJarUsable("newfog-forge-adapter.jar", &lackAdapter);
 
     if (!lack17.isEmpty()) {
         Logger::instance().warn(kLogModule,
@@ -281,6 +327,12 @@ EnvironmentStatus RuntimeDeployer::verify() {
     if (!lack21.isEmpty()) {
         Logger::instance().warn(kLogModule,
             ("jre-21 缺少模块: " + lack21).toStdString());
+    }
+    if (!lackLoader.isEmpty()) {
+        Logger::instance().warn(kLogModule, "加载器校验: " + lackLoader.toStdString());
+    }
+    if (!lackAdapter.isEmpty()) {
+        Logger::instance().warn(kLogModule, "加载器校验: " + lackAdapter.toStdString());
     }
 
     Logger::instance().debug(kLogModule,
@@ -300,22 +352,33 @@ bool RuntimeDeployer::ensureDeployed(std::string& error) {
     return true;
 }
 
-bool RuntimeDeployer::ensureLoaderDeployed(std::string& error) {
-    const QString resource = ":/loader/newfog-loader.jar";
+namespace {
+
+/**
+ * 释放单个内嵌加载器 jar 到 NewFogL\core
+ *
+ * @param fileName  jar 文件名（同时也是 core 目录里的目标名）
+ * @param error     失败原因
+ * @return 成功或无需释放返回 true
+ */
+bool deployOneLoaderJar(const QString& fileName, std::string& error) {
+    const QString resource = QString(":/loader/") + fileName;
     if (!QFileInfo::exists(resource)) {
         Logger::instance().warn(kLogModule,
-            "未内置 NewFog 加载器 jar，跳过释放（开发期请直接放置 NewFogL\\core\\newfog-loader.jar）");
+            "未内置 " + fileName.toStdString()
+            + "，跳过释放（开发期请直接放置 NewFogL\\core\\"
+            + fileName.toStdString() + "）");
         return true;
     }
 
     const QString coreDir =
         QString::fromStdString(PathResolver::getNewFogLDir()) + "/core";
-    const QString target = coreDir + "/newfog-loader.jar";
+    const QString target = coreDir + "/" + fileName;
 
     // 读一遍内嵌内容，既用于比对也用于确认真实存在
     QFile embedded(resource);
     if (!embedded.open(QIODevice::ReadOnly)) {
-        error = "无法读取内置 NewFog 加载器 jar";
+        error = "无法读取内置 " + fileName.toStdString();
         return false;
     }
     const QByteArray bytes = embedded.readAll();
@@ -340,7 +403,7 @@ bool RuntimeDeployer::ensureLoaderDeployed(std::string& error) {
     QFile::setPermissions(tmp, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     QFile::remove(tmp);
     if (!QFile::copy(resource, tmp)) {
-        error = "无法写出 NewFog 加载器临时文件: " + tmp.toStdString();
+        error = "无法写出加载器临时文件: " + tmp.toStdString();
         return false;
     }
 
@@ -350,13 +413,24 @@ bool RuntimeDeployer::ensureLoaderDeployed(std::string& error) {
     QFile::setPermissions(target, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     QFile::remove(target);
     if (!QFile::rename(tmp, target)) {
-        error = "无法写入 NewFog 加载器: " + target.toStdString();
+        error = "无法写入加载器 jar: " + target.toStdString();
         QFile::remove(tmp);
         return false;
     }
 
     Logger::instance().info(kLogModule,
-        ("NewFog 加载器 jar 已释放: " + target.toStdString()));
+        ("加载器 jar 已释放: " + target.toStdString()));
+    return true;
+}
+
+}  // namespace
+
+bool RuntimeDeployer::ensureLoaderDeployed(std::string& error) {
+    // loader 本体与 Forge 部署定位器适配 jar 必须成对释放：
+    // ForgeRoomLoader 按 loader 的 code source 同级目录找适配 jar，
+    // 缺失按 L4 上抛（07 号文档 1.5 节），所以这里任何一个写失败都返回 false
+    if (!deployOneLoaderJar("newfog-loader.jar", error)) return false;
+    if (!deployOneLoaderJar("newfog-forge-adapter.jar", error)) return false;
     return true;
 }
 
@@ -526,7 +600,8 @@ bool RuntimeDeployer::repairAll(std::string& error,
     report(50, "释放运行环境 jre-21");
     if (!deployOne(root, "jre-21", !before.jre21Ok, error)) return false;
     report(85, "释放 NewFog 加载器");
-    if (!before.loaderOk && !ensureLoaderDeployed(error)) return false;
+    // 两个加载器 jar 成对补：只补 loader 会让 Forge 房间在运行期按 L4 崩
+    if ((!before.loaderOk || !before.adapterOk) && !ensureLoaderDeployed(error)) return false;
 
     report(95, "复核自带环境");
     const EnvironmentStatus after = verify();

@@ -23,6 +23,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   · 写计划文件（由启动器侧的 LaunchStage 负责）
  *   · 生成代理 jar（由 AgentJarWriter 负责）
  *
+ * 失败口径（07 号文档补充文档-2 1.5 节 L4 + "注入失败即中止"拍板）：
+ *   · 挂载属性已注入但计划文件缺失、或挂载过程抛任何异常，
+ *     都按 L4 处理：完整堆栈到 stderr、退出码 5、立即中止
+ *   · 不允许静默降级成"宿主照常启动、额外房间没挂载"的假成功
+ *
  * 被依赖：
  *   · AgentJarWriter - 生成的 MANIFEST 里把 Premain-Class 指向本类
  *
@@ -39,6 +44,9 @@ public final class HostAgent {
 
     /** 计划文件路径的系统属性名 */
     public static final String PLAN_PROPERTY = "newfogl.plan";
+
+    /** L4 内部错误的进程退出码（07 号文档 1.5 节、第二部分退出码对照表） */
+    private static final int EXIT_L4_INTERNAL = 5;
 
     /** 原版主类的内部名，等它被加载就说明宿主初始化完成了 */
     private static final String MAIN_CLASS_INTERNAL = "net/minecraft/client/main/Main";
@@ -65,7 +73,13 @@ public final class HostAgent {
 
         Path planFile = Path.of(plan);
         if (!Files.isRegularFile(planFile)) {
-            System.out.println(PREFIX + "计划文件不存在，宿主不挂载额外房间: " + planFile);
+            // 挂载属性已注入但计划文件缺失 = 挂载链注入失败。07 号文档
+            // 1.5 节："由我们自己写出的文件读不回来"属 L4。按拍板口径
+            // "注入失败即中止"：原因到 stderr、退出码 5、立即中止，
+            // 不让宿主在"额外房间没挂载"的假成功状态下启动
+            System.err.println(PREFIX + "FATAL 计划文件不存在，无法挂载额外房间，"
+                    + "按 L4 中止（退出码 5）: " + planFile);
+            System.exit(EXIT_L4_INTERNAL);
             return;
         }
 
@@ -124,8 +138,15 @@ public final class HostAgent {
                         System.out.println(PREFIX + "宿主模式下没有需要挂载的房间");
                     }
                 } catch (Throwable t) {
-                    // 挂载失败不能拖垮游戏：宿主本身仍要能正常启动
-                    System.out.println(PREFIX + "宿主挂载失败: " + t);
+                    // M07-001 修复：计划 / 审批单 / 映射等由我们写出的
+                    // 产物读不回来、挂载接线缺口，按 07 号文档 1.5 节
+                    // 均属 L4——完整堆栈到 stderr、退出码 5、立即中止。
+                    // 旧实现只打一行 toString 继续跑，把"额外房间没挂上"
+                    // 藏进正常启动的假象。按拍板口径"注入失败即中止"
+                    System.err.println(PREFIX + "FATAL 宿主挂载额外房间失败，"
+                            + "按 L4 中止（退出码 5）: " + t);
+                    t.printStackTrace(System.err);
+                    System.exit(EXIT_L4_INTERNAL);
                 }
             }, "NewFog-Host-Attach");
             worker.setDaemon(true);

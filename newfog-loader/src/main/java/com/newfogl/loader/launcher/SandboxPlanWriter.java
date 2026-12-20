@@ -467,7 +467,13 @@ public final class SandboxPlanWriter {
                 case '\n': sb.append("\\n"); break;
                 case '\r': sb.append("\\r"); break;
                 case '\t': sb.append("\\t"); break;
-                default:   sb.append(c);
+                // M04-016 修复：其余 C0 控制字符统一转义为反斜杠 u 加 4 位十六进制
+                default:
+                    if (c < 0x20) {
+                        sb.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
             }
         }
         return sb.toString();

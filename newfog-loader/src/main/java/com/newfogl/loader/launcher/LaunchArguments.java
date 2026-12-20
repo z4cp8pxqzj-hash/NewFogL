@@ -111,6 +111,14 @@ public final class LaunchArguments {
             String token = args[i];
             String value = (i + 1 < args.length) ? args[i + 1] : null;
 
+            // M04-023 修复：需值参数后紧跟另一个旗标说明漏了取值，
+            // 按参数错误中止——否则会把旗标名吞成值、还吞掉下一个参数；
+            // 取值缺失仍留给 requireValue 按原有必填口径处理
+            if (isValuedToken(token) && value != null && value.startsWith("--")) {
+                throw new IllegalArgumentException(
+                        "参数缺少取值: " + token + "（下一个是参数名 " + value + "）");
+            }
+
             switch (token) {
                 case "--instance":
                     instance = value; i++; break;
@@ -182,6 +190,31 @@ public final class LaunchArguments {
     private static void requireValue(String name, String value) {
         if (value == null || value.isEmpty()) {
             throw new IllegalArgumentException("缺少必填参数: " + name);
+        }
+    }
+
+    /**
+     * 是否为需要取值的参数（M04-023）
+     *
+     * 与 switch 解析分支保持同步：新增需值参数时同步登记
+     */
+    private static boolean isValuedToken(String token) {
+        switch (token) {
+            case "--instance":
+            case "--mods-dir":
+            case "--cache-dir":
+            case "--versions-dir":
+            case "--config":
+            case "--log-file":
+            case "--mc-dir":
+            case "--player-name":
+            case "--uuid":
+            case "--access-token":
+            case "--user-type":
+            case "--game-java":
+                return true;
+            default:
+                return false;
         }
     }
 }

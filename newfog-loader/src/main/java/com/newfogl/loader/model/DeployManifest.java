@@ -1,6 +1,7 @@
 package com.newfogl.loader.model;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -17,6 +18,10 @@ import java.util.List;
  *   · 执行部署（由 ModDeployer 负责）
  *   · 计算哈希（由 FingerprintGenerator 负责）
  *
+ * 集合口径（M01-005 修复，依据 01 号审计 M01-005、03 号文档 5.5 节）：
+ *   · getMappings 返回不可变视图，外部增删会抛 UnsupportedOperationException
+ *   · 追加映射走 addMapping；setMappings 拒绝 null 并做防御性拷贝
+ *
  * 被依赖：
  *   · ModDeployer - 部署完成后写入
  *   · DeployManifestWriter - 序列化为 JSON
@@ -30,11 +35,20 @@ public class DeployManifest {
     }
 
     public List<Mapping> getMappings() {
-        return mappings;
+        return Collections.unmodifiableList(mappings);
     }
 
     public void setMappings(List<Mapping> mappings) {
-        this.mappings = mappings;
+        if (mappings == null) {
+            throw new IllegalArgumentException("DeployManifest.mappings 不允许为 null");
+        }
+        this.mappings = new ArrayList<>(mappings);
+    }
+
+    public void addMapping(Mapping mapping) {
+        if (mapping != null) {
+            this.mappings.add(mapping);
+        }
     }
 
     /**

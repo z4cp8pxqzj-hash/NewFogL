@@ -85,7 +85,10 @@ public class CacheValidator {
                 Files.createDirectories(cacheDir);
             }
             Path fingerprintPath = cacheDir.resolve(FINGERPRINT_FILE);
-            Files.writeString(fingerprintPath, fingerprint, StandardCharsets.UTF_8);
+            // M04-005：指纹封存改原子写——半截指纹会按无缓存处理走全量
+            // 部署（安全方向但丢性能），原子写保证要么旧指纹要么新指纹
+            com.newfogl.loader.util.AtomicFiles.writeString(fingerprintPath, fingerprint,
+                    StandardCharsets.UTF_8);
         } catch (IOException e) {
             // 写入失败不影响主流程
         }

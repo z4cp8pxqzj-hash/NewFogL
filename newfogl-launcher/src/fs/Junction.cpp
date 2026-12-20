@@ -69,6 +69,46 @@ namespace NewFogL {
         constexpr const wchar_t* kDevicePrefix = L"\\??\\";
 
         /**
+         * 取路径的规范绝对形态（M09-022）
+         *
+         * 优先 GetFinalPathNameByHandleW（FILE_NAME_NORMALIZED 能解析
+         * 8.3 短名、统一大小写基准备），目录被占用时用只读探测；
+         * 打不开时退化为字符串级规范化（剥 \\?\ 前缀与尾部反斜杠）
+         *
+         * @param utf8Path UTF-8 路径
+         * @return 用于不区分大小写比较的宽字符路径
+         */
+        std::wstring normalizeForCompare(const std::string& utf8Path) {
+            std::wstring w = utf8ToWide(utf8Path);
+            while (w.size() > 3 && w.back() == L'\\') {
+                w.pop_back();
+            }
+
+            HANDLE h = CreateFileW(
+                w.c_str(), 0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                wchar_t finalBuf[1024] = {};
+                const DWORD len = GetFinalPathNameByHandleW(
+                    h, finalBuf, 1024, FILE_NAME_NORMALIZED);
+                CloseHandle(h);
+                if (len > 0 && len < 1024) {
+                    std::wstring finalPath(finalBuf, len);
+                    if (finalPath.rfind(L"\\\\?\\", 0) == 0) {
+                        finalPath = finalPath.substr(4);
+                    }
+                    while (finalPath.size() > 3 && finalPath.back() == L'\\') {
+                        finalPath.pop_back();
+                    }
+                    return finalPath;
+                }
+            }
+            return w;
+        }
+
+        /**
          * 把宽字符串转成 UTF-8 std::string
          *
          * @param wstr 宽字符串
@@ -331,7 +371,11 @@ namespace NewFogL {
             return false;
         }
 
-        return _stricmp(narrow.c_str(), target.c_str()) == 0;
+        // M09-022 修复：直接 _stricmp 会被尾反斜杠、8.3 短名等等价
+        // 路径写法误判成"指向错误"而重建 Junction，带来无谓迁移。
+        // 双方先各取一次规范绝对形态再比较
+        return _wcsicmp(normalizeForCompare(narrow).c_str(),
+                        normalizeForCompare(target).c_str()) == 0;
     }
 
 }

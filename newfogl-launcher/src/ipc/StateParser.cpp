@@ -104,6 +104,8 @@ namespace NewFogL {
         if (stage == "CACHE_MISS")      return LoaderState::CACHE_MISS;
         if (stage == "PLAN_READY")      return LoaderState::PLAN_READY;
         if (stage == "ABORT")           return LoaderState::ABORT;
+        // Java 管线在返回退出码 9 前发出，参数为游戏原始退出码（M09-026）
+        if (stage == "GAME_EXIT")       return LoaderState::GAME_EXIT;
         if (stage == "PROGRESS")        return LoaderState::PROGRESS;
         if (stage == "ESTIMATE")        return LoaderState::ESTIMATE;
 
@@ -132,6 +134,7 @@ namespace NewFogL {
             case LoaderState::CACHE_MISS:      return "缓存失效";
             case LoaderState::PLAN_READY:      return "启动计划已就绪";
             case LoaderState::ABORT:           return "中止";
+            case LoaderState::GAME_EXIT:       return "游戏已退出";
             case LoaderState::PROGRESS:        return "进度";
             case LoaderState::ESTIMATE:        return "预计时间";
             case LoaderState::UNKNOWN:         return "未知状态";

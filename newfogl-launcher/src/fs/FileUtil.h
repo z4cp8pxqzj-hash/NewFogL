@@ -147,6 +147,20 @@ namespace NewFogL {
         static std::string readFile(const std::string& path);
 
         /**
+         * 读取文件尾部（最多 maxBytes）
+         *
+         * M09-013：给"只关心末尾内容的解析器"（崩溃日志分析等）用，
+         * 避免大文件整读进内存
+         *
+         * @param path    文件路径
+         * @param maxBytes 最多读取的字节数
+         * @return 文件尾部内容；文件不大于 maxBytes 时返回全文；
+         *         大小查询失败时退回整读，打开失败返回空串
+         */
+        static std::string readFileTail(const std::string& path,
+                                        unsigned long long maxBytes);
+
+        /**
          * 写入文件（覆盖式）
          *
          * 文档依据：04 号文档 6.1 节

@@ -37,11 +37,13 @@ public class ForgeParser {
     private static final String MODS_TOML = "META-INF/mods.toml";
     private static final String NEOFORGE_MODS_TOML = "META-INF/neoforge.mods.toml";
 
+    // M02-008 修复：键字符集放宽为字母数字加连字符、点号——TOML 键
+    // 允许 displayTest-Url 这类写法，\w+ 会整体漏掉该字段
     private static final Pattern STRING_KV =
-            Pattern.compile("(\\w+)\\s*=\\s*[\"']([^\"']*)[\"']");
+            Pattern.compile("([\\w.\\-]+)\\s*=\\s*[\"']([^\"']*)[\"']");
 
     private static final Pattern BOOL_KV =
-            Pattern.compile("(\\w+)\\s*=\\s*(true|false)");
+            Pattern.compile("([\\w.\\-]+)\\s*=\\s*(true|false)");
 
     // 标准 [[mods]] 块
     private static final Pattern MODS_BLOCK =
@@ -92,7 +94,10 @@ public class ForgeParser {
             // 清单缺失或为空时（Forge LIBRARY 包只有 MANIFEST 的 FMLModType），
             // 真正的 mod 全在 META-INF/jarjar 里，必须照样扫一遍，
             // 否则嵌套 modId 丢失，依赖检查会误报缺失
-            mod.getBundledModIds().addAll(NestedJarScanner.scan(zip));
+            // M01-005 修复：getter 已是不可变视图，嵌套 modId 走受控添加方法
+            for (String bundled : NestedJarScanner.scan(zip)) {
+                mod.addBundledModId(bundled);
+            }
 
             // 清单缺失时外层 modId 一直是 null，依赖检查会把它的依赖
             // （如 braziliandelight → kotlinforforge）误报为缺失。
@@ -174,7 +179,7 @@ public class ForgeParser {
             String value = kv.group(2);
             if (alias) {
                 if ("modId".equals(key)) {
-                    mod.getAliasModIds().add(value);
+                    mod.addAliasModId(value);
                 }
                 continue;
             }
@@ -195,6 +200,11 @@ public class ForgeParser {
     }
 
     private static void parseDependenciesBlocks(String toml, ModDescriptor mod) {
+        // M02-008 修复：同一 modId 出现在多个 [[dependencies.xxx]] 块时
+        // 不再重复登记，避免下游重复校验；硬依赖优先于软依赖
+        java.util.Set<String> seenHard = new java.util.HashSet<>();
+        java.util.Set<String> seenSoft = new java.util.HashSet<>();
+
         Matcher blockMatcher = DEPS_BLOCK.matcher(toml);
         while (blockMatcher.find()) {
             String block = blockMatcher.group(1);
@@ -246,11 +256,18 @@ public class ForgeParser {
                     continue;
                 }
 
-                Dependency dep = new Dependency(modId, versionRange, mandatory, side);
+                // M02-008 修复：依赖块缺 versionRange 时按 "*" 兜底，
+                // 不再把 null 区间塞给下游版本谓词
+                Dependency dep = new Dependency(modId,
+                        versionRange == null ? "*" : versionRange, mandatory, side);
                 if (mandatory) {
-                    mod.getHardDeps().add(dep);
+                    if (seenHard.add(modId)) {
+                        mod.addHardDep(dep);
+                    }
                 } else {
-                    mod.getSoftDeps().add(dep);
+                    if (!seenHard.contains(modId) && seenSoft.add(modId)) {
+                        mod.addSoftDep(dep);
+                    }
                 }
             }
         }

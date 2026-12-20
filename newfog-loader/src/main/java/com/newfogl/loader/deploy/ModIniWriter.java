@@ -84,8 +84,9 @@ public final class ModIniWriter {
         try {
             List<String> lines = collectSourceEntries(modsDir, byJarName);
             Files.createDirectories(target.getParent());
-            Files.writeString(target, String.join("\n", lines) + "\n",
-                    StandardCharsets.UTF_8);
+            // M04-005：mod.ini 改原子写，避免半截表单
+            com.newfogl.loader.util.AtomicFiles.writeString(target,
+                    String.join("\n", lines) + "\n", StandardCharsets.UTF_8);
             logger.info(LogModule.Deploy,
                     "mod.ini 已写入: " + target + " (" + lines.size() + " 条)");
         } catch (IOException e) {

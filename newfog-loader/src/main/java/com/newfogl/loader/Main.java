@@ -90,6 +90,15 @@ public final class Main {
                 }
             }
             System.err.println("[ERROR] [Launcher] " + message);
+            // M01-001 修复：L4 内部错误按规范输出完整堆栈到 stderr
+            //（docs/07 §1.5 L4、docs/03 §14.2），只有"类名+消息"时
+            // 线上无法定位。堆栈输出同样包在兜底 try 里：OOM 边缘下
+            // getStackTrace 可能再次分配失败，失败不影响退出码 5 的收敛
+            try {
+                t.printStackTrace();
+            } catch (Throwable ignored) {
+                // 连堆栈都取不出来，保留上面的消息行即可
+            }
             exitCode = EXIT_INTERNAL_ERROR;
         } finally {
             if (logger != null) {

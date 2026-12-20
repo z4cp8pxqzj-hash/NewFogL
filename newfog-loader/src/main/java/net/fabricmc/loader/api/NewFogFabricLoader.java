@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -38,6 +39,11 @@ import java.util.function.Consumer;
  *   · 放在 net.fabricmc.loader.api 包内，保证与接口一起由同一个
  *     父加载器提供，模组侧不会看到第二份实现
  *   · 单例只在这里创建一次
+ *   · 边界（M07-004，11 号文档 2.7 硬标准 4）：本桩是进程级单例，
+ *     容器表与入口表不带房间维度，跨房间查询会聚合全部自研房间。
+ *     同 modId 后写覆盖与入口跨房间聚合都会打印计数与样例，不静默发生。
+ *     "按调用方类加载器选视图"的完整隔离留到后续阶段，当前不得对外宣称
+ *     "模组看到的容器视图是按房间隔离的"
  *
  * @author NewFogL
  * @since 1.0.0
@@ -55,7 +61,16 @@ final class NewFogFabricLoader implements FabricLoader {
             new CopyOnWriteArrayList<>();
 
     private Path gameDir = Path.of(".");
+    // M07-006：恒为 CLIENT，专用服务端房间未支持；出现时由计划注入
     private final EnvType envType = EnvType.CLIENT;
+
+    /**
+     * 游戏版本（M07-009）
+     *
+     * 由 GameBootstrap 启动期按沙盒计划 gameVersion 注入，
+     * 未注入前回退内置默认 1.20.1
+     */
+    private volatile String gameVersion = "1.20.1";
 
     /** 已解析到的游戏实例；游戏构造完成后才有值 */
     private volatile Object gameInstance;
@@ -65,6 +80,49 @@ final class NewFogFabricLoader implements FabricLoader {
 
     /** 名字空间映射查询器；未安装时按"运行时即官方名"处理类名 */
     private volatile MappingResolver mappingResolver = new IdentityMappingResolver();
+
+    /** 入口类加载失败的条数与已打印样例数（11.1 第 4 条：兜底必须计数 + 前 5 样例） */
+    private final AtomicInteger entrypointLoadFailures = new AtomicInteger();
+
+    /** modId 跨房间覆盖的条数（同上） */
+    private final AtomicInteger modIdConflicts = new AtomicInteger();
+
+    /** 入口类加载失败最多打印的样例条数 */
+    private static final int FAILURE_SAMPLES = 5;
+
+    /**
+     * 记录一条"入口类加载失败"
+     *
+     * 说明：
+     *   · 计数全部累加，样例只打前 5 条，末尾补一行总数，避免模组多时刷屏
+     *   · 模组侧缺前置属 L2；接线/隔离嫌疑属 L4 候选，留给 LoadOrderRecorder
+     *     与日志分级判断，这里不吞也不降级成"正常缺席"
+     *
+     * @param entrypoint 失败的入口登记项
+     * @param error     加载异常
+     */
+    private void reportEntrypointLoadFailure(RegisteredEntrypoint entrypoint, Throwable error) {
+        int total = entrypointLoadFailures.incrementAndGet();
+        if (total <= FAILURE_SAMPLES) {
+            System.out.println("[NewFog] 入口类加载失败（跳过） mod="
+                    + entrypoint.provider.getMetadata().getId()
+                    + " key=" + entrypoint.key
+                    + " 类=" + entrypoint.className
+                    + " 异常=" + error.getClass().getName() + ": " + error.getMessage());
+        } else if (total == FAILURE_SAMPLES + 1) {
+            System.out.println("[NewFog] 入口类加载失败样例已打印 "
+                    + FAILURE_SAMPLES + " 条，其余继续计数");
+        }
+    }
+
+    /**
+     * 入口类加载失败的累计条数
+     *
+     * @return 累计失败数
+     */
+    int entrypointLoadFailureCount() {
+        return entrypointLoadFailures.get();
+    }
 
     private NewFogFabricLoader() {
     }
@@ -93,8 +151,9 @@ final class NewFogFabricLoader implements FabricLoader {
 
     @Override
     public String getRawGameVersion() {
-        // 沙盒计划只跑一个游戏版本，运行时版本在部署阶段已确定
-        return "1.20.1";
+        // M07-009 修复：改由沙盒计划 gameVersion 注入，
+        // 模组按版本门槛判断时不再恒拿 1.20.1
+        return gameVersion;
     }
 
     @Override
@@ -202,8 +261,10 @@ final class NewFogFabricLoader implements FabricLoader {
             final Class<?> type;
             try {
                 type = Class.forName(entrypoint.className, false, entrypoint.loader);
-            } catch (Throwable ignored) {
-                // 类缺失或加载失败：这条入口不可用，不进入结果集
+            } catch (Throwable t) {
+                // M07-012 修复：入口从结果里无声消失等于"入口失败无痕迹"。
+                // 按 11.1 第 4 条兜底必须计数并给前 5 条样例（07 号文档 1.5 节）
+                reportEntrypointLoadFailure(entrypoint, t);
                 continue;
             }
             if (!entrypointClass.isAssignableFrom(type)) {
@@ -239,8 +300,22 @@ final class NewFogFabricLoader implements FabricLoader {
     @Override
     public synchronized void newfoglRegister(Path gameDir,
                                              Collection<ModContainer> containers) {
+        newfoglRegister(gameDir, containers, null);
+    }
+
+    /**
+     * 全量注册入口（M07-009 扩参）
+     *
+     * gameVersion 由沙盒计划注入；null 时维持已注入值（默认 1.20.1）
+     */
+    public synchronized void newfoglRegister(Path gameDir,
+                                             Collection<ModContainer> containers,
+                                             String gameVersion) {
         if (gameDir != null) {
             this.gameDir = gameDir;
+        }
+        if (gameVersion != null && !gameVersion.isEmpty()) {
+            this.gameVersion = gameVersion;
         }
         if (containers == null) {
             return;
@@ -248,9 +323,55 @@ final class NewFogFabricLoader implements FabricLoader {
         for (ModContainer container : containers) {
             String id = container.getMetadata().getId();
             if (id != null && !id.isEmpty()) {
+                // M07-004：容器表是进程级、不带房间维度，同 modId 会被后注册的
+                // 房间覆盖。跨加载器重复本该由预检红线5 拦住，走到这里说明
+                // 那一关漏了：按 11.1 第 4 条计数并给前 5 样例，不静默覆盖
+                ModContainer previous = mods.get(id);
+                if (previous != null) {
+                    reportModIdConflict(id, previous, container);
+                }
                 mods.put(id, container);
             }
         }
+    }
+
+    /**
+     * 记录一次"同 modId 跨房间覆盖"
+     *
+     * @param id        冲突的 modId
+     * @param previous  已登记的容器
+     * @param incoming  将要覆盖它的容器
+     */
+    private void reportModIdConflict(String id, ModContainer previous, ModContainer incoming) {
+        int total = modIdConflicts.incrementAndGet();
+        if (total <= FAILURE_SAMPLES) {
+            System.out.println("[NewFog] modId 跨房间冲突 mod=" + id
+                    + " 已登记来源=" + originOf(previous)
+                    + " 覆盖来源=" + originOf(incoming));
+        } else if (total == FAILURE_SAMPLES + 1) {
+            System.out.println("[NewFog] modId 冲突样例已打印 "
+                    + FAILURE_SAMPLES + " 条，其余继续计数");
+        }
+    }
+
+    /**
+     * 容器的可辨认来源，用于冲突日志
+     *
+     * @param container 模组容器
+     * @return 描述文本
+     */
+    private static String originOf(ModContainer container) {
+        Object origin = container.getOrigin();
+        return origin == null ? "未知" : String.valueOf(origin);
+    }
+
+    /**
+     * modId 跨房间冲突的累计条数
+     *
+     * @return 累计冲突数
+     */
+    int modIdConflictCount() {
+        return modIdConflicts.get();
     }
 
     @Override

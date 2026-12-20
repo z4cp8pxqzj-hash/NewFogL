@@ -331,7 +331,9 @@ public final class MultiVersionReport {
                 ? ""
                 : mod.getDisplayName();
         dependent.jarFile = safe(mod.getJarFileName());
-        dependent.range = decodeUnicode(dependency.getVersionRange());
+        // M03-010：下沉 util.UnicodeDecoder 后单份维护；null → "*" 兜底仍在下方
+        dependent.range = com.newfogl.loader.util.UnicodeDecoder.decode(
+                dependency.getVersionRange());
         if (dependent.range == null || dependent.range.isEmpty()) {
             dependent.range = "*";
         }
@@ -508,37 +510,6 @@ public final class MultiVersionReport {
             }
         }
         sb.append('"');
-        return sb.toString();
-    }
-
-    /**
-     * 还原 JSON 里的四位十六进制转义
-     *
-     * @param input 原始文本
-     * @return 还原后的文本
-     */
-    private static String decodeUnicode(String input) {
-        if (input == null) {
-            return "";
-        }
-
-        StringBuilder sb = new StringBuilder();
-        int i = 0;
-        while (i < input.length()) {
-            char c = input.charAt(i);
-            if (c == '\\' && i + 5 < input.length() && input.charAt(i + 1) == 'u') {
-                try {
-                    int code = Integer.parseInt(input.substring(i + 2, i + 6), 16);
-                    sb.append((char) code);
-                    i += 6;
-                    continue;
-                } catch (NumberFormatException e) {
-                    // 不是合法转义，按原样保留
-                }
-            }
-            sb.append(c);
-            i++;
-        }
         return sb.toString();
     }
 

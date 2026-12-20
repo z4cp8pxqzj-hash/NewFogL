@@ -53,6 +53,11 @@ public final class ResolveStage {
         public ResolveException(String message) {
             super(message);
         }
+
+        /** M03-011 修复：保留原始异常的异常链构造器 */
+        public ResolveException(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     /**
@@ -86,7 +91,8 @@ public final class ResolveStage {
             logPriority(context, mods);
             return new Result(sorted.getSorted(), groups);
         } catch (RuntimeException e) {
-            throw new ResolveException("依赖解析异常: " + e.getMessage());
+            // M03-011 修复：保留异常链，上层才能看到堆栈与原始类型
+            throw new ResolveException("依赖解析异常: " + e.getMessage(), e);
         }
     }
 
@@ -126,6 +132,16 @@ public final class ResolveStage {
                             "硬依赖未在包内: " + dep.getModId());
                     continue;
                 }
+                if (target.equals(mod.getShortId())) {
+                    // M03-001 修复：模组硬依赖自身属元数据坏数据——
+                    // 自环边会让节点入度恒为正而无法入序，而 Tarjan 只回
+                    // size>1 的分量，节点会被静默漏出加载顺序。
+                    // DependencyGraph.addEdge 已忽略自环边，这里 WARN 留痕
+                    context.logger.warn(LogModule.Resolver,
+                            "模组硬依赖自身，已忽略该依赖边: " + target
+                                    + "（modId: " + mod.getModId() + "）");
+                    continue;
+                }
                 graph.addEdge(target, mod.getShortId());
             }
         }
@@ -146,6 +162,9 @@ public final class ResolveStage {
             line.append(entry.getKey().name()).append('=').append(entry.getValue());
         }
         context.logger.info(LogModule.Resolver, "加载器统计: " + line);
+        // M03-007 口径说明：sort() 固定返回 FORGE/NEOFORGE/FABRIC 三项，
+        // 计数为 0 的加载器也在列；当前仅日志展示，若未来下游改为消费
+        // 该列表决定沙盒创建顺序，需自行过滤零计数项
         context.logger.info(LogModule.Resolver,
                 "加载器优先级: " + LoaderPrioritySorter.sort(mods));
     }

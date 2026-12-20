@@ -58,6 +58,10 @@ namespace NewFogL {
      *   · CACHE_MISS      - 指纹不一致或无缓存，需要重新部署
      *   · PLAN_READY      - 启动计划已生成，参数为脚本路径
      *   · ABORT           - 中止，参数为原因
+     *   · GAME_EXIT       - 游戏进程已退出，参数为原始退出码
+     *                       （Java LoaderPipeline 返回 9 之前发出；
+     *                       M09-026 修复：此前该阶段归 UNKNOWN，游戏原始
+     *                       退出码在 STATE 协议层丢失）
      *   · UNKNOWN         - 非 [STATE] 行，或阶段名无法识别
      */
     enum class LoaderState {
@@ -79,6 +83,7 @@ namespace NewFogL {
         CACHE_MISS,
         PLAN_READY,
         ABORT,
+        GAME_EXIT,
         PROGRESS,
         ESTIMATE,
         UNKNOWN

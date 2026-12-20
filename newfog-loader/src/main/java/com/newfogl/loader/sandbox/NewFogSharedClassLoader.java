@@ -97,9 +97,15 @@ public class NewFogSharedClassLoader extends ClassLoader {
     /** 运行期审批关卡；为 null 表示本次不启用审批 */
     private final RuntimeApprovalGate approvalGate;
 
-    /** 打开的共享层 jar，按 URL 缓存，避免每读一个类都重新打开 */
+    /**
+     * 打开的共享层 jar，按 URL 缓存，避免每读一个类都重新打开
+     *
+     * M05-001 修复：registerAsParallelCapable 已开启，多线程会并发
+     * 走 readFrom；HashMap 并发 put 会丢条目甚至损坏表结构，改用
+     * ConcurrentHashMap
+     */
     private final java.util.Map<String, java.util.zip.ZipFile> jarCache =
-            new java.util.HashMap<>();
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
      * @param sharedName 日志名，建议使用 NewFogSharedClassLoader-1
@@ -170,6 +176,15 @@ public class NewFogSharedClassLoader extends ClassLoader {
         return approvalGate == null ? List.of() : approvalGate.rejectSamples();
     }
 
+    /**
+     * 无基线放行样例（M05-005，11 号文档 3.2 / 3.6 节）
+     *
+     * @return 最多 20 条；未启用审批返回空列表
+     */
+    public List<String> approvalExemptSamples() {
+        return approvalGate == null ? List.of() : approvalGate.exemptSamples();
+    }
+
     public String getSharedName() {
         return sharedName;
     }
@@ -222,6 +237,21 @@ public class NewFogSharedClassLoader extends ClassLoader {
     public boolean isShared(String className) {
         return isSharedClass(className)
                 || (className != null && whitelist.contains(className));
+    }
+
+    /**
+     * 某个包是否已由共享层定义
+     *
+     * M05-007 修复：环境加载器定义类前用它做同包跨层检测——同一包名
+     * 的类同时落在共享层与环境层时，跨加载器访问包私有成员会
+     * IllegalAccessError。规划侧已按签名闭包处理，这里给运行期提供
+     * "谁在跨层"的可见性（观测，不拒绝）
+     *
+     * @param packageName 点分包名
+     * @return 共享层已定义该包返回 true
+     */
+    public boolean isPackageDefined(String packageName) {
+        return packageName != null && getDefinedPackage(packageName) != null;
     }
 
     /**
@@ -307,8 +337,10 @@ public class NewFogSharedClassLoader extends ClassLoader {
     /** Fabric 房间加载器；net.fabricmc.* 优先由它解析（官方 fabric-loader 在那里） */
     private volatile ClassLoader fabricRoom;
 
-    /** Forge 变换件管线；仅 Forge 房间激活时注入，Fabric 房间保持 null */
-    private volatile newfogl.forgeroom.ForgeTransformPipeline forgePipeline;
+    /** Forge 变换件管线句柄；仅 Forge 房间激活时注入，Fabric 房间保持 null。
+     *  管线类由 BOOT 侧子加载器定义（官方类型只在 BOOT 层可见），这里只持
+     *  Object 句柄，调用点用反射（11 号文档 3.11 节） */
+    private volatile Object forgePipeline;
 
     /**
      * 登记 Forge 变换件管线
@@ -321,9 +353,11 @@ public class NewFogSharedClassLoader extends ClassLoader {
      *
      * @param pipeline Forge 变换件管线；null 表示不启用
      */
-    public void setForgePipeline(newfogl.forgeroom.ForgeTransformPipeline pipeline) {
+    public void setForgePipeline(Object pipeline) {
         this.forgePipeline = pipeline;
-    }    /**
+    }
+
+    /**
      * 登记 Fabric 房间加载器
      *
      * 用途：原版类由共享父定义，但混入进原版的代码会引用 net.fabricmc.*；
@@ -463,9 +497,14 @@ public class NewFogSharedClassLoader extends ClassLoader {
 
         // 原版类必须先过审批：未登记或字节与基线不一致一律拒绝。
         // 强制点就在这里——defineClass 之前（文档 3.6 节）
-        if (approvalGate != null && isVanillaClass(name)) {
-            RuntimeApprovalGate.Decision decision = approvalGate.check(name, data);
-            if (decision != RuntimeApprovalGate.Decision.ALLOW) {
+        // M05-005：第三方共享库同样过这道门，只是"未登记"改判成
+        // EXEMPT_NO_BASELINE（无基线可核对，显式放行并计数），
+        // 不再是"干脆不问"
+        if (approvalGate != null) {
+            RuntimeApprovalGate.Decision decision =
+                    approvalGate.check(name, data, isVanillaClass(name));
+            if (decision != RuntimeApprovalGate.Decision.ALLOW
+                    && decision != RuntimeApprovalGate.Decision.EXEMPT_NO_BASELINE) {
                 System.out.println("[NewFog] 审批拒绝 " + name + "（" + decision + "）");
                 throw new ClassNotFoundException(name + "（审批拒绝: " + decision + "）");
             }
@@ -477,13 +516,19 @@ public class NewFogSharedClassLoader extends ClassLoader {
         // 审批校验的是基线字节（在上面的审批关卡），管线跑的是审批通过的字节，
         // Mixin 仍最后 —— 不违背"审批校验基线字节、Mixin 不能先于审批"。
         // 仅 Forge 房间激活时注入管线；Fabric 房间 forgePipeline 为 null，原样返回。
-        newfogl.forgeroom.ForgeTransformPipeline pipeline = forgePipeline;
+        Object pipeline = forgePipeline;
         if (pipeline != null) {
             try {
-                data = pipeline.transform(name.replace('.', '/'), data);
-            } catch (Throwable t) {
+                data = (byte[]) pipeline.getClass()
+                        .getMethod("transform", String.class, byte[].class)
+                        .invoke(pipeline, name.replace('.', '/'), data);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                Throwable cause = e.getCause() == null ? e : e.getCause();
                 // 已通过审批的字节在官方变换件上失败，属接线问题（L4）
-                throw new IllegalStateException("共享父 Forge 变换件失败: " + name, t);
+                throw new IllegalStateException("共享父 Forge 变换件失败: " + name, cause);
+            } catch (ReflectiveOperationException e) {
+                // 管线句柄上找不到 transform 方法，属接线问题（L4）
+                throw new IllegalStateException("共享父 Forge 变换件调用失败: " + name, e);
             }
         }
 
@@ -553,8 +598,23 @@ public class NewFogSharedClassLoader extends ClassLoader {
                 java.util.zip.ZipFile zip = jarCache.get(key);
                 if (zip == null) {
                     java.nio.file.Path path = java.nio.file.Path.of(url.toURI());
-                    zip = new java.util.zip.ZipFile(path.toFile());
-                    jarCache.put(key, zip);
+                    java.util.zip.ZipFile opened =
+                            new java.util.zip.ZipFile(path.toFile());
+                    // M05-001 修复：并发下两个线程可能同时开同一 jar，
+                    // putIfAbsent 让先入者生效，晚到的把自己刚开的句柄
+                    // 关掉——旧实现直接 put 覆盖，被覆盖的 ZipFile 从此
+                    // 无人释放，句柄随类数泄漏
+                    java.util.zip.ZipFile raced = jarCache.putIfAbsent(key, opened);
+                    if (raced != null) {
+                        try {
+                            opened.close();
+                        } catch (java.io.IOException ignoredClose) {
+                            // 关闭失败只剩句柄回收兜底，不再放大故障
+                        }
+                        zip = raced;
+                    } else {
+                        zip = opened;
+                    }
                 }
                 java.util.zip.ZipEntry entry = zip.getEntry(resourcePath);
                 if (entry == null) {
@@ -573,7 +633,13 @@ public class NewFogSharedClassLoader extends ClassLoader {
             }
             return null;
         } catch (Exception e) {
-            // 单个条目读失败按"没有"处理，由调用方继续找下一个 URL
+            // M05-008 修复：读取失败（jar 损坏 / IO 错误 / URI 非法）与
+            // "条目不存在"不再不可区分——失败必须可见（带 URL 与原因），
+            // 排查时才能分清模组缺口与磁盘/加载器故障。返回语义保持
+            // "按没有处理，找下一个 URL"，属 findClass 的正常收敛，
+            // 不属于 07 号文档禁止的静默吞异常
+            System.err.println("[NewFog] 警告: 共享层资源读取失败（按缺失继续）: "
+                    + url + " / " + resourcePath + "，原因: " + e);
             return null;
         }
     }

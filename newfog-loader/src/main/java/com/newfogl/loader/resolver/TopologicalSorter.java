@@ -1,7 +1,6 @@
 package com.newfogl.loader.resolver;
 
 import java.util.ArrayList;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Queue;
 
@@ -56,12 +55,17 @@ public class TopologicalSorter {
     /**
      * 执行拓扑排序
      *
+     * M03-006 修复：就绪队列改为字典序优先队列——原先 LinkedList 队列
+     * 的种子与入队顺序取自 HashMap / HashSet 遍历，同一份模组集合在
+     * 不同进程下并列节点的先后可能漂移，加载顺序不可复现；
+     * 按短编号字典序出队后结果稳定
+     *
      * @param graph 依赖图
      * @return 排序结果（含"是否有环"标记）
      */
     public static Result sort(DependencyGraph graph) {
         List<String> result = new ArrayList<>();
-        Queue<String> queue = new LinkedList<>();
+        Queue<String> queue = new java.util.PriorityQueue<>();
 
         // 1. 所有入度为 0 的节点先入队
         for (String node : graph.getAllNodes()) {

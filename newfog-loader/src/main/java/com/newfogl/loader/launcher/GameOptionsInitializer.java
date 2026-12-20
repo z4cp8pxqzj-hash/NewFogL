@@ -73,12 +73,14 @@ public class GameOptionsInitializer {
                 map.put("lang", language.toLowerCase());
             }
 
-            // 3. 写回
+            // 3. 写回（M04-005：options.txt 是用户设置文件，原子写避免
+            // 截断吞掉既有设置）
             List<String> out = new ArrayList<>();
             for (Map.Entry<String, String> e : map.entrySet()) {
                 out.add(e.getKey() + ":" + e.getValue());
             }
-            Files.write(optionsPath, out, StandardCharsets.UTF_8);
+            com.newfogl.loader.util.AtomicFiles.writeString(optionsPath,
+                    String.join("\n", out) + "\n", StandardCharsets.UTF_8);
 
             logger.info(LogModule.Game,
                     "已写入 options.txt: fullscreen=" + fullscreen

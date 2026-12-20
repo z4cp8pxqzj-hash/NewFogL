@@ -69,14 +69,18 @@ public class ScriptGenerator {
 
         Files.createDirectories(scriptDir);
 
-        Path scriptPath = scriptDir.resolve(instanceName + ".bat");
+        // M04-007 修复：实例名参与 .bat 文件名、title 与命令行，须白名单
+        // 清洗——Windows 非法文件名字符会让脚本落盘失败，& ^ | < > 引号
+        // 换行等 bat 元字符会破坏命令行边界（脚本由 cmd 解释）
+        String safeInstance = sanitizeInstanceName(instanceName, logger);
+        Path scriptPath = scriptDir.resolve(safeInstance + ".bat");
 
         String nl = "\r\n";
         StringBuilder sb = new StringBuilder();
 
         sb.append("@echo off").append(nl);
         sb.append("chcp 936 >nul").append(nl);
-        sb.append("title New FogL - ").append(instanceName).append(nl);
+        sb.append("title New FogL - ").append(safeInstance).append(nl);
         sb.append(nl);
 
         sb.append("set \"MODS_DIR=").append(rel(scriptDir, modsDir)).append("\"").append(nl);
@@ -90,8 +94,9 @@ public class ScriptGenerator {
         sb.append(nl);
 
         // 与启动器点“启动”时传给加载器的参数完全一致
+        // M04-007：--instance 值加双引号，清洗后的实例名不含引号，安全
         sb.append("\"%JAVA%\" -cp \"%LOADER_CP%\" ").append(MAIN_CLASS);
-        sb.append(" ^").append(nl).append("  --instance ").append(instanceName);
+        sb.append(" ^").append(nl).append("  --instance \"").append(safeInstance).append("\"");
         sb.append(" ^").append(nl).append("  --mods-dir \"%MODS_DIR%\"");
         sb.append(" ^").append(nl).append("  --cache-dir \"%CACHE_DIR%\"");
         sb.append(" ^").append(nl).append("  --versions-dir \"%VERSIONS_DIR%\"");
@@ -121,6 +126,41 @@ public class ScriptGenerator {
 
         logger.info(LogModule.Launcher, "启动脚本已生成: " + scriptPath.getFileName());
         return scriptPath;
+    }
+
+    /**
+     * 实例名白名单清洗（M04-007）
+     *
+     * 只保留字母、数字、下划线与连字符，其余字符（Windows 文件名非法符
+     * \ / : * ? " < > |、bat 元字符 & ^、空格、控制字符）替换为下划线。
+     * 清洗只影响脚本文件名与命令行展示值，不影响由参数独立传入的路径。
+     *
+     * @param instanceName 原始实例名
+     * @param logger       日志，清洗发生时 WARN
+     * @return 安全实例名
+     */
+    private static String sanitizeInstanceName(String instanceName, NewFogLogger logger) {
+        if (instanceName == null || instanceName.isEmpty()) {
+            return instanceName;
+        }
+        StringBuilder cleaned = new StringBuilder(instanceName.length());
+        boolean changed = false;
+        for (int i = 0; i < instanceName.length(); i++) {
+            char c = instanceName.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+                cleaned.append(c);
+            } else {
+                cleaned.append('_');
+                changed = true;
+            }
+        }
+        if (changed) {
+            logger.warn(LogModule.Launcher,
+                    "实例名含文件名/命令行不安全字符，脚本内已清洗: "
+                            + instanceName + " -> " + cleaned);
+        }
+        return cleaned.toString();
     }
 
     /**

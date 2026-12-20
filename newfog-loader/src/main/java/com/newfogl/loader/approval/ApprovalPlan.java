@@ -1,5 +1,6 @@
 package com.newfogl.loader.approval;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -40,8 +41,12 @@ import java.util.Set;
  */
 public final class ApprovalPlan {
 
+    /** 审批单格式版本（写单时的 ApprovalFingerprint.PLAN_VERSION） */
+    public final int planVersion;
     /** 游戏版本，防止拿错审批单 */
     public final String gameVersion;
+    /** 三家加载器版本，随单写盘、运行期重算指纹用（M06-002） */
+    public final List<String> loaderVersions;
     /** 审批单指纹 */
     public final String fingerprint;
     /** 类内部名 → 审批 */
@@ -53,13 +58,35 @@ public final class ApprovalPlan {
 
     public ApprovalPlan(String gameVersion, String fingerprint,
                         Map<String, ClassApproval> classes) {
-        this(gameVersion, fingerprint, classes, List.of(), List.of());
+        this(ApprovalFingerprint.PLAN_VERSION, gameVersion, List.of(),
+                fingerprint, classes, List.of(), List.of());
     }
 
     public ApprovalPlan(String gameVersion, String fingerprint,
                         Map<String, ClassApproval> classes,
                         List<ModApproval> mods, List<String> externalTargets) {
+        this(ApprovalFingerprint.PLAN_VERSION, gameVersion, List.of(),
+                fingerprint, classes, mods, externalTargets);
+    }
+
+    /**
+     * 全参构造（M06-002：planVersion + loaderVersions 随单走盘，
+     * 供运行期按 11 号文档 3.4 节算法重算指纹比对）
+     *
+     * @param planVersion 审批单格式版本：生成侧传
+     *                    ApprovalFingerprint.PLAN_VERSION，读回侧传
+     *                    单内记录的值——planVersion 参与指纹输入，
+     *                    任何字段（含它自身）被篡改都会导致重算
+     *                    结果与单内指纹不一致
+     */
+    public ApprovalPlan(int planVersion, String gameVersion,
+                        List<String> loaderVersions,
+                        String fingerprint, Map<String, ClassApproval> classes,
+                        List<ModApproval> mods, List<String> externalTargets) {
+        this.planVersion = planVersion;
         this.gameVersion = gameVersion == null ? "" : gameVersion;
+        this.loaderVersions = loaderVersions == null
+                ? List.of() : List.copyOf(loaderVersions);
         this.fingerprint = fingerprint == null ? "" : fingerprint;
         this.classes = classes == null
                 ? new LinkedHashMap<>() : new LinkedHashMap<>(classes);
@@ -149,5 +176,84 @@ public final class ApprovalPlan {
             count += approval.steps.size();
         }
         return count;
+    }
+
+    /**
+     * 依赖传播导致跳过的步骤数（M06-004，11 号文档 3.5 节 SKIPPED）
+     *
+     * @return 裁决为 SKIPPED 的步骤数
+     */
+    public int skippedStepCount() {
+        int count = 0;
+        for (ClassApproval approval : classes.values()) {
+            for (TransformStep step : approval.steps) {
+                if (step.verdict == TransformVerdict.SKIPPED) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    /**
+     * 依赖传播跳过的样例（最多 5 条，AGENTS 6.1 第 4 条）
+     *
+     * @return 样例列表，按审批单顺序
+     */
+    public List<String> skippedSamples() {
+        List<String> samples = new ArrayList<>();
+        for (Map.Entry<String, ClassApproval> entry : classes.entrySet()) {
+            for (TransformStep step : entry.getValue().steps) {
+                if (step.verdict != TransformVerdict.SKIPPED) {
+                    continue;
+                }
+                samples.add(entry.getKey() + "（步骤 " + step.step + " " + step.requestId
+                        + "：" + step.reason + "）");
+                if (samples.size() >= 5) {
+                    return samples;
+                }
+            }
+        }
+        return samples;
+    }
+
+    /**
+     * 有通过步骤但缺执行后哈希的类数（M06-003，AGENTS 6.1 第 4 条不得静默降级）
+     *
+     * 试用 TransformTrial 尚未实现，finalHash 推不出来时必须计数并给样例，
+     * 不能让"步骤存在、结果未知"混在正常审批单里
+     *
+     * @return 类数量
+     */
+    public int unverifiedStepHashCount() {
+        int count = 0;
+        for (ClassApproval approval : classes.values()) {
+            if (approval.hasUnverifiedStepHash()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * 缺少执行后哈希的类样例（最多 5 条，AGENTS 6.1 第 4 条）
+     *
+     * @return 样例列表，按审批单顺序
+     */
+    public List<String> unverifiedStepHashSamples() {
+        List<String> samples = new ArrayList<>();
+        for (Map.Entry<String, ClassApproval> entry : classes.entrySet()) {
+            ClassApproval approval = entry.getValue();
+            if (!approval.hasUnverifiedStepHash()) {
+                continue;
+            }
+            TransformStep step = approval.approvedSteps().get(0);
+            samples.add(entry.getKey() + "（步骤 " + step.step + " " + step.requestId
+                    + " 无 hashAfter）");
+            if (samples.size() >= 5) {
+                break;
+            }
+        }
+        return samples;
     }
 }

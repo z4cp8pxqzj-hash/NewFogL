@@ -55,6 +55,8 @@ public class TarjanSCC {
     /**
      * 找出所有环组（size > 1 的强连通分量）
      *
+     * M03-008 修复：graph 为 null 时不再 NPE，按空图返回空环组列表
+     *
      * @return 环组列表，每个环组是一个节点集合
      */
     public List<List<String>> findCycleGroups() {
@@ -64,6 +66,11 @@ public class TarjanSCC {
         stack.clear();
         components.clear();
         currentIndex = 0;
+
+        if (graph == null) {
+            // 空图没有环组；调用方拿空列表走"无环"路径
+            return new ArrayList<>();
+        }
 
         for (String node : graph.getAllNodes()) {
             if (!index.containsKey(node)) {

@@ -19,9 +19,14 @@ import com.newfogl.loader.version.RuntimeCatalog;
  */
 public final class InstallerCatalog {
 
-    private static final String DEFAULT_GAME = "1.20.1";
-    private static final String DEFAULT_FORGE = "47.4.28";
-    private static final String DEFAULT_NEOFORGE = "47.1.106";
+    /**
+     * M01-004 修复：删除本类的私有默认版本副本，统一引用
+     * RuntimeCatalog 的唯一来源常量——两处各持一份字面值时，
+     * 改版本只改一侧会造成 SHA-1 门控误判或清单与回退值不一致
+     */
+    private static final String DEFAULT_GAME = RuntimeCatalog.DEFAULT_GAME_VERSION;
+    private static final String DEFAULT_FORGE = RuntimeCatalog.DEFAULT_FORGE;
+    private static final String DEFAULT_NEOFORGE = RuntimeCatalog.DEFAULT_NEOFORGE;
 
     /** Fabric 安装器是独立工具，文件名不随加载器版本变化 */
     private static final String FABRIC_INSTALLER_VERSION = "1.1.2";

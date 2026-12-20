@@ -79,7 +79,11 @@ public final class MixinEngineSelfTest {
 
             TestLoader mixinLoader = new TestLoader(dir.toUri().toURL(), classes);
 
-            MixinEngine.initialize(mixinLoader, classes::get);
+            // 审批名单必须显式给出：NewFogMixinErrorHandler 的逐条裁决依赖
+            // MixinEngine.isApprovedTarget，名单为空时一切失败都按"被拒步骤跳过"
+            // 处理，坏用例就测不到"通过目标出错必须让加载失败"这条契约
+            MixinEngine.initialize(mixinLoader, classes::get,
+                    java.util.Set.of(TARGET, BAD_TARGET));
             System.out.println("[就绪] " + MixinEngine.isReady()
                     + "，服务 " + org.spongepowered.asm.service.MixinService.getService().getName()
                     + "，兼容级别 " + org.spongepowered.asm.mixin.MixinEnvironment
@@ -119,6 +123,11 @@ public final class MixinEngineSelfTest {
             // 2. 错误注入点：NewFog 的规则是"要么整条生效，要么拒绝"。
             //    Mixin 默认会静默跳过找不到目标的注入，这里必须抛错，
             //    不能把合并了一半的类交给 defineClass
+            // M06-016 顺带核对：断言口径修正。审批通过的 mixin 在准备/应用阶段
+            // 失败时错误处理器返回 ERROR，Mixin 重抛的是它自己的注入异常
+            // InvalidMixinException -> MixinTransformerError，实测与 javap 核对），
+            // 已用 javap 核对），不是 MixinError。契约是"整条拒绝 + 不返回字节"，
+            // 异常类型属于 Mixin 的分类，不能钉死成 MixinError
             System.out.println("[坏用例] couldTransform(" + BAD_TARGET + ") = "
                     + MixinEngine.couldTransform(BAD_TARGET));
             Throwable failure = null;
@@ -128,9 +137,10 @@ public final class MixinEngineSelfTest {
             } catch (Throwable t) {
                 failure = t;
             }
-            check("错误注入点被拒绝（抛 MixinError）", failure != null
+            check("错误注入点被拒绝（抛 Mixin 子系统异常）", failure != null
                     && badResult == null
-                    && failure instanceof org.spongepowered.asm.mixin.throwables.MixinError);
+                    && (failure instanceof org.spongepowered.asm.mixin.throwables.MixinException
+                            || failure instanceof org.spongepowered.asm.mixin.throwables.MixinError));
             System.out.println("        坏用例: 异常=" + (failure == null
                     ? "无" : failure.getClass().getSimpleName())
                     + "，字节=" + (badResult == null ? "未返回" : "返回了"));

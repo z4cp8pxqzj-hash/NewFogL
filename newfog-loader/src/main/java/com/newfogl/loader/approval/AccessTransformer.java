@@ -4,12 +4,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
@@ -121,8 +124,16 @@ public final class AccessTransformer {
             stats.rules += list.size();
         }
 
+        // M06-014 修复：先写同目录临时文件，完整落盘后原子替换产物——
+        // 中途写坏（磁盘满/进程被杀）时不再以正式产物名留下半成品基线，
+        // 写法对齐 PreTransformer
+        Path tmp = outJar.resolveSibling(outJar.getFileName() + ".tmp");
+        // M06-012-3 修复：记录基线里实际处理过的类，规则的目标类不在基线
+        // 时下方补记 missed，不再静默丢统计
+        Set<String> processed = new HashSet<>();
+
         try (ZipFile zip = new ZipFile(baseJar.toFile());
-             ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(outJar))) {
+             ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(tmp))) {
 
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
@@ -144,6 +155,7 @@ public final class AccessTransformer {
                 if (name.endsWith(".class")) {
                     stats.classesIn++;
                     String internal = name.substring(0, name.length() - ".class".length());
+                    processed.add(internal);
                     boolean changed = patch(data, rules.get(internal), stats, internal);
                     if (changed) {
                         stats.classesChanged++;
@@ -161,7 +173,27 @@ public final class AccessTransformer {
             }
         }
 
-        // 规则没有命中任何类时，也要把类目记进未命中，便于定位
+        try {
+            Files.move(tmp, outJar, StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+            Files.move(tmp, outJar, StandardCopyOption.REPLACE_EXISTING);
+        }
+
+        // M06-012-3：规则目标类不在基线时，整类规则补记未命中并给样例
+        for (Map.Entry<String, List<Rule>> e : rules.entrySet()) {
+            if (processed.contains(e.getKey())) {
+                continue;
+            }
+            for (Rule rule : e.getValue()) {
+                stats.missed++;
+                if (stats.missedSamples.size() < 20) {
+                    stats.missedSamples.add(e.getKey() + " → " + rule.type
+                            + (rule.name == null ? "" : " " + rule.name + rule.desc)
+                            + " " + rule.access + "（目标类不在基线）");
+                }
+            }
+        }
         return stats;
     }
 

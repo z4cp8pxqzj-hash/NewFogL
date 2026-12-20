@@ -80,16 +80,27 @@ public final class NewFogMixinErrorHandler implements IMixinErrorHandler {
     }
 
     /**
-     * 混入类自己声明或所属配置声明的目标是否通过审批
+     * 混入类声明的目标类是否通过审批
+     *
+     * 审批名单登记的是目标类（11 号文档 3.3 节），不是混入类自己的名字；
+     * 一条 mixin 可指向多个目标类，任一目标在通过列表里即按"本应生效"
+     * 处理。旧实现用 getClassName() 匹配审批名单，目标名与混入类名
+     * 几乎不可能相同，审批通过的 mixin 也会被判成被拒步骤。
+     * getTargetClasses() 的存在以 sponge-mixin 0.17.5 javap 核对为准。
      *
      * @param mixin 混入类，可为空
-     * @return 通过审批返回 true
+     * @return 任一目标类通过审批返回 true
      */
     private static boolean isApproved(IMixinInfo mixin) {
         if (mixin == null) {
             return false;
         }
-        return MixinEngine.isApprovedTarget(mixin.getClassName());
+        for (String target : mixin.getTargetClasses()) {
+            if (MixinEngine.isApprovedTarget(target)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

@@ -741,6 +741,7 @@ public final class PreTransformStage {
 
         List<TransformRequest> requests = new ArrayList<>();
         Map<String, Path> modJars = new java.util.LinkedHashMap<>();
+        Map<String, String> modVersions = new java.util.LinkedHashMap<>();
         int scannedRooms = 0;
         int totalTargets = 0;
         int approvedRequests = 0;
@@ -767,6 +768,7 @@ public final class PreTransformStage {
             // 这里只负责生成审批单，避免同一批模组被扫描两次
             requests.addAll(scan.requests);
             modJars.putAll(scan.modJars);
+            modVersions.putAll(scan.modVersions);
             scannedRooms++;
             totalTargets += scan.stats.targets;
             approvedRequests += scan.stats.approved;
@@ -788,10 +790,17 @@ public final class PreTransformStage {
 
         try {
             // 版本号同样来自 newfogl-runtime.json，审批单里记实际版本用于防错配
-            final String gameVersion =
-                    RuntimeCatalog.load(context.paths.mcDir).gameVersion();
+            final RuntimeCatalog catalog =
+                    RuntimeCatalog.load(context.paths.mcDir);
+            final String gameVersion = catalog.gameVersion();
+            // M06-002：三家加载器版本进指纹（11 号文档 3.4 节算法）
+            final List<String> loaderVersions = List.of(
+                    "forge=" + catalog.forgeVersion(),
+                    "neoforge=" + catalog.neoforgeVersion(),
+                    "fabric=" + catalog.fabricVersion());
             ApprovalPlan plan = ApprovalEngine.build(
-                    baseJar, gameVersion, requests, modJars);
+                    baseJar, gameVersion, loaderVersions, requests,
+                    modJars, modVersions);
             Path file = ApprovalPlanWriter.write(context.paths.cacheDir, plan);
 
             int approved = 0;
@@ -816,6 +825,24 @@ public final class PreTransformStage {
                                 + "（通过 " + approvedRequests
                                 + "，拒绝 " + rejectedRequests
                                 + "，无法验证 " + unverifiedRequests + "）");
+            }
+
+            // M06-004（11 号文档 3.5 节 SKIPPED）：依赖传播改判的步骤必须计数，
+            // 否则"依赖被拒"看起来像从未提过这条修改
+            int skipped = plan.skippedStepCount();
+            if (skipped > 0) {
+                context.logger.warn(LogModule.Deploy,
+                        "依赖传播跳过 " + skipped + " 步: " + plan.skippedSamples());
+            }
+
+            // M06-003（11 号文档 3.4 节 finalHash）：有通过步骤却推不出执行后哈希，
+            // 原因是试用 TransformTrial 尚未实现（阶段缺口）。AGENTS 6.1 第 4 条
+            // 要求计数 + 前 5 样例，不允许静默保留
+            int unverifiedHash = plan.unverifiedStepHashCount();
+            if (unverifiedHash > 0) {
+                context.logger.warn(LogModule.Deploy,
+                        "未验证步骤哈希 " + unverifiedHash + " 个类（试用未实现）: "
+                                + plan.unverifiedStepHashSamples());
             }
         } catch (IOException | RuntimeException e) {
             // 审批单写不出来，运行期就没有这道关卡，属于我们自己的缺口（L4）

@@ -313,12 +313,18 @@ PREFLIGHT_DONE		PASS / FAIL		预检结果
 RESOLVE_START		—				开始依赖解析
 RESOLVE_DONE		PASS / FAIL		解析结果
 DEPLOY_START		—				开始部署
+CACHE_MATCH			—				部署指纹命中，复用上次部署成果
+CACHE_MISS			—				部署指纹未命中，执行完整部署
 DEPLOY_DONE			<数量>			部署完成，输出文件数
 INSTALL_START		—				开始安装三大加载器
 INSTALL_DONE		<版本目录> / SKIP	安装完成输出版本目录名，未选三大加载器输出 SKIP
 SANDBOX_START		—				开始沙盒规划
 SANDBOX_DONE		PASS / FAIL		沙盒结果
+PRETRANSFORM_START	—				开始预变换（老游戏前置兼容）
+PRETRANSFORM_DONE	—				预变换完成（失败走 ABORT）
 PLAN_READY			<脚本路径>		启动计划已生成
+GAME_EXIT			<游戏退出码>		游戏进程非 0 退出时输出原始退出码，
+									加载器自身按 9 返回
 ABORT				<原因>			中止
 
 
@@ -728,7 +734,88 @@ shortIdMap			对象		全局长 ID → 短编号映射
 十一、变更记录
 ================================================================================
 
-	1.3.0（本次修订）
+	1.3.2（本次修订）
+	· 加载器版本升到 1.3.2；审批单格式版本 PLAN_VERSION 由 1 升到 2
+	  （classes 下新增 finalHash 字段），旧审批单指纹全部失效并重新预检
+	· 审批单新增 finalHash（M06-003，11 号文档 3.4 / 3.6 节）：由基线哈希与
+	  通过步骤推导——无通过步骤等于基线；有通过步骤取最后一条 APPROVED 的
+	  hashAfter；缺 hashAfter 时留空并计数。ApprovalPlanWriter 写盘，
+	  ApprovalPlanReader 故意不读回声明值（指纹只覆盖模组与版本，信任单内
+	  声明会让被篡改的"预期结果"变成校验依据）。试用 TransformTrial 尚未实现，
+	  因此运行期对"有通过步骤但推不出结果"的类计数并给前 5 样例
+	  （PreTransformStage 输出"未验证步骤哈希 N 个类"），不静默保留
+	· 裁决补齐依赖传播（M06-004，11 号文档 3.5 节 SKIPPED）：ApprovalEngine.build
+	  先做传播再归并——依赖指向被拒 / 无法验证 / 已被跳过的请求、依赖编号不存在、
+	  或处在依赖环上的请求一律改判 SKIPPED，原因写明依赖了谁；沿链传递到不再变化。
+	  汇总与指纹使用传播后的裁决，避免"依赖被拒却仍记成通过"（红线 4）
+	· 模组状态新增"无修改请求"（M06-015，11 号文档 3.4 节）：零请求模组旧实现
+	  判成"正常"，让"扫描没解析出任何请求"与"请求全部通过"在审批单里同形，
+	  掩盖扫描侧规则缺口
+	· 审批门覆盖范围成文（M05-005，11 号文档 3.2 / 3.6 节）：RuntimeApprovalGate
+	  新增 Decision.EXEMPT_NO_BASELINE。有基线的共享类（原版类）未登记仍拒绝；
+	  共享父定义的第三方共享库（asm / slf4j 等）同样过门，未登记时显式放行并
+	  单独计数 + 前 20 样例，NewFogSharedClassLoader 不再有"干脆不问"的分支，
+	  退出摘要输出"无基线放行 N"与前 5 条样例
+	· Mixin 服务唯一性核对（M06-016）：MixinEngine.initialize 在
+	  MixinBootstrap.init() 之后断言 MixinService.getService().getName() 为 NewFog，
+	  不符按 L4 抛 IllegalStateException（上层退出码 5）。离线自检实测输出
+	  Service=NewFog，核对通过；真实三加载器 classpath 下是否仍选中 NewFog 仍需运行时验证
+	· MixinEngineSelfTest 断言口径修正：审批通过的 mixin 在准备阶段失败时错误处理器
+	  返回 ERROR，Mixin 重抛的是它自己的注入异常（InvalidInjectionException →
+	  InvalidMixinException → MixinException，javap 核对），不是 MixinError。
+	  契约是"整条拒绝 + 不返回字节"，异常类型属 Mixin 分类，不钉死具体子类
+	· 离线自检 ApprovalGateSelfTest 由 8 项扩到 28 项，新增无基线放行 / 依赖传播
+	  （被拒、传递、不存在、成环）/ finalHash 四种推导 / 零请求模组四组用例
+
+	1.3.1（上一轮）
+	· 加载器版本升到 1.3.1
+	· 宿主模式挂载失败不再"打一行日志继续跑"：HostAgent 的 premain 计划文件缺失、
+	  挂载线程抛任何异常，都输出完整堆栈到 stderr 并以退出码 5 结束游戏进程
+	  （07 号补充文档-2 1.5 节 L4 + "注入失败即中止"；启动器 CrashDetector
+	  按退出码 5 归为 INTERNAL_ERROR）。旧行为把"额外房间一个没挂上"藏进正常启动。
+	· 宿主挂载路径与主链路同口径：共享父改带 RuntimeApprovalGate + 计划里的精确白名单，
+	  环境加载器补 loaderKey，挂载后同样输出审批统计。宿主仍不登记 FabricLoader
+	  容器/入口（官方宿主自带 Fabric 加载器），这一条边界已写进注释。
+	· prepareForgePaths 的遍历对象从房间环境列表改为房间 fallback 列表：Forge 房间在
+	  环境列表里是 null 槽位，FMLPaths 实际住在官方 TransformingClassLoader，
+	  旧实现必然找不到并静默吞 ClassNotFoundException。
+	· Fabric 房间的官方系统属性（fabric.modsFolder / fabric.runtimeMappingNamespace /
+	  fabric.mappingPath）写入前快照旧值，load / freeze 抛异常时回滚并打印回滚条数。
+	· FabricLoader 替身的两处静默兜底改为计数 + 前 5 样例：入口类加载失败（mod id、
+	  入口 key、类名、异常类型）、同 modId 跨房间覆盖（已登记来源与覆盖来源）。
+	· RoomLauncher.addToClassPath 成功后把 jar 并入 getClassPath 可见列表。
+	· 模型 POJO 不再向外暴露可变内部集合（审计 M01-005）：ModDescriptor 六个集合 getter
+	  返回不可变视图、解析期写入改走 addHardDep / addSoftDep / addConflict / addBundledModId /
+	  addAliasModId / addFeatureTag；ArbitrationRules.getLoaderPriority 返回数组副本、
+	  getShortIdMap 返回不可变视图；DeployManifest.getMappings 返回不可变视图并新增 addMapping。
+	  三个类的集合 setter 一律拒绝 null 并对入参做防御性拷贝，null 按 L4 口径直接抛
+	  IllegalArgumentException，不降级。
+	· 清理：删除未被调用的 prepareSrgMappings 与重复 import；GameBootstrap 头注释的
+	  文档章节引用改为真实章节（03 号 10.2 / 12.3、04 号 13.8、11 号 3.1）。
+	· 扫描阶段（03 号 6.1 / 6.2 节）：包倾向的不对称策略已在 03 号 6.2 节成文
+	  （Fabric 倾向要过入口校验、Forge / NeoForge 倾向只要求本 jar 带该家清单），
+	  UniversalRoomChooser 对应分支补口径注释；扫描入口同一 jar 的 LoaderDetector.detectAll
+	  结果由倾向探测缓存到解析阶段复用，损坏 jar 不再被打开两次、重复打日志；
+	  Fabric 清单的 suggests 区段明确为有意省略并写进 03 号 6.3 节，不再留"漏读"疑问。
+	· 启动阶段（03 号 12.3 节）：库定位与 natives 解压不再 Files.walk 整个 libraries
+	  目录后拿 json 原文做子串匹配，改为按版本 json 声明的库逐项 resolve
+	  （downloads.artifact.path，缺失时按 Maven 坐标推导），顺带补上原先缺失的
+	  rules 过滤与 arm64 / x86 natives 排除；声明存在但磁盘缺失的库计数并给前 5 条样例，
+	  不允许"少一个 jar"静默发生。拉起用的 Java 与合并 json 声明的 javaMajor 做对照校验，
+	  不一致打 WARN 并给出双方数值，实例设置优先。游戏进程退出后输出读取线程
+	  join 从 2 秒放宽到 10 秒，仍未结束打 WARN，尾部日志缺失不再静默。
+	· 沙盒包文件清单在 03 号 10.2 节补齐为实际 8 个文件（含 RuntimeApprovalGate 与
+	  三个离线自检 / 探测类），旧文档写"4 个类"。
+	· 启动器不传 --mc-dir 是核对后的结论：加载器 LoaderPaths 由 versionsDir 推导
+	  .minecraft 根（父目录的父目录），与 PathResolver::getInstanceDir 给出的
+	  <mcDir>\versions\<实例名> 一致；该参数保留给目录形状不同的外部启动器，
+	  ProcessLauncher 处已留注释。
+	· 审计假阳性核对（javap 实测，不修）：M08-001 的 setFallbackClassLoader 声明在父类
+	  cpw.mods.cl.ModuleClassLoader，ForgeRoomLoader 逐级查父类 getDeclaredMethods 能命中；
+	  M08-002 的 ModWorkManager 同时存在 public static syncExecutor() 与私有同名字段，
+	  staticCall 命中方法。两条按审计原文"修"会改坏一个不存在的 bug，结论留此备查。
+
+	1.3.0（上一轮）
 	· 预转换链补齐 refmap 的三种真实形态：
 	  method_123(desc)ret、纯描述符、(官方 owner, method_123) 组合；
 	  Fabric API 实测改写 1240 条、未解析 0、mappings 值残留 0
@@ -737,6 +824,26 @@ shortIdMap			对象		全局长 ID → 短编号映射
 	  同一进程只允许一个房间需要 Mixin，冲突在拉起前直接报错
 	· 未改名类（如 net/minecraft/server/MinecraftServer）按身份名参与映射
 	· 加载器版本升到 1.3.0
+	· Forge 部署定位器适配 jar 进入交付链（修复"只产在 newfog-loader\build、
+	  桌面版永远找不到"）：build-adapter.bat 产物落 newfogl-launcher\resources\loader
+	  并复制一份到 newfog-loader\build 供 -cp 开发运行；CMake 按 resources\loader\*.jar
+	  全量内嵌；RuntimeDeployer 与 newfog-loader.jar 成对释放到 NewFogL\core，
+	  校验新增 adapterOk 一项，缺失写 WARN 日志并计入"自带环境异常"文案。
+	  适配 jar 的 Implementation-Version 不再手写，由 build-adapter.bat 从
+	  LoaderVersion.VERSION 生成，ForgeRoomLoader 校验不一致按 L4 中止。
+	· Forge 房间的 mcp 坐标不再硬编码：由已安装的 de\oceanlabs\mcp\mcp_config 目录推导
+	  （只认目录名以 --mcVersion 开头且内含 client-<名>-srg.jar 的条目），同一个值既写入
+	  官方命名坐标 client-<版本>-srg.jar / client-<版本>-extra.jar，也补进 FML 的 --mcpVersion，
+	  使"查找坐标"与"写入坐标"取同一来源；零候选、多候选、调用方传入不一致旧值一律按 L4 中止，
+	  被排除候选计数并给前 5 样例（11 号文档 3.8 节命名空间一致性）。
+	· 游戏进程的 -cp 与 -Dnewfog.forgeModulePath 取同一份 jar 列表：官方核心 jar 从 -cp 剔除并
+	  计数打日志，避免同一 jar 两份身份；官方模块识别从"文件名宽前缀"改为 group/artifact 目录精确坐标
+	  （含 org/spongepowered/mixin，mixin jar 自带 SPI 服务声明，不进 module path 就发现不到）。
+	· 官方 jar 复制到官方坐标改为原子写 + 写入后大小校验，IO 失败按 L4 中止，不再"打警告继续"。
+	· 房间 BOOT 层描述符重建保留原 requires / exports 全量语义并显式搬 packages；opens 明确不搬
+	  （JDK 21 对 open / automatic 模块调用 opens 直接抛 IllegalStateException）。
+	· -Dnewfog.forgeModulePath 只收 forge 房间的 jar，NeoForge 不再半挂官方模块路径
+	  （NeoForge 完整生命周期属 K4，11 号文档第 36 行）。
 
 	1.2.1（本次修订）
 	· 2.2 节：新增可选的 --access-token / --user-type，用于传递正版会话凭据，

@@ -76,6 +76,20 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
      */
     private static final boolean ALLOW_SHARED_FALLBACK = true;
 
+    /**
+     * 文档口径允许的回退前缀：仅 Fabric API 层接口。
+     *
+     * 文档依据：docs/03 10.x（1292-1294 行）、docs/11（500-502 行）——
+     * 仅 net.fabricmc.api.* / net.fabricmc.fabric.api.* 允许在父缺失时
+     * 由本环境定义。其余共享类回退属于第一阶段降级窗口，M05-006 修复
+     * 要求其必须可见（计数 + 样例），接入共享层后关闭
+     * ALLOW_SHARED_FALLBACK 收口。
+     */
+    private static final String[] DOCUMENTED_FALLBACK_PREFIXES = {
+            "net.fabricmc.api.",
+            "net.fabricmc.fabric.api."
+    };
+
     /** 转换审批决策最多逐条打印多少行，避免刷屏 */
     private static final int MAX_DECISION_REPORTS = 20;
 
@@ -113,12 +127,29 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
     private int nestedClassCount;
     /** 内嵌 jar 去重样例，最多 5 条 */
     private final List<String> nestedSamples = new ArrayList<>();
-    /** 从内嵌 jar 定义的类数 */
-    private int nestedDefinedClasses;
+    /**
+     * 从内嵌 jar 定义的类数。
+     * M05-009 修复：本加载器并行能力开启后 defineClass 可能并行进入，
+     * 统计计数改原子量，避免多线程下计数偏小
+     */
+    private final java.util.concurrent.atomic.AtomicInteger nestedDefinedClasses =
+            new java.util.concurrent.atomic.AtomicInteger();
     /** 过 Mixin 成功的类数 */
-    private int mixinApplied;
+    private final java.util.concurrent.atomic.AtomicInteger mixinApplied =
+            new java.util.concurrent.atomic.AtomicInteger();
     /** 过 Mixin 失败的类数 */
-    private int mixinFailures;
+    private final java.util.concurrent.atomic.AtomicInteger mixinFailures =
+            new java.util.concurrent.atomic.AtomicInteger();
+    /** M05-006：文档口径外的共享类回退计数（第一阶段降级窗口整改清单） */
+    private final java.util.concurrent.atomic.AtomicInteger outsideDocumentedFallback =
+            new java.util.concurrent.atomic.AtomicInteger();
+    /** 口径外回退样例，最多 5 条 */
+    private final java.util.List<String> fallbackSamples = new ArrayList<>();
+    /** M05-007：同包跨层（共享父已定义该包，本环境又定义同包类）计数 */
+    private final java.util.concurrent.atomic.AtomicInteger crossLayerPackages =
+            new java.util.concurrent.atomic.AtomicInteger();
+    /** 同包跨层样例，最多 5 条 */
+    private final java.util.List<String> crossLayerSamples = new ArrayList<>();
 
     /**
      * @param environmentName 日志名，例如 NewFogSandboxClassLoader-Forge-1
@@ -237,7 +268,7 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
      */
     public String nestedSummary() {
         return "内嵌 jar " + nestedJarCount + " 个 / 类 " + nestedClassCount
-                + " 个 / 已定义 " + nestedDefinedClasses + " 个";
+                + " 个 / 已定义 " + nestedDefinedClasses.get() + " 个";
     }
 
     /**
@@ -296,8 +327,22 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
         if (remapper == null) {
             return "";
         }
-        return "重映射 " + remapper.remappedClasses() + " 个类 / "
-                + remapper.remappedNames() + " 处名字";
+        StringBuilder summary = new StringBuilder("重映射 ").append(remapper.remappedClasses())
+                .append(" 个类 / ").append(remapper.remappedNames()).append(" 处名字");
+        // M05-004：未解析引用进摘要，不再等链接期报错
+        int unmapped = remapper.unmappedReferences();
+        if (unmapped > 0) {
+            summary.append(" / 未解析 ").append(unmapped).append(" 处（样例: ");
+            java.util.List<String> samples = remapper.unmappedSamples();
+            for (int i = 0; i < samples.size(); i++) {
+                if (i > 0) {
+                    summary.append("; ");
+                }
+                summary.append(samples.get(i));
+            }
+            summary.append(')');
+        }
+        return summary.toString();
     }
 
     public String getEnvironmentName() {
@@ -398,8 +443,19 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
                 throw e;
             }
 
-            // 第一阶段降级：加载器 API（Forge/NeoForge 能力包、Mixin）住在
-            // 房间自己的库 jar 里，共享父没有这些类，只能由本环境定义
+            // M05-006：文档口径只允许 Fabric API 前缀回退（见上方文档依据）。
+            // 口径外的共享类回退不砍断第一阶段启动路径，但必须计数留样：
+            // 多个环境各定义一份会造成类型身份不同、跨环境传引用时
+            // 触发 loader constraint violation——接入共享层并关开关前，
+            // 这些回退就是共享库归属的整改清单
+            if (!isDocumentedFallback(name)) {
+                outsideDocumentedFallback.incrementAndGet();
+                synchronized (fallbackSamples) {
+                    if (fallbackSamples.size() < 5) {
+                        fallbackSamples.add(name);
+                    }
+                }
+            }
             reportDecision(true, name);
             Class<?> c = findClass(name);
             loadedClasses.add(name);
@@ -497,7 +553,7 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
         }
 
         if (fromNested) {
-            nestedDefinedClasses++;
+            nestedDefinedClasses.incrementAndGet();
         }
 
         // 只有审批单点名要改的类才过 Mixin；名单为空时这段不生效
@@ -505,13 +561,32 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
         if (MixinEngine.shouldTransform(internalName)) {
             try {
                 bytes = MixinEngine.transform(internalName, bytes);
-                mixinApplied++;
+                mixinApplied.incrementAndGet();
             } catch (Throwable t) {
                 // 已通过审批的目标在运行期注入失败，说明试用/接线有缺口，
                 // 属于我们自己的问题（L4）：不定义半成品，直接失败
-                mixinFailures++;
+                mixinFailures.incrementAndGet();
                 throw new IllegalStateException(
                         environmentName + " Mixin 失败: " + name, t);
+            }
+        }
+
+        // M05-007：同包跨层观测——本环境要定义的类，其包名若已由共享父
+        // 定义，包内包私有成员跨层访问会 IllegalAccessError。规划侧已按
+        // 签名闭包收敛，这里不拒绝定义（Fabric API 回退等场景合法），
+        // 只计数留样供核对规划闭包是否漏项
+        int lastDot = name.lastIndexOf('.');
+        if (lastDot > 0) {
+            String packageName = name.substring(0, lastDot);
+            ClassLoader parent = getParent();
+            if (parent instanceof NewFogSharedClassLoader
+                    && ((NewFogSharedClassLoader) parent).isPackageDefined(packageName)) {
+                crossLayerPackages.incrementAndGet();
+                synchronized (crossLayerSamples) {
+                    if (crossLayerSamples.size() < 5) {
+                        crossLayerSamples.add(packageName + " / " + name);
+                    }
+                }
             }
         }
 
@@ -532,10 +607,71 @@ public class NewFogEnvironmentClassLoader extends URLClassLoader {
      * @return 形如 "Mixin 应用 12 个 / 失败 1 个"；未启用时返回空串
      */
     public String mixinSummary() {
-        if (mixinApplied == 0 && mixinFailures == 0) {
+        if (mixinApplied.get() == 0 && mixinFailures.get() == 0) {
             return "";
         }
-        return "Mixin 应用 " + mixinApplied + " 个 / 失败 " + mixinFailures + " 个";
+        return "Mixin 应用 " + mixinApplied.get() + " 个 / 失败 " + mixinFailures.get() + " 个";
+    }
+
+    /**
+     * M05-007：同包跨层摘要
+     *
+     * @return 形如 "同包跨层 2 个（样例: p.k / p.k.Cls; ...）"；无返回空串
+     */
+    public String crossLayerSummary() {
+        int count = crossLayerPackages.get();
+        if (count == 0) {
+            return "";
+        }
+        StringBuilder summary = new StringBuilder("同包跨层 ").append(count)
+                .append(" 个（样例: ");
+        synchronized (crossLayerSamples) {
+            for (int i = 0; i < crossLayerSamples.size(); i++) {
+                if (i > 0) {
+                    summary.append("; ");
+                }
+                summary.append(crossLayerSamples.get(i));
+            }
+        }
+        return summary.append('）').toString();
+    }
+
+    /**
+     * 文档口径内回退前缀判定
+     *
+     * @param name 点分类名
+     * @return 命中 Fabric API 前缀返回 true
+     */
+    private static boolean isDocumentedFallback(String name) {
+        for (String prefix : DOCUMENTED_FALLBACK_PREFIXES) {
+            if (name.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * M05-006：口径外共享类回退摘要
+     *
+     * @return 形如 "口径外回退 3 个（样例: a.b.C; ...）"；无回退返回空串
+     */
+    public String fallbackSummary() {
+        int outside = outsideDocumentedFallback.get();
+        if (outside == 0) {
+            return "";
+        }
+        StringBuilder summary = new StringBuilder("口径外回退 ").append(outside)
+                .append(" 个（样例: ");
+        synchronized (fallbackSamples) {
+            for (int i = 0; i < fallbackSamples.size(); i++) {
+                if (i > 0) {
+                    summary.append("; ");
+                }
+                summary.append(fallbackSamples.get(i));
+            }
+        }
+        return summary.append('）').toString();
     }
 
     /**

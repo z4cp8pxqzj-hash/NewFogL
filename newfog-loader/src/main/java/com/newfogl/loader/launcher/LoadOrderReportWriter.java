@@ -120,7 +120,10 @@ public final class LoadOrderReportWriter {
                     sb.append("      \"version\": \"\",\n");
                     sb.append("      \"loader\": \"\",\n");
                     sb.append("      \"jar\": \"\",\n");
-                    sb.append("      \"hardDeps\": []\n");
+                    // M04-011 修复：与正常分支字段类型对齐——hardDeps 统一为
+                    // 字符串（逗号分隔），缺失分支原为 [] 数组，JSON 消费端
+                    // 无法按同一类型解析
+                    sb.append("      \"hardDeps\": \"\"\n");
                 } else {
                     sb.append("      \"modId\": \"").append(esc(mod.getModId())).append("\",\n");
                     sb.append("      \"version\": \"").append(esc(mod.getVersion())).append("\",\n");
@@ -155,7 +158,9 @@ public final class LoadOrderReportWriter {
             sb.append("}\n");
 
             Path file = cacheDir.resolve(FILE_NAME);
-            Files.writeString(file, sb.toString(), StandardCharsets.UTF_8);
+            // M04-005：分析报告改原子写，避免半份 JSON
+            com.newfogl.loader.util.AtomicFiles.writeString(file, sb.toString(),
+                    StandardCharsets.UTF_8);
 
             logSummary(context, counts, order, byShortId);
             context.logger.info(LogModule.Launcher,

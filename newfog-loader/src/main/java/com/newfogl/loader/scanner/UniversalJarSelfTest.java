@@ -115,7 +115,7 @@ public final class UniversalJarSelfTest {
             neoMod.setJarFileName("neo-mod.jar");
             neoMod.setModId("neomod");
             neoMod.setLoaderType(LoaderTag.NEOFORGE);
-            neoMod.getHardDeps().add(
+            neoMod.addHardDep(
                     new Dependency("forge", "[47,)", true, "BOTH"));
 
             ModDescriptor forgeLib = new ModDescriptor();

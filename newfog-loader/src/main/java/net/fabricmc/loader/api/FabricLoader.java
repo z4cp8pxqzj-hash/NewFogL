@@ -242,6 +242,21 @@ public interface FabricLoader {
     void newfoglRegister(Path gameDir, Collection<ModContainer> containers);
 
     /**
+     * 全量注册入口（M07-009）
+     *
+     * 与两参版本一致，另注入沙盒计划声明的游戏版本；
+     * gameVersion 为 null / 空时维持默认
+     *
+     * @param gameDir     游戏目录
+     * @param containers  模组容器
+     * @param gameVersion 游戏版本，可空
+     */
+    default void newfoglRegister(Path gameDir, Collection<ModContainer> containers,
+                                 String gameVersion) {
+        newfoglRegister(gameDir, containers);
+    }
+
+    /**
      * 安装名字空间映射查询器
      *
      * 由 GameBootstrap 在映射表载入后调用；未安装时查询器按

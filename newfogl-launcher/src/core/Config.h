@@ -34,7 +34,8 @@ namespace NewFogL {
 
     struct DownloadConfig {
         std::string mirror     = "official";
-        int         maxThreads = 64;
+        // M09-015：默认 4，对齐 docs/01 附录 D / docs/08 / docs/04
+        int         maxThreads = 4;
     };
 
     struct LoggingConfig {

@@ -98,8 +98,10 @@ public class LoaderDetector {
                 // 去空白后再看依赖里到底声明了哪一家；
                 // 不能直接 contains("forge")，因为 "neoforge" 也含这个词
                 String flat = content.replaceAll("\\s+", "");
-                boolean declaresForge = flat.contains("modId=\"forge\"");
-                boolean declaresNeo = flat.contains("modId=\"neoforge\"");
+                // M02-002 修复：TOML 允许双引号与单引号两种字符串写法，
+                // 只认双引号会漏判 modId='forge' / modId='neoforge'
+                boolean declaresForge = tomlAssigns(flat, "modId", "forge");
+                boolean declaresNeo = tomlAssigns(flat, "modId", "neoforge");
                 if (declaresForge) {
                     tags.add(LoaderTag.FORGE);
                 }
@@ -107,8 +109,12 @@ public class LoaderDetector {
                     tags.add(LoaderTag.NEOFORGE);
                 }
                 if (!declaresForge && !declaresNeo) {
-                    tags.add(flat.contains("neoforge")
-                            ? LoaderTag.NEOFORGE : LoaderTag.FORGE);
+                    // M02-002 修复：兜底不再用整段 contains("neoforge")——
+                    // 描述 / 作者 / 注释里出现英文单词 neoForge 也会误判
+                    // 进错房间；只认依赖块名形式的 NeoForge 信号
+                    boolean neoBlock = flat.contains("[[dependencies.neoforge]]")
+                            || flat.contains("dependencies.neoforge");
+                    tags.add(neoBlock ? LoaderTag.NEOFORGE : LoaderTag.FORGE);
                 }
             }
 
@@ -160,8 +166,35 @@ public class LoaderDetector {
             return text.contains("neoforge") ? LoaderTag.NEOFORGE : LoaderTag.FORGE;
         }
 
-        // 没有 MANIFEST 但有 jarjar 元数据：无法分族，按 Forge 兜底
-        return jarjar ? LoaderTag.FORGE : null;
+        // 没有 MANIFEST 但有 jarjar 元数据（M02-003 修复：不再一律归 Forge——
+        // 纯 NeoForge 库包会进错房间）。读 metadata.json 找 NeoForge 族线索，
+        // 坐标组 / 嵌套清单里含 neoforge 即归 NEOFORGE，与 MANIFEST 分支
+        // 同款口径；确实分不出来才按 Forge 兜底并留痕
+        if (jarjar) {
+            ZipEntry meta = zip.getEntry(FORGE_JARJAR_METADATA);
+            if (meta != null) {
+                String text = readEntry(zip, meta)
+                        .replace(" ", "")
+                        .toLowerCase(java.util.Locale.ROOT);
+                if (text.contains("neoforge")) {
+                    return LoaderTag.NEOFORGE;
+                }
+            }
+            System.err.println("[LoaderDetector] jarjar 库包无法分族，按 Forge 兜底: "
+                    + zip.getName());
+            return LoaderTag.FORGE;
+        }
+        return null;
+    }
+
+    /**
+     * TOML 字符串赋值的引号兼容匹配（M02-002）
+     *
+     * flat 已去空白；TOML 允许 key="value" 与 key='value' 两种引号写法
+     */
+    private static boolean tomlAssigns(String flat, String key, String value) {
+        return flat.contains(key + "=\"" + value + "\"")
+                || flat.contains(key + "='" + value + "'");
     }
 
     /**

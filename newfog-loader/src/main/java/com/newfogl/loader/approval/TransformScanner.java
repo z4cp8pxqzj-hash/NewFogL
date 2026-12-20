@@ -80,6 +80,10 @@ public final class TransformScanner {
     private static final Pattern TOML_MIXIN_CONFIG =
             Pattern.compile("(?m)^\\s*config\\s*=\\s*[\"']([^\"']+)[\"']");
 
+    /** mods.toml 顶层 version= 行（单行形式 version = "1.2.3"），读模组版本用（M06-002） */
+    private static final Pattern TOML_ASSIGN_VERSION =
+            Pattern.compile("version\\s*=\\s*[\"']([^\"']+)[\"']");
+
     /** 样例上限 */
     private static final int MAX_SAMPLES = 10;
 
@@ -171,14 +175,17 @@ public final class TransformScanner {
         public final Stats stats;
         /** 有配置的模组 id → jar，供审批单计算 jarHash */
         public final Map<String, Path> modJars;
+        /** 模组 id → 版本（来自模组清单，读不到为空串）；进审批单与指纹（M06-002） */
+        public final Map<String, String> modVersions;
         /** 方法级修改点，供 ConflictDetector 裁决 */
         public final List<MixinInjection> injections;
 
         Result(List<TransformRequest> requests, Stats stats, Map<String, Path> modJars,
-               List<MixinInjection> injections) {
+               Map<String, String> modVersions, List<MixinInjection> injections) {
             this.requests = List.copyOf(requests);
             this.stats = stats;
             this.modJars = Map.copyOf(modJars);
+            this.modVersions = Map.copyOf(modVersions);
             this.injections = List.copyOf(injections);
         }
     }
@@ -200,6 +207,7 @@ public final class TransformScanner {
         List<TransformRequest> requests = new ArrayList<>();
         List<MixinInjection> injections = new ArrayList<>();
         Map<String, Path> modJars = new LinkedHashMap<>();
+        Map<String, String> modVersions = new LinkedHashMap<>();
 
         Set<String> modClasses = collectModClasses(jars, stats);
 
@@ -213,10 +221,13 @@ public final class TransformScanner {
                 }
                 stats.modsWithConfigs++;
                 modJars.putIfAbsent(modId, jar);
+                modVersions.putIfAbsent(modId, readModVersion(zip));
                 int before = requests.size();
                 for (ConfigSource source : configs) {
                     // 内嵌模组有自己的 id，审批单按它汇总，jar 仍记外层 jar
                     modJars.putIfAbsent(source.modId, jar);
+                    modVersions.putIfAbsent(source.modId,
+                            readNestedModVersion(source));
                     scanConfig(source, loader, mapper, base,
                             modClasses, requests, injections, stats);
                 }
@@ -231,7 +242,7 @@ public final class TransformScanner {
                         "扫描模组 jar 失败: " + jar.getFileName() + "（" + e.getMessage() + "）", e);
             }
         }
-        return new Result(requests, stats, modJars, injections);
+        return new Result(requests, stats, modJars, modVersions, injections);
     }
 
     /**
@@ -680,6 +691,12 @@ public final class TransformScanner {
         if (modClasses.contains(target)) {
             return new Resolution(target, TransformVerdict.APPROVED, "", "");
         }
+        // M06-017 修复：mapped 落在其他模组的类集合里也按跨模组目标放行——
+        // 与上面"原名在模组集合"分支同口径，此前这种边缘被当成"映射后
+        // 不在基线"拒绝，混入别的模组类名（带映射命名空间差异）会误伤
+        if (mapped != null && modClasses.contains(mapped)) {
+            return new Resolution(mapped, TransformVerdict.APPROVED, "", "");
+        }
         if (mapped != null) {
             return new Resolution(target, TransformVerdict.REJECTED,
                     "映射到 " + mapped + "，但基线里没有", "映射后不在基线");
@@ -891,6 +908,64 @@ public final class TransformScanner {
     }
 
     /**
+     * 读外层模组的版本（M06-002：进审批单与指纹）
+     *
+     * 双路：fabric.mod.json 的 version 字段 → mods.toml / neoforge.mods.toml
+     * 的 version= 行；都读不到返回空串（指纹按空版本参与摘要，不猜）
+     */
+    private static String readModVersion(ZipFile zip) {
+        String json = readText(zip, FABRIC_MOD_JSON);
+        if (json != null) {
+            try {
+                Map<String, Object> root = Json.asObject(Json.parse(json));
+                String version = Json.string(root, "version", "");
+                if (!version.isEmpty()) {
+                    return version;
+                }
+            } catch (RuntimeException e) {
+                // 清单格式不对，落到 toml 路径
+            }
+        }
+        for (String toml : new String[]{FORGE_TOML, NEOFORGE_TOML}) {
+            String text = readText(zip, toml);
+            if (text == null) {
+                continue;
+            }
+            for (String line : text.split("\n", -1)) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("version")) {
+                    Matcher matcher = TOML_ASSIGN_VERSION.matcher(trimmed);
+                    if (matcher.matches()) {
+                        return matcher.group(1).trim();
+                    }
+                }
+            }
+        }
+        return "";
+    }
+
+    /**
+     * 读内嵌模组的版本（M06-002）：内嵌条目表里查 fabric.mod.json 的
+     * version 字段；内嵌清单缺失或读不到时返回空串
+     */
+    private static String readNestedModVersion(ConfigSource source) {
+        if (source.entries == null) {
+            return "";
+        }
+        byte[] manifest = source.entries.get(FABRIC_MOD_JSON);
+        if (manifest == null) {
+            return "";
+        }
+        try {
+            Map<String, Object> root = Json.asObject(
+                    Json.parse(new String(manifest, StandardCharsets.UTF_8)));
+            return Json.string(root, "version", "");
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    /**
      * 读 jar 内一个文本条目
      *
      * @param zip  外层 jar
@@ -917,6 +992,11 @@ public final class TransformScanner {
         try (InputStream in = zip.getInputStream(entry)) {
             return in.readAllBytes();
         } catch (IOException e) {
+            // M06-012 修复：条目存在但读不出（jar 局部损坏）不再静默等同
+            // 于缺失——两者在扫描结果里要能区分：缺失是正常剔除，读不出
+            // 意味着这个配置可能丢了一半内容，必须可见
+            System.err.println("[NewFog] 警告: jar 条目读取失败（存在但不可读）: "
+                    + name + "（" + e + "）");
             return null;
         }
     }

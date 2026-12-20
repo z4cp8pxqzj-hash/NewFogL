@@ -432,6 +432,12 @@ public final class LaunchStage {
             throw new LaunchException("合并版本 json 失败: " + e.getMessage());
         }
 
+        // M04-021 修复：口径选定为"实例设置优先、合并结果只做对照校验"。
+        // 拉起用的 javaPath 来自 resolveJavaPath（instance.json），这里把
+        // 合并 json 的 javaMajor 与它比对，不一致就告警并给出两个口径的值，
+        // 让漂移可见，而不是留一个从不被消费的字段误导后来的人
+        checkJavaMajor(context, javaPath, merged.javaMajor);
+
         LibraryChecker.Result libraryCheck = LibraryChecker.check(
                 context.paths.librariesDir, merged.libraries);
         if (!libraryCheck.isComplete()) {
@@ -494,15 +500,26 @@ public final class LaunchStage {
                     approvalPlanFile(context),
                     context.logger);
             Path agentJar = AgentJarWriter.ensure(context.paths.cacheDir);
-            if (planFile != null && agentJar != null) {
-                command.jvmArgs.add(0, "-javaagent:" + agentJar.toAbsolutePath());
-                command.jvmArgs.add("-Dnewfogl.plan=" + planFile.toAbsolutePath());
-                context.logger.info(LogModule.Game,
-                        "宿主模式挂载额外房间: " + planFile.getFileName());
-            } else {
-                context.logger.warn(LogModule.Game,
-                        "宿主模式无法生成代理 jar，跳过 Forge / NeoForge 挂载");
+            // M04-002 修复：额外房间挂载组件缺一不可。此前计划或代理
+            // jar 生成失败只 WARN 后继续拉起，Forge / NeoForge 房间静默
+            // 不挂载，游戏照常启动，"部分房间没挂上"被藏进一次看似成
+            // 功的启动（fail-open，违反 12 号文档"降级必须计数可见"与
+            // 07 号文档 1.5 节"我们的失败不降级、不继续跑"）。按拍板
+            // 口径"注入失败即中止"：任一组件缺失按拉起失败中止
+            // （LaunchException → 退出码 7），不产生半配置启动
+            if (planFile == null) {
+                throw new LaunchException("宿主模式挂载额外房间失败：沙盒计划文件未生成"
+                        + "（缓存目录: " + context.paths.cacheDir + "，写入原因详见上方日志）");
             }
+            if (agentJar == null) {
+                throw new LaunchException("宿主模式挂载额外房间失败：代理 jar 未生成"
+                        + "（缓存目录: " + context.paths.cacheDir + "，"
+                        + "常见原因为类路径上找不到 newfog-loader jar 或重写失败）");
+            }
+            command.jvmArgs.add(0, "-javaagent:" + agentJar.toAbsolutePath());
+            command.jvmArgs.add("-Dnewfogl.plan=" + planFile.toAbsolutePath());
+            context.logger.info(LogModule.Game,
+                    "宿主模式挂载额外房间: " + planFile.getFileName());
         }
 
         // Fabric 只扫 gameDir\mods 这一层，不看子目录。共存模式下部署区按加载器
@@ -764,8 +781,80 @@ public final class LaunchStage {
             if (Files.exists(loaderJava)) {
                 return loaderJava;
             }
+            // M04-014 修复：期望 Java 21 但加载器自身 JRE 不可用时，
+            // 回退到默认 game Java 前必须可见——版本不匹配会导致
+            // 游戏类文件版本校验失败，不告警就是静默坏启动
+            context.logger.warn(LogModule.Game,
+                    "instance.json 要求 Java 21，但加载器自身 JRE 缺失 ("
+                            + loaderJava + ")，回退到默认 game Java ("
+                            + context.paths.javaPath
+                            + ")，若游戏闪退请安装 Java 21");
         }
         return context.paths.javaPath;
+    }
+
+    /**
+     * 校验拉起用的 Java 与版本 json 声明是否一致
+     *
+     * 文档依据：03 号文档 12.1 节（Java 版本选择）、07 号文档补充文档-2 1.5 节
+     * （兜底必须留痕）
+     *
+     * M04-021 修复：口径二选一，这里选定"实例设置优先、合并结果只做对照"。
+     * 实际 Java 由 resolveJavaPath（--game-java → instance.json）决定，
+     * 合并 json 的 javaMajor 不接管选择，只做一致性对照：
+     * 不一致就告警并给出双方数值，让口径漂移可见；
+     * 判定不了实际版本时打印一条说明，不静默跳过。
+     *
+     * @param context        上下文
+     * @param javaPath       实际用来拉起游戏的 java.exe
+     * @param declaredMajor  版本 json 合并结果声明的主版本
+     */
+    private static void checkJavaMajor(LoaderContext context, Path javaPath, int declaredMajor) {
+        int actualMajor = readJavaMajor(javaPath);
+        if (actualMajor <= 0) {
+            context.logger.info(LogModule.Game,
+                    "Java 版本对照跳过：无法从 " + javaPath + " 的 release 文件判定版本，"
+                            + "版本 json 要求 Java " + declaredMajor);
+            return;
+        }
+        if (actualMajor == declaredMajor) {
+            return;
+        }
+        context.logger.warn(LogModule.Game,
+                "Java 版本口径不一致：实际拉起用 " + javaPath + "（Java " + actualMajor
+                        + "），版本 json 要求 Java " + declaredMajor
+                        + "；以实例设置为准，若游戏报类文件版本错误请改 instance.json");
+    }
+
+    /**
+     * 从 java.exe 推导其 JRE 主版本
+     *
+     * @param javaPath java.exe 路径（期望形如 &lt;java.home&gt;/bin/java.exe）
+     * @return 主版本号；判定不了返回 -1
+     */
+    private static int readJavaMajor(Path javaPath) {
+        if (javaPath == null) {
+            return -1;
+        }
+        Path parent = javaPath.getParent();
+        Path home = parent == null ? null : parent.getParent();
+        if (home == null) {
+            return -1;
+        }
+        Path release = home.resolve("release");
+        if (!Files.exists(release)) {
+            return -1;
+        }
+        try {
+            Matcher matcher = Pattern.compile("JAVA_VERSION=\"(\\d+)")
+                    .matcher(Files.readString(release, StandardCharsets.UTF_8));
+            if (matcher.find()) {
+                return Integer.parseInt(matcher.group(1));
+            }
+        } catch (IOException | NumberFormatException ignored) {
+            // release 文件读不出属于判定失败，由调用方打印跳过说明
+        }
+        return -1;
     }
 
     /**

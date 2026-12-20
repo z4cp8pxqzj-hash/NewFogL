@@ -740,8 +740,10 @@ public final class SilentLoaderInstaller {
     /**
      * 把临时版本目录整体搬到存放根目录
      *
-     * 先复制到同级 .tmp 目录，再删旧目录、改名，避免复制一半断电后
-     * 留下一个缺文件的版本目录。
+     * 先复制到同级 .tmp 目录；已有旧版本目录时先改名让位（.old），
+     * 新目录就位成功后再清理让位副本，就位失败把旧目录滚回来——
+     * 旧实现"先删旧目录再改名"存在删除与改名之间的非原子窗口
+     * （M01-003 修复，docs/12 B3）。
      *
      * @param sourceVersionDir 临时目录里的版本目录
      * @param storeRoot        安装产物存放根目录
@@ -755,10 +757,29 @@ public final class SilentLoaderInstaller {
         Path staging = storeRoot.resolve(versionId + ".tmp-" + System.nanoTime());
 
         copyTree(sourceVersionDir, staging);
+        Path retired = null;
         if (Files.exists(target)) {
-            deleteTree(target);
+            // 让位而非删除：新目录就位前旧版本目录始终完整存在
+            retired = storeRoot.resolve(versionId + ".old-" + System.nanoTime());
+            Files.move(target, retired);
         }
-        Files.move(staging, target);
+        try {
+            Files.move(staging, target);
+        } catch (IOException moveFailed) {
+            // 就位失败：回滚让位副本，避免存放根内该版本彻底缺失
+            if (retired != null) {
+                try {
+                    Files.move(retired, target);
+                } catch (IOException rollbackFailed) {
+                    throw new IOException("版本目录回滚失败: " + retired
+                            + "（原错误: " + moveFailed.getMessage() + "）", rollbackFailed);
+                }
+            }
+            throw moveFailed;
+        }
+        if (retired != null) {
+            deleteTree(retired);
+        }
     }
 
     /**

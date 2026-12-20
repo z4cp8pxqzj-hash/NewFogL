@@ -37,6 +37,10 @@ public class FingerprintGenerator {
      *
      * 副作用：为每个 ModDescriptor 计算并写入 fileHash
      *
+     * M04-015 修复口径：jar 读取失败不再记空串（空串会让缺失 / 损坏
+     * jar 与"无哈希"混淆，两次启动互相命中缓存），按部署失败上抛；
+     * version 为 null 时以显式标记 unknown 入指纹，不再拼字面量 "null"。
+     *
      * @param mods 所有已解析的模组
      * @return 总指纹（十六进制字符串）
      */
@@ -58,7 +62,7 @@ public class FingerprintGenerator {
         StringBuilder sb = new StringBuilder();
         for (ModDescriptor mod : sorted) {
             sb.append(mod.getShortId()).append(":")
-              .append(mod.getVersion()).append(":")
+              .append(mod.getVersion() == null ? "unknown" : mod.getVersion()).append(":")
               .append(mod.getFileHash()).append(";");
         }
 
@@ -68,11 +72,17 @@ public class FingerprintGenerator {
 
     /**
      * 计算 jar 文件的 SHA-256
-     * 读取失败返回空字符串
+     *
+     * M04-015：读取失败按部署失败上抛，不吞不降级。源 jar 读不出
+     * （被移动 / 占用 / 损坏）属模组侧/环境问题，走 DeployStage 的
+     * RuntimeException 分支 → 退出码 3，不是 L4（07 号文档补充
+     * 文档-2 1.5 节）。旧实现返回空串，缺失 / 损坏 jar 不改变指纹，
+     * 缓存判定仍然 MATCH，与"模组失败被缓存成成功"（M04-001）
+     * 是同一类问题。
      */
     private static String hashJar(Path jarPath) {
         if (jarPath == null || !Files.exists(jarPath)) {
-            return "";
+            throw new IllegalStateException("指纹计算失败，jar 不存在: " + jarPath);
         }
 
         try (InputStream in = Files.newInputStream(jarPath)) {
@@ -84,7 +94,7 @@ public class FingerprintGenerator {
             }
             return toHex(md.digest());
         } catch (IOException | NoSuchAlgorithmException e) {
-            return "";
+            throw new IllegalStateException("指纹计算失败: " + jarPath, e);
         }
     }
 

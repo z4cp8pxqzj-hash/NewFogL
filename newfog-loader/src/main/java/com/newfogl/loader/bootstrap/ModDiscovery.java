@@ -355,11 +355,33 @@ public final class ModDiscovery {
             System.out.println(PREFIX + "发现 " + label + "，但" + reason);
             return reason;
         } catch (NoClassDefFoundError e) {
-            String reason = "缺少依赖类: " + e.getMessage();
+            // M07-005 修复：NoClassDefFoundError 除缺前置外也可能是房间
+            // 隔离 / 接线缺口（类被错误房间加载、API 类不可见）——
+            // 标注环境/接线嫌疑并输出完整堆栈到 stderr 供对账
+            String reason = "缺少依赖类（环境/接线嫌疑，见 stderr）: " + e.getMessage();
             System.out.println(PREFIX + "发现 " + label + "，但" + reason
                     + "（多半是没装对应加载器）");
+            System.err.println(PREFIX + "[NEWFOG_ENV?] " + label
+                    + " NoClassDefFoundError，完整堆栈:");
+            e.printStackTrace(System.err);
+            return reason;
+        } catch (LinkageError e) {
+            // M07-005：链接失败（verify / 初始化错乱）按环境/接线嫌疑口径留痕
+            String reason = "入口链接失败（环境/接线嫌疑，见 stderr）: "
+                    + e.getClass().getSimpleName() + ": " + e.getMessage();
+            System.out.println(PREFIX + "发现 " + label + "，" + reason);
+            System.err.println(PREFIX + "[NEWFOG_ENV?] " + label
+                    + " " + e.getClass().getSimpleName() + "，完整堆栈:");
+            e.printStackTrace(System.err);
             return reason;
         } catch (Throwable t) {
+            // ExceptionInInitializerError 同属环境/接线嫌疑（静态块失败
+            // 可能来自缺前置，也可能来自跨房间类不可见），完整堆栈留痕
+            if (t instanceof ExceptionInInitializerError) {
+                System.err.println(PREFIX + "[NEWFOG_ENV?] " + label
+                        + " ExceptionInInitializerError，完整堆栈:");
+                t.printStackTrace(System.err);
+            }
             String reason = "入口 " + entrypoint.className + " 初始化失败: " + describeFailure(t);
             System.out.println(PREFIX + "发现 " + label + "，" + reason);
             return reason;

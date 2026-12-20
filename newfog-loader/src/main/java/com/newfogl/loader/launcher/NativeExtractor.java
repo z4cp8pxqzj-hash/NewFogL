@@ -5,6 +5,7 @@ import com.newfogl.loader.util.Json;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -46,13 +47,26 @@ public final class NativeExtractor {
     }
 
     /**
+     * natives 解压完成标记文件名（M04-013）
+     *
+     * extract 全程完成后才写入；isExtracted 以"存在 dll 且存在标记"
+     * 双条件判定，避免半途而废的目录（只解出一部分 dll）被误判为完成
+     */
+    private static final String MARKER_FILE = ".newfogl-natives.ok";
+
+    /**
      * 判断 natives 目录是否已经解压过
      *
+     * M04-013 修复：不再"任意 dll 即完成"，要求同时存在完成标记
+     *
      * @param nativesDir natives 目录
-     * @return 目录内存在任意 dll 时返回 true
+     * @return 目录内存在 dll 且存在完成标记时返回 true
      */
     public static boolean isExtracted(Path nativesDir) {
         if (nativesDir == null || !Files.isDirectory(nativesDir)) {
+            return false;
+        }
+        if (!Files.exists(nativesDir.resolve(MARKER_FILE))) {
             return false;
         }
         try (Stream<Path> stream = Files.list(nativesDir)) {
@@ -95,54 +109,30 @@ public final class NativeExtractor {
                 count += unzipDlls(jar, nativesDir);
             }
         }
+        writeMarker(nativesDir, count);
         return count;
     }
 
     /**
-     * 从原版版本 json 文本解压 natives
+     * 写解压完成标记（M04-013）
      *
-     * 保留给 NewFog 沙盒路径使用：那边手里只有 json 文本，没有合并后的库对象。
-     *
-     * @param librariesDir   libraries 根目录
-     * @param versionJsonText 版本 json 原文
-     * @param nativesDir     目标目录
-     * @return 解压出的 dll 数量
-     * @throws IOException 解压失败
+     * 标记与 dll 主体同生共死：写失败时删除标记，宁可下次重解压
+     * 也不让半成品目录被 isExtracted 判为完成
      */
-    public static int extractFromVersionJson(Path librariesDir,
-                                             String versionJsonText,
-                                             Path nativesDir) throws IOException {
-        Files.createDirectories(nativesDir);
-
-        List<Path> jars = new ArrayList<>();
-        try (Stream<Path> stream = Files.walk(librariesDir)) {
-            List<Path> all = stream
-                    .filter(Files::isRegularFile)
-                    .filter(p -> p.getFileName().toString()
-                            .toLowerCase(Locale.ROOT).endsWith(".jar"))
-                    .collect(Collectors.toList());
-
-            for (Path jar : all) {
-                String name = jar.getFileName().toString().toLowerCase(Locale.ROOT);
-                if (!name.contains("natives") || !name.contains("windows")) {
-                    continue;
-                }
-                if (isWrongArch(name)) {
-                    continue;
-                }
-                String relative = librariesDir.relativize(jar)
-                        .toString().replace('\\', '/');
-                if (versionJsonText.contains("\"" + relative + "\"")) {
-                    jars.add(jar);
-                }
+    private static void writeMarker(Path nativesDir, int dllCount) {
+        try {
+            com.newfogl.loader.util.AtomicFiles.writeString(
+                    nativesDir.resolve(MARKER_FILE),
+                    "count=" + dllCount + "\n", StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            System.err.println("[NativeExtractor] natives 完成标记写入失败，"
+                    + "下次启动将重解压: " + e.getMessage());
+            try {
+                Files.deleteIfExists(nativesDir.resolve(MARKER_FILE));
+            } catch (IOException ignored) {
+                // 删除失败时保持无标记状态，isExtracted 会要求重解压
             }
         }
-
-        int count = 0;
-        for (Path jar : jars) {
-            count += unzipDlls(jar, nativesDir);
-        }
-        return count;
     }
 
     /**
@@ -209,6 +199,9 @@ public final class NativeExtractor {
      */
     private static int unzipDlls(Path jar, Path nativesDir) {
         int count = 0;
+        // M04-013 修复：失败不再静默——计数并输出样例（上限 5 条）
+        int failed = 0;
+        List<String> samples = new ArrayList<>();
         try (ZipFile zip = new ZipFile(jar.toFile())) {
             List<? extends ZipEntry> entries = zip.stream()
                     .filter(e -> !e.isDirectory())
@@ -222,11 +215,23 @@ public final class NativeExtractor {
                             StandardCopyOption.REPLACE_EXISTING);
                     count++;
                 } catch (IOException e) {
-                    // 单个 dll 失败不阻断整批
+                    // 单个 dll 失败不阻断整批，但必须留痕
+                    failed++;
+                    if (samples.size() < 5) {
+                        samples.add(entry.getName() + " (" + e.getMessage() + ")");
+                    }
                 }
             }
         } catch (IOException e) {
-            // 整个 jar 读取失败，跳过
+            // 整个 jar 读取失败，跳过但留痕
+            System.err.println("[NativeExtractor] natives jar 读取失败，跳过: "
+                    + jar + " (" + e.getMessage() + ")");
+        }
+        if (failed > 0) {
+            System.err.println("[NativeExtractor] natives 解压: jar "
+                    + jar.getFileName() + " 有 " + failed
+                    + " 个 dll 失败（样例: "
+                    + String.join("; ", samples) + "）");
         }
         return count;
     }

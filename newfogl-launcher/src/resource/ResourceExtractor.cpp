@@ -71,20 +71,53 @@ namespace NewFogL {
                                                  const std::string& sourceDir) {
         Logger::instance().info(kLogModule, "开始释放游戏资源: " + instanceName);
 
+        // M09-007 修复：此前逐个 extractTo 的返回值全部被忽略，恒返回
+        // true，磁盘满/权限失败被吞掉。现在聚合结果：源不存在按可选
+        // 资源跳过（保持原有警告日志），存在但复制失败则计数并整体
+        // 返回 false，把失败条目完整报出来
+        bool ok = true;
+        int failures = 0;
+        auto runExtract = [&](const char* label,
+                              const std::string& src,
+                              const std::string& dst) {
+            if (!FileUtil::exists(src)) {
+                // extractTo 自己会补一条 warn，这里不再重复
+                return;
+            }
+            if (!extractTo(src, dst)) {
+                ++failures;
+                ok = false;
+                Logger::instance().error(kLogModule,
+                    std::string("游戏资源释放失败: ") + label + ": " + src
+                    + " → " + dst);
+            }
+        };
+
         // 1. JRE 释放到 .minecraft 下的 runtime 目录
         std::string runtimeRoot = PathResolver::getRuntimeDir();
-        extractTo(sourceDir + "\\runtime\\jre-17", runtimeRoot + "\\jre-17");
-        extractTo(sourceDir + "\\runtime\\jre-21", runtimeRoot + "\\jre-21");
+        runExtract("jre-17", sourceDir + "\\runtime\\jre-17",
+                   runtimeRoot + "\\jre-17");
+        runExtract("jre-21", sourceDir + "\\runtime\\jre-21",
+                   runtimeRoot + "\\jre-21");
 
         // 2. 游戏核心释放到 instances 对应目录
         std::string instanceDir = PathResolver::getInstanceDir(instanceName);
-        extractTo(sourceDir + "\\minecraft\\1.20.1", instanceDir);
+        runExtract("minecraft", sourceDir + "\\minecraft\\1.20.1", instanceDir);
 
         // 3. 加载器释放到 loaders 目录
         std::string loadersRoot = PathResolver::getNewFogLDir() + "\\loaders";
-        extractTo(sourceDir + "\\loaders\\forge", loadersRoot + "\\forge");
-        extractTo(sourceDir + "\\loaders\\neoforge", loadersRoot + "\\neoforge");
-        extractTo(sourceDir + "\\loaders\\fabric", loadersRoot + "\\fabric");
+        runExtract("forge", sourceDir + "\\loaders\\forge",
+                   loadersRoot + "\\forge");
+        runExtract("neoforge", sourceDir + "\\loaders\\neoforge",
+                   loadersRoot + "\\neoforge");
+        runExtract("fabric", sourceDir + "\\loaders\\fabric",
+                   loadersRoot + "\\fabric");
+
+        if (!ok) {
+            Logger::instance().error(kLogModule,
+                "游戏资源释放存在失败条目，共 " + std::to_string(failures) + " 个");
+            return false;
+        }
 
         Logger::instance().info(kLogModule, "游戏资源释放完成");
         return true;

@@ -24,16 +24,47 @@ public final class StateReporter {
     /**
      * 输出一条状态行
      *
+     * M04-020 修复：param 内的换行 / 回车 / 制表符统一替换为字面转义，
+     * 保证一行 [STATE] 永远只占一行——启动器按行解析，param 带换行
+     * 会伪造出第二行假状态
+     *
      * @param state 阶段名，如 SCAN_START
      * @param param 结果或参数，可为空
      */
     public static void state(String state, String param) {
         StringBuilder line = new StringBuilder("[STATE] ").append(state);
         if (param != null && !param.isEmpty()) {
-            line.append(' ').append(param);
+            line.append(' ').append(sanitizeParam(param));
         }
         System.out.println(line);
         System.out.flush();
+    }
+
+    /**
+     * 状态行参数清洗（M04-020）
+     *
+     * \n → 字面 \n，\r → 字面 \r，\t → 字面 \t；
+     * 信息不丢但不再折行
+     */
+    private static String sanitizeParam(String param) {
+        StringBuilder sb = new StringBuilder(param.length());
+        for (int i = 0; i < param.length(); i++) {
+            char c = param.charAt(i);
+            switch (c) {
+                case '\n':
+                    sb.append("\\n");
+                    break;
+                case '\r':
+                    sb.append("\\r");
+                    break;
+                case '\t':
+                    sb.append("\\t");
+                    break;
+                default:
+                    sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     /**

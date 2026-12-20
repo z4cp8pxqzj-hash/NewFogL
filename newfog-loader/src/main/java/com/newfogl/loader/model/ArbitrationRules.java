@@ -1,5 +1,6 @@
 package com.newfogl.loader.model;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -16,6 +17,11 @@ import java.util.Map;
  * 不负责：
  *   · 计算指纹（由 FingerprintGenerator 负责）
  *   · 分配短编号（由 MetadataScanner 负责）
+ *
+ * 集合口径（M01-005 修复，依据 01 号审计 M01-005、03 号文档 5.6 节）：
+ *   · getLoaderPriority 返回数组副本、getShortIdMap 返回不可变视图，
+ *     外部拿到后改元素不会影响仲裁规则
+ *   · setter 拒绝 null，并对传入数组 / 映射做防御性拷贝
  *
  * 被依赖：
  *   · CacheValidator - 比对指纹
@@ -59,18 +65,24 @@ public class ArbitrationRules {
     }
 
     public String[] getLoaderPriority() {
-        return loaderPriority;
+        return loaderPriority.clone();
     }
 
     public void setLoaderPriority(String[] loaderPriority) {
-        this.loaderPriority = loaderPriority;
+        if (loaderPriority == null) {
+            throw new IllegalArgumentException("ArbitrationRules.loaderPriority 不允许为 null");
+        }
+        this.loaderPriority = loaderPriority.clone();
     }
 
     public Map<String, String> getShortIdMap() {
-        return shortIdMap;
+        return Collections.unmodifiableMap(shortIdMap);
     }
 
     public void setShortIdMap(Map<String, String> shortIdMap) {
-        this.shortIdMap = shortIdMap;
+        if (shortIdMap == null) {
+            throw new IllegalArgumentException("ArbitrationRules.shortIdMap 不允许为 null");
+        }
+        this.shortIdMap = new HashMap<>(shortIdMap);
     }
 }

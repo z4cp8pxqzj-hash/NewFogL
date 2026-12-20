@@ -10,6 +10,7 @@ import net.fabricmc.loader.impl.util.log.Log;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -80,12 +81,25 @@ public final class FabricRoomLoader {
             throw new IllegalStateException("Fabric 房间模组目录不存在: " + modsDir);
         }
 
-        // 官方加载器只认这两个系统属性：模组目录与运行时命名空间
-        System.setProperty("fabric.modsFolder", modsDir.toAbsolutePath().toString());
-        System.setProperty("fabric.runtimeMappingNamespace", "srg");
-        Object mappingPath = params.get(MAPPING_PATH);
-        if (mappingPath instanceof String && Files.isRegularFile(Path.of((String) mappingPath))) {
-            System.setProperty("fabric.mappingPath", (String) mappingPath);
+        // 官方加载器只认这两个系统属性：模组目录与运行时命名空间。
+        // M07-011：系统属性是进程级全局，先记下旧值，prepare 失败时回滚，
+        // 不留"房间 A 的路径还挂在进程上"的污染（11 号文档 2.7 硬标准 4）。
+        // 成功路径不回滚：官方 FabricLoaderImpl 按进程单例读这些属性，
+        // 入口阶段还要用，回滚会让官方链读不到
+        Object mappingPathValue = params.get(MAPPING_PATH);
+        String mappingPath = mappingPathValue instanceof String
+                && Files.isRegularFile(Path.of((String) mappingPathValue))
+                ? (String) mappingPathValue : null;
+        Map<String, String> previousProperties = snapshotFabricProperties();
+        try {
+            System.setProperty("fabric.modsFolder", modsDir.toAbsolutePath().toString());
+            System.setProperty("fabric.runtimeMappingNamespace", "srg");
+            if (mappingPath != null) {
+                System.setProperty("fabric.mappingPath", mappingPath);
+            }
+        } catch (RuntimeException e) {
+            restoreFabricProperties(previousProperties);
+            throw e;
         }
 
         List<Path> libs = toPaths(params.get(LIBS));
@@ -97,28 +111,67 @@ public final class FabricRoomLoader {
         RoomLauncher launcher = new RoomLauncher(roomEnv, libs, entrypoint);
 
         FabricLoaderImpl impl = FabricLoaderImpl.INSTANCE;
-        impl.setGameProvider(new RoomGameProvider(gameDir, gameVersion, entrypoint, args));
+        try {
+            impl.setGameProvider(new RoomGameProvider(gameDir, gameVersion, entrypoint, args));
 
-        // 先按官方方式读一次映射元数据：文件格式不对会在这里直接暴露，
-        // 而不是等模组查名字时才炸
-        System.out.println(PREFIX + "映射命名空间: " + launcher.getMappingConfiguration().getNamespaces()
-                + "，运行时命名空间: " + launcher.getMappingConfiguration().getRuntimeNamespace());
+            // 先按官方方式读一次映射元数据：文件格式不对会在这里直接暴露，
+            // 而不是等模组查名字时才炸
+            System.out.println(PREFIX + "映射命名空间: " + launcher.getMappingConfiguration().getNamespaces()
+                    + "，运行时命名空间: " + launcher.getMappingConfiguration().getRuntimeNamespace());
 
-        long startedAt = System.nanoTime();
-        // 官方发现 + 依赖解析 + 容器建立
-        impl.load();
-        // 官方冻结：登记模组类路径、语言适配器、入口表
-        impl.freeze();
-        long millis = (System.nanoTime() - startedAt) / 1_000_000L;
+            long startedAt = System.nanoTime();
+            // 官方发现 + 依赖解析 + 容器建立
+            impl.load();
+            // 官方冻结：登记模组类路径、语言适配器、入口表
+            impl.freeze();
+            long millis = (System.nanoTime() - startedAt) / 1_000_000L;
 
-        System.out.println(PREFIX + "官方加载器 " + FabricLoaderImpl.VERSION
-                + " 已就绪：模组 " + impl.getAllMods().size()
-                + " 个，耗时 " + millis + " ms（目标加载器 " + launcher.getTargetClassLoader() + "）");
-        for (ModContainer container : impl.getAllMods()) {
-            System.out.println(PREFIX + "  模组 " + container.getMetadata().getId()
-                    + " " + container.getMetadata().getVersion()
-                    + (container.getMetadata().getType().equals("builtin") ? "（内置）" : ""));
+            System.out.println(PREFIX + "官方加载器 " + FabricLoaderImpl.VERSION
+                    + " 已就绪：模组 " + impl.getAllMods().size()
+                    + " 个，耗时 " + millis + " ms（目标加载器 " + launcher.getTargetClassLoader() + "）");
+            for (ModContainer container : impl.getAllMods()) {
+                System.out.println(PREFIX + "  模组 " + container.getMetadata().getId()
+                        + " " + container.getMetadata().getVersion()
+                        + (container.getMetadata().getType().equals("builtin") ? "（内置）" : ""));
+            }
+        } catch (RuntimeException | Error e) {
+            // 发现 / 解析 / 冻结失败：本房间没建立起来，属性必须退回旧值，
+            // 否则后续链路读到的是这个失败房间的路径与命名空间
+            restoreFabricProperties(previousProperties);
+            throw e;
         }
+    }
+
+    /**
+     * 记下官方 Fabric 系统属性的当前值
+     *
+     * @return 属性名到旧值（未设置时为 null）
+     */
+    private static Map<String, String> snapshotFabricProperties() {
+        Map<String, String> previous = new LinkedHashMap<>();
+        previous.put("fabric.modsFolder", System.getProperty("fabric.modsFolder"));
+        previous.put("fabric.runtimeMappingNamespace",
+                System.getProperty("fabric.runtimeMappingNamespace"));
+        previous.put("fabric.mappingPath", System.getProperty("fabric.mappingPath"));
+        return previous;
+    }
+
+    /**
+     * 把官方 Fabric 系统属性退回快照值
+     *
+     * @param previous 快照
+     */
+    private static void restoreFabricProperties(Map<String, String> previous) {
+        int restored = 0;
+        for (Map.Entry<String, String> entry : previous.entrySet()) {
+            if (entry.getValue() == null) {
+                System.clearProperty(entry.getKey());
+            } else {
+                System.setProperty(entry.getKey(), entry.getValue());
+            }
+            restored++;
+        }
+        System.out.println(PREFIX + "官方 Fabric 系统属性已回滚 " + restored + " 项（准备失败）");
     }
 
     /**

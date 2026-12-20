@@ -73,7 +73,9 @@ public final class VersionPredicate {
      * @return 满足返回 true
      */
     private boolean test(String version, String predicate) {
-        String text = decodeUnicode(predicate == null ? "" : predicate.trim());
+        // M03-010：转义还原统一走 util.UnicodeDecoder 单份实现
+        String text = com.newfogl.loader.util.UnicodeDecoder.decode(
+                predicate == null ? "" : predicate.trim());
         if (text.isEmpty()) {
             return true;
         }
@@ -563,36 +565,5 @@ public final class VersionPredicate {
             return text.substring(1);
         }
         return text;
-    }
-
-    /**
-     * 还原 JSON 里的四位十六进制转义
-     *
-     * @param input 原始文本
-     * @return 还原后的文本
-     */
-    private static String decodeUnicode(String input) {
-        if (input == null || input.indexOf('\\') < 0) {
-            return input == null ? "" : input;
-        }
-
-        StringBuilder sb = new StringBuilder();
-        int i = 0;
-        while (i < input.length()) {
-            char c = input.charAt(i);
-            if (c == '\\' && i + 5 < input.length() && input.charAt(i + 1) == 'u') {
-                try {
-                    int code = Integer.parseInt(input.substring(i + 2, i + 6), 16);
-                    sb.append((char) code);
-                    i += 6;
-                    continue;
-                } catch (NumberFormatException e) {
-                    // 不是合法转义，按原样保留
-                }
-            }
-            sb.append(c);
-            i++;
-        }
-        return sb.toString();
     }
 }

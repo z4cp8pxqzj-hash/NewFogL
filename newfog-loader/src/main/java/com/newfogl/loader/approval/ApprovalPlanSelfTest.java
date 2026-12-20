@@ -95,7 +95,8 @@ public final class ApprovalPlanSelfTest {
         Path dir = Files.createTempDirectory("newfog-plan-");
         try {
             ApprovalPlan plan = ApprovalEngine.build(
-                    srgJar, "1.20.1", scan.requests, scan.modJars);
+                    srgJar, "1.20.1", java.util.List.of(),
+                    scan.requests, scan.modJars, scan.modVersions);
             Path file = ApprovalPlanWriter.write(dir, plan);
             ApprovalPlan reloaded = ApprovalPlanReader.read(file);
 
@@ -158,7 +159,8 @@ public final class ApprovalPlanSelfTest {
             check("读回后指纹一致", reloaded.fingerprint.equals(plan.fingerprint));
 
             ApprovalPlan again = ApprovalEngine.build(
-                    srgJar, "1.20.1", scan.requests, scan.modJars);
+                    srgJar, "1.20.1", java.util.List.of(),
+                    scan.requests, scan.modJars, scan.modVersions);
             check("两次生成指纹可复现", again.fingerprint.equals(plan.fingerprint));
 
             // 运行期只按 loader 取通过的目标（GameBootstrap 用它限定 Mixin 名单）

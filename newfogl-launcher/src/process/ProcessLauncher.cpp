@@ -309,6 +309,11 @@ namespace NewFogL {
             cmd += " " + jvmArgs;
         }
 
+        // --mc-dir 有意不传（M09-024 核对结论）：加载器 LoaderPaths 由
+        // versionsDir 推导 .minecraft 根 = versionsDir 的父目录的父目录，
+        // 而启动器给的正是 <mcDir>\versions\<实例名>（PathResolver::getInstanceDir），
+        // 推导结果与启动器目录结构一致，无需覆盖。
+        // 该参数保留给"实例目录不是这个形状"的外部启动器显式指定
         cmd += " -jar \"" + loaderJarPath + "\""
              + " --instance \"" + instanceName + "\""
              + " --mods-dir \"" + modsDir + "\""

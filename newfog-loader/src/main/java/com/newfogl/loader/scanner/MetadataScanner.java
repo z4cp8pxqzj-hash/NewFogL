@@ -9,7 +9,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 /**
@@ -59,14 +61,21 @@ public class MetadataScanner {
 
         // 先看整个包的加载器倾向：双清单 jar 跟着主加载器走，
         // 避免 Forge 包里的通用包被拆进 Fabric 房间
-        LoaderTag preferred = detectPackPreference(jars);
+        // M02-013 修复：倾向探测阶段已经打开过每个 jar，这里顺手缓存
+        // detectAll 的结果，解析阶段直接复用，同一 jar 不再被打开两次
+        Map<Path, List<LoaderTag>> tagsCache = new LinkedHashMap<>();
+        LoaderTag preferred = detectPackPreference(jars, tagsCache);
         if (preferred != null) {
             logger.info(LogModule.Scanner, "模组包加载器倾向: " + preferred);
         }
 
+        // M02-001 修复：降级必须计数并给出前 5 条样例（docs/12 第五部分）
+        int skipped = 0;
+        List<String> skipSamples = new ArrayList<>();
+
         for (Path jar : jars) {
             try {
-                List<ModDescriptor> parsed = parseAll(jar, preferred);
+                List<ModDescriptor> parsed = parseAll(jar, preferred, tagsCache);
                 for (ModDescriptor mod : parsed) {
                     mod.setJarPath(jar);
                     result.add(mod);
@@ -75,9 +84,21 @@ public class MetadataScanner {
                                     + " loader=" + mod.getLoaderType().name());
                 }
             } catch (IOException e) {
+                // 单个 jar 损坏 / 打不开按 L2 跳过，但必须留痕计数
+                skipped++;
+                if (skipSamples.size() < 5) {
+                    skipSamples.add(jar.getFileName() + "（"
+                            + e.getClass().getSimpleName() + ": " + e.getMessage() + "）");
+                }
                 logger.warn(LogModule.Scanner,
                         "跳过 " + jar.getFileName() + ": " + e.getMessage());
             }
+        }
+
+        if (skipped > 0) {
+            logger.warn(LogModule.Scanner,
+                    "扫描降级汇总：共跳过 " + skipped + " 个 jar（样例: "
+                            + String.join("; ", skipSamples) + "）");
         }
 
         logger.info(LogModule.Scanner, "解析完成，" + result.size() + " 个 ModDescriptor");
@@ -86,6 +107,9 @@ public class MetadataScanner {
 
     /**
      * 递归列出目录下所有 .jar 文件，排除 .disabled
+     *
+     * M02-001 修复：目录读取权限不足按 03 号文档 6.1 记 ERROR 并中止，
+     * 不再吞掉后带着残缺清单继续跑
      */
     private List<Path> listJarFiles(Path dir) {
         List<Path> jars = new ArrayList<>();
@@ -93,11 +117,19 @@ public class MetadataScanner {
             stream.filter(Files::isRegularFile)
                   .filter(p -> {
                       String name = p.getFileName().toString().toLowerCase();
+                      // M02-012 口径：禁用命名约定是 .jar.disabled（.disabled 必须在
+                      // 文件名末尾），依据 03 号文档 6.1 节。foo.disabled.jar 是文件名
+                      // 里带 disabled 的正常 jar，照常扫描；foo.jar.disabled 被排除
                       return name.endsWith(".jar") && !name.endsWith(".disabled");
                   })
                   .forEach(jars::add);
+        } catch (java.nio.file.AccessDeniedException e) {
+            logger.error(LogModule.Scanner,
+                    "读取权限不足: " + e.getFile() + "，扫描中止");
+            throw new RuntimeException("扫描目录读取权限不足: " + e.getFile(), e);
         } catch (IOException e) {
             logger.error(LogModule.Scanner, "遍历目录失败: " + e.getMessage());
+            throw new RuntimeException("扫描目录遍历失败: " + dir, e);
         }
         return jars;
     }
@@ -108,10 +140,13 @@ public class MetadataScanner {
      * 只统计单清单 jar，避免双清单包互相影响。主加载器明显占优时返回它，
      * 否则返回 null，交给 UniversalRoomChooser 按单个 jar 的证据判断。
      *
-     * @param jars 模组 jar
+     * @param jars      模组 jar
+     * @param tagsCache 输出参数：每个 jar 的 detectAll 结果，供解析阶段复用
+     *                  （M02-013）；读取失败的 jar 不入缓存，由 parseAll 重试并计数
      * @return 主加载器；无法判断返回 null
      */
-    private static LoaderTag detectPackPreference(List<Path> jars) {
+    private static LoaderTag detectPackPreference(List<Path> jars,
+                                                  Map<Path, List<LoaderTag>> tagsCache) {
         int forge = 0;
         int neoForge = 0;
         int fabric = 0;
@@ -119,6 +154,7 @@ public class MetadataScanner {
         for (Path jar : jars) {
             try {
                 List<LoaderTag> tags = LoaderDetector.detectAll(jar);
+                tagsCache.put(jar, tags);
                 if (tags.size() != 1) {
                     continue;
                 }
@@ -150,14 +186,26 @@ public class MetadataScanner {
      *
      * @param jar       jar 文件
      * @param preferred 模组包的主要加载器，可为空
+     * @param tagsCache 倾向探测阶段的 detectAll 缓存，命中则直接复用（M02-013）
      * @return 描述列表；没有清单时为空
      * @throws IOException 解析失败
      */
-    private List<ModDescriptor> parseAll(Path jar, LoaderTag preferred) throws IOException {
-        List<LoaderTag> tags = LoaderDetector.detectAll(jar);
+    private List<ModDescriptor> parseAll(Path jar, LoaderTag preferred,
+                                         Map<Path, List<LoaderTag>> tagsCache) throws IOException {
+        // 倾向阶段读失败过（缓存里没有）才重新打开，正常 jar 不再二次 IO
+        List<LoaderTag> tags = tagsCache.containsKey(jar)
+                ? tagsCache.get(jar)
+                : LoaderDetector.detectAll(jar);
         if (tags.isEmpty()) {
-            logger.warn(LogModule.Scanner, "无法判定加载器: " + jar.getFileName());
-            return List.of();
+            // M02-001 修复：无法判定的 jar 不再被丢弃——按 03 号文档 6.1
+            // 产出 UNKNOWN 描述符，让清单里可见、拿 U 前缀短编号、
+            // 部署时进 newfog 隔离目录，交给红线 3 与依赖检查按既有口径判定
+            logger.warn(LogModule.Scanner,
+                    "无法判定加载器，标记为 UNKNOWN: " + jar.getFileName());
+            ModDescriptor unknown = new ModDescriptor();
+            unknown.setModId(fileNameFallbackId(jar));
+            unknown.setJarFileName(jar.getFileName().toString());
+            return List.of(unknown);
         }
 
         LoaderTag chosen = tags.get(0);
@@ -219,5 +267,19 @@ public class MetadataScanner {
             default:
                 return null;
         }
+    }
+
+    /**
+     * UNKNOWN 描述符的 modId 兜底（M02-001）
+     *
+     * 用文件名去掉 .jar 后缀充当 modId，只用于日志与清单可见性，
+     * 不参与路径构造（部署名另有 M04-025 清洗）
+     */
+    private static String fileNameFallbackId(Path jar) {
+        String name = jar.getFileName().toString();
+        if (name.toLowerCase().endsWith(".jar")) {
+            name = name.substring(0, name.length() - 4);
+        }
+        return name.isEmpty() ? "unknown" : name;
     }
 }
